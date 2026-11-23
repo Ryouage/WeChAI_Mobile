@@ -1,0 +1,322 @@
+// WeChatAI 插件与 App 的桥接协议客户端
+import java.util.*;
+import org.json.*;
+
+long wcaiLastNotifyAt = 0L;
+long wcaiLastHeartbeatAt = 0L;
+long wcaiLastBridgeOkAt = 0L;
+HashMap wcaiGroupNameCache = new HashMap();
+HashMap wcaiGroupCountCache = new HashMap();
+long wcaiGroupCacheAt = 0L;
+
+JSONObject wcaiPingApp() {
+    String body = wcaiHttpGet("/v1/ping");
+    if (body == null) return null;
+    try { return new JSONObject(body); } catch (Throwable t) { return null; }
+}
+
+boolean wcaiTestConnection() {
+    JSONObject ping = wcaiPingApp();
+    if (ping == null) {
+        toast("连接失败: " + (wcaiHttpLastError == null ? "无响应" : wcaiHttpLastError));
+        log("WeChatAI 连接失败: " + wcaiHttpLastError);
+        return false;
+    }
+    String engine = ping.optString("engine", "?");
+    String version = ping.optString("version", "?");
+    toast("连接成功 · WeChatAI " + version + " · 引擎 " + engine);
+    log("WeChatAI 连接成功, engine=" + engine);
+    return true;
+}
+
+boolean wcaiSyncConfigFromApp() {
+    JSONObject root = null;
+    String body = wcaiHttpGet("/v1/plugin/config");
+    if (body != null) {
+        try { root = new JSONObject(body); } catch (Throwable t) {}
+    }
+    if (root == null || !root.optBoolean("ok", false)) {
+        log("WeChatAI 配置同步失败: " + wcaiHttpLastError);
+        return false;
+    }
+    JSONObject cfg = root.optJSONObject("config");
+    if (cfg == null) return false;
+    try {
+        wcaiEnabled = cfg.optBoolean("enabled", wcaiEnabled);
+        wcaiTriggerMode = cfg.optString("trigger_mode", wcaiTriggerMode);
+        wcaiKeyword = cfg.optString("keyword", wcaiKeyword);
+        wcaiPrefix = cfg.optString("prefix", wcaiPrefix);
+        wcaiGroupEnabled = cfg.optBoolean("group_enabled", wcaiGroupEnabled);
+        wcaiGroupTriggerMode = cfg.optString("group_trigger_mode", wcaiGroupTriggerMode);
+        wcaiWhitelistUsers = wcaiJoinArray(cfg.optJSONArray("whitelist_users"), wcaiWhitelistUsers);
+        wcaiBlacklistUsers = wcaiJoinArray(cfg.optJSONArray("blacklist_users"), wcaiBlacklistUsers);
+        wcaiWhitelistGroups = wcaiJoinArray(cfg.optJSONArray("whitelist_groups"), wcaiWhitelistGroups);
+        wcaiBlacklistGroups = wcaiJoinArray(cfg.optJSONArray("blacklist_groups"), wcaiBlacklistGroups);
+        wcaiRateLimit = cfg.optInt("rate_limit_per_min", wcaiRateLimit);
+        wcaiQuietHours = cfg.optString("quiet_hours", wcaiQuietHours);
+        wcaiReplyPrefix = cfg.optString("reply_prefix", wcaiReplyPrefix);
+        wcaiMaxParts = cfg.optInt("max_reply_parts", wcaiMaxParts);
+        wcaiTypingHint = cfg.optBoolean("typing_hint", wcaiTypingHint);
+        String owner = cfg.optString("owner_wxid", "");
+        if (owner != null && owner.length() > 0) wcaiOwnerWxid = owner;
+        wcaiLastSyncAt = System.currentTimeMillis();
+        wcaiSaveConfig();
+        wcaiLastBridgeOkAt = System.currentTimeMillis();
+        log("WeChatAI 已从 App 同步配置");
+        return true;
+    } catch (Throwable t) {
+        log("WeChatAI 配置解析失败: " + t);
+        return false;
+    }
+}
+
+String wcaiJoinArray(JSONArray arr, String fallback) {
+    if (arr == null) return fallback == null ? "" : fallback;
+    StringBuilder sb = new StringBuilder();
+    for (int i = 0; i < arr.length(); i++) {
+        String v = arr.optString(i, "");
+        if (v == null || v.length() == 0) continue;
+        if (sb.length() > 0) sb.append(",");
+        sb.append(v);
+    }
+    return sb.toString();
+}
+
+void wcaiSendHeartbeat() {
+    try {
+        JSONObject body = new JSONObject();
+        body.put("login_wxid", wcaiSafeLoginWxid());
+        body.put("plugin_version", pluginVersion);
+        body.put("host_ver", String.valueOf(hostVerName));
+        body.put("last_event_at", wcaiLastHeartbeatAt);
+        body.put("muted_count", wcaiCsvCount(wcaiMutedTalkers));
+        String resp = wcaiHttpPost("/v1/heartbeat", body.toString(), 8000);
+        wcaiLastHeartbeatAt = System.currentTimeMillis();
+        if (resp != null) wcaiLastBridgeOkAt = System.currentTimeMillis();
+    } catch (Throwable t) {
+        log("WeChatAI 心跳失败: " + t);
+    }
+}
+
+String wcaiSafeLoginWxid() {
+    try { return getLoginWxid(); } catch (Throwable t) { return ""; }
+}
+
+String wcaiDisplayName(String wxid, String talker) {
+    if (wxid == null || wxid.length() == 0) return "";
+    try {
+        String n = getFriendDisplayName(wxid, talker);
+        if (n != null && n.length() > 0) return n;
+    } catch (Throwable t) {}
+    try {
+        String n = getFriendRemarkName(wxid);
+        if (n != null && n.length() > 0) return n;
+    } catch (Throwable t) {}
+    try {
+        String n = getFriendNickName(wxid);
+        if (n != null && n.length() > 0) return n;
+    } catch (Throwable t) {}
+    return wxid;
+}
+
+String wcaiGroupName(String talker) {
+    if (talker == null) return "";
+    long now = System.currentTimeMillis();
+    if (now - wcaiGroupCacheAt > 600000L) {
+        wcaiGroupNameCache.clear();
+        wcaiGroupCountCache.clear();
+        wcaiGroupCacheAt = now;
+    }
+    Object cached = wcaiGroupNameCache.get(talker);
+    if (cached != null) return String.valueOf(cached);
+    String name = "";
+    try {
+        List groups = getGroupList();
+        if (groups != null) {
+            for (int i = 0; i < groups.size(); i++) {
+                Object g = groups.get(i);
+                String id = null;
+                try { id = g.getRoomId(); } catch (Throwable t) {}
+                if (id != null && id.equals(talker)) {
+                    try { name = g.getName(); } catch (Throwable t) {}
+                    if (name == null || name.length() == 0) {
+                        try { name = g.getRemark(); } catch (Throwable t) {}
+                    }
+                    break;
+                }
+            }
+        }
+    } catch (Throwable t) {}
+    if (name == null) name = "";
+    wcaiGroupNameCache.put(talker, name);
+    return name;
+}
+
+int wcaiGroupCount(String talker) {
+    if (talker == null) return 0;
+    Object cached = wcaiGroupCountCache.get(talker);
+    if (cached != null) return Integer.parseInt(String.valueOf(cached));
+    int count = 0;
+    try { count = getGroupMemberCount(talker); } catch (Throwable t) {}
+    wcaiGroupCountCache.put(talker, String.valueOf(count));
+    return count;
+}
+
+JSONArray wcaiHistoryArray(String talker, long currentMsgId) {
+    JSONArray arr = new JSONArray();
+    try {
+        List list = queryHistoryMsg(talker, 0L, true, 24);
+        if (list == null || list.size() == 0) return arr;
+        int start = Math.max(0, list.size() - 20);
+        for (int i = start; i < list.size(); i++) {
+            Object h = list.get(i);
+            if (h == null) continue;
+            long id = 0L;
+            try { id = h.getMsgId(); } catch (Throwable t) {}
+            if (id != 0L && id == currentMsgId) continue;
+            String text = null;
+            try { text = h.getContent(); } catch (Throwable t) {}
+            if (text == null || text.length() == 0) continue;
+            boolean self = false;
+            try { self = h.isSend(); } catch (Throwable t) {}
+            String hSender = "";
+            try { hSender = h.getSendTalker(); } catch (Throwable t) {}
+            String hName = self ? "我" : wcaiDisplayName(hSender, talker);
+            long ctime = 0L;
+            try { ctime = h.getCreateTime(); } catch (Throwable t) {}
+            JSONObject item = new JSONObject();
+            item.put("sender", hSender == null ? "" : hSender);
+            item.put("sender_name", hName == null ? "" : hName);
+            item.put("is_self", self);
+            item.put("text", text);
+            item.put("create_time", ctime);
+            arr.put(item);
+        }
+    } catch (Throwable t) {
+        log("WeChatAI 读取历史失败: " + t);
+    }
+    return arr;
+}
+
+String wcaiBuildEvent(String talker, String sender, String senderName, String content,
+                      boolean isGroup, boolean isAtMe, long msgId, long createTime) {
+    try {
+        JSONObject root = new JSONObject();
+        root.put("protocol", 1);
+        root.put("event_id", "evt-" + msgId + "-" + createTime);
+        root.put("plugin_version", pluginVersion);
+        JSONObject host = new JSONObject();
+        host.put("ver_name", String.valueOf(hostVerName));
+        try { host.put("ver_code", String.valueOf(hostVerCode)); } catch (Throwable t) { host.put("ver_code", ""); }
+        host.put("login_wxid", wcaiSafeLoginWxid());
+        try { host.put("device", android.os.Build.MODEL); } catch (Throwable t) {}
+        root.put("host", host);
+        JSONObject message = new JSONObject();
+        message.put("msg_id", msgId);
+        message.put("talker", talker == null ? "" : talker);
+        message.put("sender", sender == null ? "" : sender);
+        message.put("sender_name", senderName == null ? "" : senderName);
+        message.put("is_group", isGroup);
+        message.put("is_at_me", isAtMe);
+        message.put("text", content == null ? "" : content);
+        message.put("create_time", createTime);
+        root.put("message", message);
+        root.put("history", wcaiHistoryArray(talker, msgId));
+        JSONObject extra = new JSONObject();
+        if (isGroup) {
+            extra.put("group_name", wcaiGroupName(talker));
+            extra.put("member_count", wcaiGroupCount(talker));
+        }
+        root.put("extra", extra);
+        return root.toString();
+    } catch (Throwable t) {
+        log("WeChatAI 组装事件失败: " + t);
+        return null;
+    }
+}
+
+void wcaiDispatchToApp(String talker, String sender, String senderName, String content,
+                       boolean isGroup, boolean isAtMe, long msgId, long createTime) {
+    try {
+        String eventJson = wcaiBuildEvent(talker, sender, senderName, content, isGroup, isAtMe, msgId, createTime);
+        if (eventJson == null) return;
+        long t0 = System.currentTimeMillis();
+        String resp = wcaiHttpPost("/v1/event", eventJson, 180000);
+        long cost = System.currentTimeMillis() - t0;
+        if (resp == null) {
+            log("WeChatAI 请求失败 (" + cost + "ms): " + wcaiHttpLastError);
+            wcaiNotifyErrorThrottled("无法连接 WeChatAI App，请确认后台服务运行且地址正确");
+            return;
+        }
+        wcaiLastBridgeOkAt = System.currentTimeMillis();
+        wcaiHandleAppResponse(talker, sender, isGroup, isAtMe, resp, cost);
+    } catch (Throwable t) {
+        log("WeChatAI 调度异常: " + t);
+    }
+}
+
+void wcaiHandleAppResponse(String talker, String sender, boolean isGroup, boolean isAtMe, String resp, long cost) {
+    try {
+        JSONObject root = new JSONObject(resp);
+        boolean ok = root.optBoolean("ok", false);
+        String action = root.optString("action", "");
+        if (ok && "reply".equals(action)) {
+            JSONObject reply = root.optJSONObject("reply");
+            if (reply == null) return;
+            List texts = new ArrayList();
+            JSONArray parts = reply.optJSONArray("parts");
+            if (parts != null && parts.length() > 0) {
+                for (int i = 0; i < parts.length(); i++) {
+                    String p = parts.optString(i, "");
+                    if (p != null && p.trim().length() > 0) texts.add(p);
+                }
+            }
+            if (texts.isEmpty()) {
+                String t = reply.optString("text", "");
+                if (t != null && t.trim().length() > 0) texts.add(t);
+            }
+            if (texts.isEmpty()) return;
+            long delay = reply.optLong("delay_ms", 600L);
+            if (delay > 0) {
+                try { Thread.sleep(Math.min(delay, 6000L)); } catch (Throwable t) {}
+            }
+            int maxParts = wcaiMaxParts <= 0 ? 1 : wcaiMaxParts;
+            int sent = 0;
+            for (int i = 0; i < texts.size() && i < maxParts; i++) {
+                String out = String.valueOf(texts.get(i));
+                if (wcaiReplyPrefix != null && wcaiReplyPrefix.length() > 0) out = wcaiReplyPrefix + out;
+                if (isGroup && wcaiGroupAtReply && isAtMe && i == 0 && sender != null && sender.length() > 0) {
+                    out = "[AtWx=" + sender + "] " + out;
+                }
+                sendText(talker, out);
+                sent++;
+                if (i < texts.size() - 1) {
+                    try { Thread.sleep(400L + i * 150L); } catch (Throwable t) {}
+                }
+            }
+            log("WeChatAI 已回复 " + wcaiDisplayName(sender, talker) + " · " + sent + " 段 · " + cost + "ms");
+        } else if (ok && "skip".equals(action)) {
+            log("WeChatAI 跳过回复: " + root.optString("reason", ""));
+        } else {
+            String code = root.optString("code", "error");
+            String message = root.optString("message", "");
+            log("WeChatAI 引擎错误 " + code + ": " + message);
+            if ("llm_not_configured".equals(code)) {
+                wcaiNotifyErrorThrottled("请在 WeChatAI App 中配置大模型");
+            } else if (!"rate_limited".equals(code) && !"contact_muted".equals(code)) {
+                wcaiNotifyErrorThrottled("AI 回复失败: " + code);
+            }
+        }
+    } catch (Throwable t) {
+        log("WeChatAI 解析回复失败: " + t);
+    }
+}
+
+void wcaiNotifyErrorThrottled(String message) {
+    long now = System.currentTimeMillis();
+    if (now - wcaiLastNotifyAt < 600000L) return;
+    wcaiLastNotifyAt = now;
+    try { notify(pluginName, message); } catch (Throwable t) {
+        try { toast(message); } catch (Throwable t2) {}
+    }
+}

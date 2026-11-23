@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""WeChatAI mock LLM 服务：模拟 OpenAI 兼容接口，返回工具协议/记忆 JSON。
+
+用法: python tools/mock_llm.py [port]
+"""
+import json
+import sys
+import time
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 19090
+LOG_FILE = "tools/mock_llm_requests.log"
+lock = threading.Lock()
+stats = {"requests": 0, "tool_calls": 0, "consolidations": 0, "reflections": 0}
+req_log = []
+
+
+def system_text(req_body: dict) -> str:
+    for m in req_body.get("messages", []):
+        if m.get("role") == "system":
+            return m.get("content", "")
+    return ""
+
+
+def last_user_text(req_body: dict) -> str:
+    for m in reversed(req_body.get("messages", [])):
+        if m.get("role") == "user":
+            return m.get("content", "")
+    return ""
+
+
+def make_content(req_body: dict) -> str:
+    sys_text = system_text(req_body)
+    user_text = last_user_text(req_body)
+    if "聊天记忆管理器" in sys_text:
+        stats["consolidations"] += 1
+        return json.dumps({
+            "summary": "两人是朋友关系；对方最近在准备考试，压力较大；约定周末一起吃火锅。",
+            "topics": ["考试", "火锅"],
+        }, ensure_ascii=False)
+    if "长期记忆提取器" in sys_text:
+        return json.dumps({
+            "memories": [
+                {"kind": "preference", "text": "对方喜欢吃火锅，尤其是牛油锅底", "importance": 8, "tags": ["饮食"]},
+                {"kind": "event", "text": "对方下周六要参加考试", "importance": 9, "tags": ["考试"]},
+            ]
+        }, ensure_ascii=False)
+    if "关系状态分析器" in sys_text:
+        return json.dumps({
+            "affinity_delta": 0.05, "trust_delta": 0.03, "patience_delta": 0.0,
+            "stance": "亲近的朋友",
+            "narrative": "聊到考试压力时对方愿意倾诉，关系更近了一些。",
+            "reason": "对方主动分享压力",
+        }, ensure_ascii=False)
+    if "人格演化引擎" in sys_text:
+        stats["reflections"] += 1
+        return json.dumps({
+            "self_narrative": "我发现自己越来越擅长在别人焦虑时先倾听，而不是急着给建议。",
+            "traits_delta": {"empathy": 0.05, "warmth": 0.03},
+            "style": "温和、简短、先共情再回应",
+            "reason": "多次倾听对方考试压力",
+        }, ensure_ascii=False)
+    if "现在几点" in user_text or ("时间" in user_text and "tool_result" not in user_text):
+        stats["tool_calls"] += 1
+        return json.dumps({"type": "tool", "tool": "time_now", "args": {}}, ensure_ascii=False)
+    if "你还记得" in user_text or "记得我" in user_text:
+        stats["tool_calls"] += 1
+        return json.dumps({"type": "tool", "tool": "memory_search",
+                           "args": {"query": user_text[:40], "scope": "current"}}, ensure_ascii=False)
+    return json.dumps({"type": "reply", "text": "你好呀，我是小满，刚看到消息。"}, ensure_ascii=False)
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            body = json.loads(raw.decode("utf-8"))
+        except Exception:
+            body = {}
+        with lock:
+            stats["requests"] += 1
+            content = make_content(body)
+            req_log.append({"t": time.time(), "path": self.path, "content": content})
+            if len(req_log) > 200:
+                del req_log[:100]
+            with open(LOG_FILE, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"path": self.path, "req": body, "resp_content": content}, ensure_ascii=False) + "\n")
+        if self.path.endswith("/chat/completions") or "/chat/completions" in self.path:
+            resp = {
+                "id": "mock-chat",
+                "object": "chat.completion",
+                "model": "mock-model",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": content}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 50, "total_tokens": 150},
+            }
+        elif "/messages" in self.path:
+            resp = {
+                "id": "mock-anthropic",
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "text", "text": content}],
+                "usage": {"input_tokens": 100, "output_tokens": 50},
+            }
+        else:
+            resp = {"ok": True, "content": content}
+        data = json.dumps(resp, ensure_ascii=False).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path.startswith("/__stats"):
+            data = json.dumps(stats, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        else:
+            self.send_response(404)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+
+if __name__ == "__main__":
+    open(LOG_FILE, "w", encoding="utf-8").close()
+    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    print(f"mock LLM listening on 0.0.0.0:{PORT}", flush=True)
+    server.serve_forever()

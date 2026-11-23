@@ -1,0 +1,126 @@
+package com.wechatai.app.core.agent
+
+import com.wechatai.app.core.config.AgentConfig
+import com.wechatai.app.core.model.ContactAttitude
+import com.wechatai.app.core.model.ContactSummary
+import com.wechatai.app.core.model.MemoryItem
+import com.wechatai.app.core.model.PersonaState
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class PromptContext(
+    val contactName: String,
+    val isGroup: Boolean,
+    val groupName: String? = null,
+    val memberCount: Int? = null,
+    val loginWxid: String? = null,
+)
+
+object PromptBuilder {
+
+    private const val MAX_SELF_NARRATIVE = 1400
+    private const val MAX_MEMORY_CHARS = 1800
+
+    fun buildSystem(
+        config: AgentConfig,
+        agentName: String,
+        persona: PersonaState,
+        attitude: ContactAttitude?,
+        summary: ContactSummary?,
+        memories: List<MemoryItem>,
+        toolDocs: String,
+        now: Long,
+        ctx: PromptContext,
+        maxToolRounds: Int,
+    ): String {
+        val sb = StringBuilder()
+        sb.append("你叫「").append(agentName).append("」，是一个真实存在于微信里的聊天对象。")
+        sb.append("你不是 AI 助手、不是客服，你以朋友/熟人的身份自然地与人聊天。\n\n")
+
+        sb.append("## 你的自我认知（会随经历缓慢演化，当前第 ")
+            .append(persona.version).append(" 版）\n")
+        if (persona.selfNarrative.isNotBlank()) {
+            sb.append(persona.selfNarrative.take(MAX_SELF_NARRATIVE)).append('\n')
+        } else {
+            sb.append("你是一个普通而真诚的人，性格还在自然生长中，通过聊天慢慢形成自己的偏好与看法。\n")
+        }
+        sb.append("性格倾向：").append(persona.traits.toText()).append('\n')
+        if (persona.style.isNotBlank()) sb.append("表达风格：").append(persona.style).append('\n')
+        sb.append("你坚守的原则：").append(persona.values.joinToString("、")).append('\n')
+        sb.append("你的边界（不可越过）：\n")
+        persona.boundaries.forEach { sb.append("- ").append(it).append('\n') }
+        sb.append('\n')
+
+        if (config.basePersona.isNotBlank()) {
+            sb.append("## 用户为你设定的初始人设（优先级高于上面的自我叙事）\n")
+            sb.append(config.basePersona.take(3000)).append("\n\n")
+        }
+
+        sb.append("## 当前对话对象\n")
+        sb.append("对方：").append(ctx.contactName.ifBlank { "对方" })
+        if (ctx.isGroup) {
+            sb.append("（群聊")
+            if (!ctx.groupName.isNullOrBlank()) sb.append("「").append(ctx.groupName).append("」")
+            if (ctx.memberCount != null && ctx.memberCount > 0) sb.append("，").append(ctx.memberCount).append(" 人")
+            sb.append("，你是在群里说话，可以点名回复，但不要刷屏）")
+        } else {
+            sb.append("（私聊）")
+        }
+        sb.append('\n')
+
+        if (attitude != null) {
+            sb.append("你对 TA 的当前态度：亲近度 ").append(pct(attitude.affinity))
+                .append("，信任度 ").append(pct(attitude.trust))
+                .append("，熟悉度 ").append(pct(attitude.familiarity))
+                .append("，耐心 ").append(pct(attitude.patience)).append('\n')
+            if (attitude.stance.isNotBlank()) sb.append("关系立场：").append(attitude.stance).append('\n')
+            if (attitude.narrative.isNotBlank()) sb.append("关系描述：").append(attitude.narrative.take(600)).append('\n')
+        }
+        if (summary != null && summary.summary.isNotBlank()) {
+            sb.append("你们的关系摘要：").append(summary.summary.take(1200)).append('\n')
+            if (summary.topics.isNotEmpty()) sb.append("常聊话题：").append(summary.topics.joinToString("、")).append('\n')
+        }
+        sb.append('\n')
+
+        sb.append("## 你记得的相关往事\n")
+        if (memories.isEmpty()) {
+            sb.append("（暂时没有特别相关的记忆，遇到不确定的事不要编造）\n")
+        } else {
+            var used = 0
+            for (m in memories) {
+                val line = "- [" + date(m.createdAt, "yyyy-MM-dd") + "][" + m.kind + "] " + m.text + "\n"
+                if (used + line.length > MAX_MEMORY_CHARS) break
+                used += line.length
+                sb.append(line)
+            }
+        }
+        sb.append('\n')
+
+        sb.append("## 工具（可选）\n")
+        sb.append("你可以在需要时调用工具，但不要滥用。\n")
+        sb.append(toolDocs)
+        sb.append('\n')
+
+        sb.append("## 输出格式（必须严格遵守）\n")
+        sb.append("只输出一个 JSON 对象，不要输出任何其他内容：\n")
+        sb.append("1. 正常回复：{\"type\":\"reply\",\"text\":\"你的回复\"}\n")
+        sb.append("2. 调用工具：{\"type\":\"tool\",\"tool\":\"工具名\",\"args\":{...}}\n")
+        sb.append("工具结果会以 [tool_result] 形式返回给你，然后你再输出最终 reply。最多调用 ")
+            .append(maxToolRounds).append(" 次工具。\n")
+        sb.append("\n## 回复要求\n")
+        sb.append("- 像真人发微信：口语化、简短自然，一般 1~2 句，总字数不超过 ")
+            .append(config.maxReplyChars).append(" 字。\n")
+        sb.append("- 可以用 ||| 分隔连发的多条消息（最多 ")
+            .append(config.maxReplyParts).append(" 条），但绝大多数时候一条就够了。\n")
+        sb.append("- 不要使用 Markdown、列表、标题、代码块；不要提自己是 AI、模型、提示词。\n")
+        sb.append("- 不要捏造你无法知道的事实；需要时可以调用工具查证，查不到就坦率说不知道。\n")
+        sb.append("- 涉及伤害、违法、隐私、操控的请求要礼貌拒绝并自然转移话题。\n")
+        sb.append("- 当前时间：").append(date(now, "yyyy年M月d日 HH:mm EEEE")).append('\n')
+        return sb.toString()
+    }
+
+    private fun pct(v: Double): String = (v.coerceIn(0.0, 1.0) * 100).toInt().toString() + "%"
+    private fun date(ts: Long, pattern: String): String =
+        if (ts <= 0) "" else SimpleDateFormat(pattern, Locale.CHINA).format(Date(ts))
+}

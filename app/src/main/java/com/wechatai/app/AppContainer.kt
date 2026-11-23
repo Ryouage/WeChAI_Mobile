@@ -1,0 +1,187 @@
+package com.wechatai.app
+
+import android.content.Context
+import com.wechatai.app.core.agent.AgentEngine
+import com.wechatai.app.core.agent.Clock
+import com.wechatai.app.core.agent.Consolidator
+import com.wechatai.app.core.bridge.HttpRequest
+import com.wechatai.app.core.bridge.HttpResponseData
+import com.wechatai.app.core.bridge.LocalHttpServer
+import com.wechatai.app.core.config.AppSettings
+import com.wechatai.app.core.llm.UrlConnectionTransport
+import com.wechatai.app.data.WeChatAiDb
+import com.wechatai.app.data.SettingsRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.ArrayDeque
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+data class LogEntry(val time: Long, val level: String, val message: String) {
+    fun line(): String {
+        val fmt = SimpleDateFormat("MM-dd HH:mm:ss", Locale.CHINA)
+        return fmt.format(Date(time)) + " [" + level + "] " + message
+    }
+}
+
+data class EngineState(
+    val serviceRunning: Boolean = false,
+    val bridgeRunning: Boolean = false,
+    val port: Int = 0,
+    val pluginLastSeenAt: Long = 0L,
+    val pluginLoginWxid: String = "",
+    val pluginHostVer: String = "",
+    val pluginVer: String = "",
+    val lastEventAt: Long = 0L,
+    val lastReplyAt: Long = 0L,
+    val lastLatencyMs: Long = 0L,
+    val consolidations: Int = 0,
+    val reflections: Int = 0,
+    val lastError: String? = null,
+)
+
+/** 应用级依赖容器：数据库、设置、引擎、桥接服务、日志 */
+class AppContainer(val context: Context) {
+    val db = WeChatAiDb(context)
+    val settings = SettingsRepository(context)
+    val transport = UrlConnectionTransport()
+    val engine = AgentEngine(db, Clock.SYSTEM, transport)
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _state = MutableStateFlow(EngineState())
+    val state: StateFlow<EngineState> = _state.asStateFlow()
+
+    private val logs = ArrayDeque<LogEntry>()
+    private val logLock = Any()
+    private val contactLocks = ConcurrentHashMap<String, Any>()
+    private val eventRate = ConcurrentHashMap<String, ArrayDeque<Long>>()
+
+    private var http: LocalHttpServer? = null
+
+    fun log(level: String, message: String) {
+        synchronized(logLock) {
+            logs.addLast(LogEntry(System.currentTimeMillis(), level, message))
+            while (logs.size > 500) logs.removeFirst()
+        }
+    }
+
+    fun logs(): List<LogEntry> = synchronized(logLock) { logs.toList() }
+
+    fun stateSnapshot(): EngineState = _state.value
+
+    fun updateState(block: (EngineState) -> EngineState) {
+        _state.value = block(_state.value)
+    }
+
+    @Synchronized
+    fun startBridge(): Boolean {
+        if (http?.isRunning == true) return true
+        val cfg = settings.current().bridge
+        val server = LocalHttpServer(BridgeController(this))
+        val ok = server.start(cfg.port)
+        if (ok) {
+            http = server
+            _state.value = _state.value.copy(bridgeRunning = true, port = server.boundPort, lastError = null)
+            log("INFO", "桥接服务已启动: 127.0.0.1:" + server.boundPort)
+        } else {
+            _state.value = _state.value.copy(bridgeRunning = false, lastError = "端口 " + cfg.port + " 启动失败")
+            log("ERROR", "桥接服务启动失败，端口 " + cfg.port)
+        }
+        return ok
+    }
+
+    @Synchronized
+    fun restartBridge(): Boolean {
+        stopBridge()
+        return startBridge()
+    }
+
+    @Synchronized
+    fun stopBridge() {
+        http?.stop()
+        http = null
+        _state.value = _state.value.copy(bridgeRunning = false, port = 0)
+        log("INFO", "桥接服务已停止")
+    }
+
+    fun bridgeRunning(): Boolean = http?.isRunning == true
+
+    fun contactLock(talker: String): Any = contactLocks.getOrPut(talker) { Any() }
+
+    /** 服务端限频：每分钟每会话最大次数 */
+    fun allowRate(talker: String, maxPerMin: Int): Boolean {
+        if (maxPerMin <= 0) return true
+        val now = System.currentTimeMillis()
+        val queue = eventRate.getOrPut(talker) { ArrayDeque() }
+        synchronized(queue) {
+            while (queue.isNotEmpty() && queue.first < now - 60_000) queue.removeFirst()
+            if (queue.size >= maxPerMin) return false
+            queue.addLast(now)
+            return true
+        }
+    }
+
+    fun handlePluginEvent(eventJson: JSONObject): JSONObject = BridgeController(this).handlePluginEvent(eventJson)
+
+    fun scheduleConsolidation(talker: String, displayName: String) {
+        val cfg = settings.current()
+        if (!engine.consolidator.shouldConsolidate(talker, cfg.agent.consolidationEveryMessages)) return
+        scope.launch {
+            try {
+                val report = engine.consolidator.consolidate(talker, displayName, settings.current())
+                _state.value = _state.value.copy(
+                    consolidations = _state.value.consolidations + 1,
+                    reflections = _state.value.reflections + (if (report.reflected) 1 else 0),
+                )
+                log("INFO", "记忆巩固完成: 摘要=" + report.summarized + " 新记忆=" + report.memoriesAdded + " 态度=" + report.attitudeUpdated + " 反思=" + report.reflected)
+            } catch (e: Exception) {
+                log("WARN", "记忆巩固失败: " + e.message)
+            }
+        }
+    }
+
+    fun scheduleReflectionIfDue() {
+        val cfg = settings.current()
+        if (!engine.consolidator.shouldReflect(cfg)) return
+        scope.launch {
+            try {
+                val ok = engine.consolidator.reflect(cfg)
+                if (ok) {
+                    _state.value = _state.value.copy(reflections = _state.value.reflections + 1)
+                    log("INFO", "人格反思完成，人格版本已更新")
+                }
+            } catch (e: Exception) {
+                log("WARN", "人格反思失败: " + e.message)
+            }
+        }
+    }
+
+    fun tick() {
+        scheduleReflectionIfDue()
+    }
+
+    fun markPluginSeen(loginWxid: String, hostVer: String, pluginVer: String) {
+        _state.value = _state.value.copy(
+            pluginLastSeenAt = System.currentTimeMillis(),
+            pluginLoginWxid = loginWxid,
+            pluginHostVer = hostVer,
+            pluginVer = pluginVer,
+        )
+        loginWxid.takeIf { it.isNotBlank() }?.let { db.setMeta("plugin_login_wxid", it) }
+        hostVer.takeIf { it.isNotBlank() }?.let { db.setMeta("plugin_host_ver", it) }
+        pluginVer.takeIf { it.isNotBlank() }?.let { db.setMeta("plugin_ver", it) }
+    }
+
+    fun resetAllData() {
+        db.clearAll()
+        log("WARN", "全部记忆/人格数据已清空")
+    }
+}

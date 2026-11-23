@@ -1,0 +1,209 @@
+package com.wechatai.app.core.model
+
+/** 插件上报的一条历史消息 */
+data class HistoryItem(
+    val sender: String = "",
+    val senderName: String = "",
+    val isSelf: Boolean = false,
+    val text: String = "",
+    val createTime: Long = 0L,
+)
+
+/** 插件上报的入站消息事件 */
+data class ChatEvent(
+    val eventId: String,
+    val msgId: Long = 0L,
+    val talker: String,
+    val sender: String = "",
+    val senderName: String = "",
+    val isGroup: Boolean = false,
+    val isAtMe: Boolean = false,
+    val text: String,
+    val createTime: Long = 0L,
+    val history: List<HistoryItem> = emptyList(),
+    val groupName: String? = null,
+    val memberCount: Int? = null,
+    val loginWxid: String? = null,
+) {
+    /** 参与对话的对象（私聊=对方，群聊=群） */
+    val conversationId: String get() = talker
+    val isPrivate: Boolean get() = !isGroup
+}
+
+/** 本地存储的对话消息（L0） */
+data class StoredMessage(
+    val id: Long = 0L,
+    val msgId: Long = 0L,
+    val talker: String,
+    val sender: String,
+    val senderName: String,
+    val isSelf: Boolean,
+    val text: String,
+    val createTime: Long,
+    val eventId: String = "",
+)
+
+/** L1 情景记忆 */
+data class MemoryItem(
+    val id: Long = 0L,
+    val contactId: String? = null,
+    val kind: String = MemoryKind.FACT,
+    val text: String,
+    val importance: Int = 5,
+    val emotion: Double = 0.0,
+    val tags: List<String> = emptyList(),
+    val source: String = "extract",
+    val confidence: Double = 0.8,
+    val createdAt: Long = 0L,
+    val lastAccessAt: Long = 0L,
+    val accessCount: Int = 0,
+    val expiresAt: Long = 0L,
+)
+
+object MemoryKind {
+    const val FACT = "fact"
+    const val PREFERENCE = "preference"
+    const val EVENT = "event"
+    const val PROMISE = "promise"
+    const val RELATION = "relation"
+    const val OTHER = "other"
+    val ALL = listOf(FACT, PREFERENCE, EVENT, PROMISE, RELATION, OTHER)
+}
+
+/** L2 每联系人摘要 */
+data class ContactSummary(
+    val contactId: String,
+    val displayName: String = "",
+    val summary: String = "",
+    val topics: List<String> = emptyList(),
+    val messageCount: Int = 0,
+    val updatedAt: Long = 0L,
+)
+
+/** L3 性格向量（0..1） */
+data class TraitVector(val values: Map<String, Double>) {
+    fun get(name: String, def: Double = 0.5): Double = values[name] ?: def
+    fun withDelta(deltas: Map<String, Double>, maxAbs: Double): TraitVector {
+        val next = LinkedHashMap(values)
+        for ((k, d) in deltas) {
+            val cur = next[k] ?: 0.5
+            val clamped = d.coerceIn(-maxAbs, maxAbs)
+            next[k] = (cur + clamped).coerceIn(0.02, 0.98)
+        }
+        return TraitVector(next)
+    }
+    fun toText(): String = TRAIT_LABELS.entries.filter { values.containsKey(it.key) }
+        .joinToString("，") { (k, label) -> label + kvText(values[k] ?: 0.5) }
+    fun toJson() = org.json.JSONObject().also { o -> values.forEach { (k, v) -> o.put(k, v) } }
+
+    companion object {
+        val DEFAULT = TraitVector(
+            mapOf(
+                "warmth" to 0.55, "curiosity" to 0.55, "humor" to 0.45, "empathy" to 0.6,
+                "assertiveness" to 0.45, "honesty" to 0.7, "playfulness" to 0.45, "energy" to 0.5
+            )
+        )
+        val TRAIT_LABELS = linkedMapOf(
+            "warmth" to "温暖", "curiosity" to "好奇", "humor" to "幽默", "empathy" to "共情",
+            "assertiveness" to "主见", "honesty" to "坦诚", "playfulness" to "活泼", "energy" to "精力"
+        )
+        private fun kvText(v: Double): String = when {
+            v >= 0.75 -> "很高"; v >= 0.6 -> "偏高"; v >= 0.4 -> "适中"; v >= 0.25 -> "偏低"; else -> "很低"
+        }
+    }
+}
+
+/** L3 人格状态 */
+data class PersonaState(
+    val name: String = "小满",
+    val selfNarrative: String = "",
+    val traits: TraitVector = TraitVector.DEFAULT,
+    val style: String = "",
+    val values: List<String> = DEFAULT_VALUES,
+    val boundaries: List<String> = DEFAULT_BOUNDARIES,
+    val version: Int = 1,
+    val updatedAt: Long = 0L,
+) {
+    companion object {
+        val DEFAULT_VALUES = listOf("真诚", "尊重他人", "不伤害他人", "保护隐私", "承认不确定")
+        val DEFAULT_BOUNDARIES = listOf(
+            "不冒充真实人类身份欺骗他人",
+            "不协助违法、欺诈、伤害性请求",
+            "不泄露用户或他人的隐私信息",
+            "不进行情感操控或索取",
+        )
+    }
+}
+
+/** L3 对单个联系人的态度 */
+data class ContactAttitude(
+    val contactId: String,
+    val displayName: String = "",
+    val affinity: Double = 0.5,
+    val trust: Double = 0.5,
+    val familiarity: Double = 0.2,
+    val patience: Double = 0.6,
+    val stance: String = "",
+    val narrative: String = "",
+    val interactionCount: Int = 0,
+    val updatedAt: Long = 0L,
+)
+
+data class AttitudeDelta(
+    val affinity: Double = 0.0,
+    val trust: Double = 0.0,
+    val familiarity: Double = 0.0,
+    val patience: Double = 0.0,
+    val stance: String = "",
+    val narrative: String = "",
+    val reason: String = "",
+)
+
+data class PersonaEvolution(
+    val selfNarrative: String = "",
+    val traitDeltas: Map<String, Double> = emptyMap(),
+    val style: String = "",
+    val reason: String = "",
+)
+
+/** 演化历史 */
+data class EvolutionRecord(
+    val id: Long = 0L,
+    val target: String, // persona | attitude:<contactId>
+    val version: Int = 0,
+    val beforeText: String = "",
+    val afterText: String = "",
+    val reason: String = "",
+    val createdAt: Long = 0L,
+)
+
+/** 工具调用审计 */
+data class ToolAudit(
+    val id: Long = 0L,
+    val requestId: String = "",
+    val tool: String,
+    val args: String = "",
+    val resultSummary: String = "",
+    val ok: Boolean = true,
+    val durationMs: Long = 0L,
+    val createdAt: Long = 0L,
+)
+
+/** Agent 返回结果 */
+data class AgentReply(
+    val requestId: String,
+    val action: String, // reply | skip | error
+    val parts: List<String> = emptyList(),
+    val delayMs: Long = 0L,
+    val reason: String? = null,
+    val code: String? = null,
+    val message: String? = null,
+    val provider: String = "",
+    val model: String = "",
+    val latencyMs: Long = 0L,
+    val toolCalls: List<ToolTrace> = emptyList(),
+) {
+    fun text(): String = parts.joinToString("")
+}
+
+data class ToolTrace(val tool: String, val ok: Boolean, val args: String = "", val summary: String = "")

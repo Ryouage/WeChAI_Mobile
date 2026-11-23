@@ -1,0 +1,331 @@
+package com.wechatai.app.core.agent
+
+import com.wechatai.app.core.config.AppSettings
+import com.wechatai.app.core.config.ProviderConfig
+import com.wechatai.app.core.llm.LlmClientFactory
+import com.wechatai.app.core.llm.LlmException
+import com.wechatai.app.core.llm.LlmMessage
+import com.wechatai.app.core.llm.LlmRequest
+import com.wechatai.app.core.llm.LlmTransport
+import com.wechatai.app.core.memory.AgentStore
+import com.wechatai.app.core.memory.MemoryRetrieval
+import com.wechatai.app.core.model.ContactSummary
+import com.wechatai.app.core.model.EvolutionRecord
+import com.wechatai.app.core.model.MemoryItem
+import com.wechatai.app.core.model.MemoryKind
+import com.wechatai.app.core.model.StoredMessage
+import com.wechatai.app.core.persona.PersonaEngine
+import com.wechatai.app.core.util.Json
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class ConsolidationReport(
+    val contactId: String,
+    val summarized: Boolean = false,
+    val memoriesAdded: Int = 0,
+    val attitudeUpdated: Boolean = false,
+    val reflected: Boolean = false,
+    val errors: List<String> = emptyList(),
+)
+
+/**
+ * 记忆巩固与人格反思。
+ *
+ * 分层记忆的"离线加工"都在这里：摘要(L2)、情景记忆提取(L1)、态度更新(L3)、人格反思(L3)。
+ * 所有 LLM 输出都经过代码侧校验与有界处理，失败时降级为不更新。
+ */
+class Consolidator(
+    private val store: AgentStore,
+    private val clock: Clock,
+    private val transport: LlmTransport,
+) {
+
+    fun shouldConsolidate(talker: String, minMessages: Int): Boolean {
+        val since = store.meta(lastKey(talker))?.toLongOrNull() ?: 0L
+        val msgs = store.recentMessages(talker, 200)
+        val pending = msgs.count { it.createTime > since }
+        return pending >= minMessages.coerceAtLeast(2)
+    }
+
+    fun shouldReflect(settings: AppSettings): Boolean {
+        if (!settings.agent.evolutionEnabled) return false
+        val turns = store.meta(KEY_TURNS)?.toIntOrNull() ?: 0
+        return turns >= settings.agent.reflectionEveryTurns.coerceAtLeast(3)
+    }
+
+    fun consolidate(talker: String, displayName: String, settings: AppSettings): ConsolidationReport {
+        val now = clock.now()
+        val errors = ArrayList<String>()
+        if (!settings.provider.isConfigured()) {
+            return ConsolidationReport(talker, errors = listOf("llm_not_configured"))
+        }
+        val since = store.meta(lastKey(talker))?.toLongOrNull() ?: 0L
+        val msgs = store.recentMessages(talker, 80).filter { it.createTime > since }
+        if (msgs.isEmpty()) return ConsolidationReport(talker)
+        val previous = store.getSummary(talker)
+        var summarized = false
+        var memoriesAdded = 0
+        var attitudeUpdated = false
+
+        // 1) L2 摘要
+        val summaryObj = chatJson(
+            settings.provider,
+            "你是微信聊天记忆管理器。你只输出 JSON，不输出其他内容。",
+            buildSummaryPrompt(previous, msgs, displayName),
+        )
+        if (summaryObj != null) {
+            val summaryText = summaryObj.optString("summary", "").trim()
+            if (summaryText.isNotEmpty()) {
+                val topics = Json.strList(summaryObj, "topics").take(8)
+                store.upsertSummary(
+                    ContactSummary(
+                        contactId = talker,
+                        displayName = displayName,
+                        summary = summaryText.take(800),
+                        topics = topics,
+                        messageCount = (previous?.messageCount ?: 0) + msgs.size,
+                        updatedAt = now,
+                    )
+                )
+                summarized = true
+            }
+        } else {
+            errors.add("summary_failed")
+        }
+
+        // 2) L1 情景记忆提取
+        val extractObj = chatJson(
+            settings.provider,
+            "你是一个长期记忆提取器。你只输出 JSON，不输出其他内容。",
+            buildExtractPrompt(msgs, displayName),
+        )
+        if (extractObj != null) {
+            val arr = extractObj.optJSONArray("memories")
+            if (arr != null) {
+                val existing = store.memoriesFor(talker, 300)
+                for (i in 0 until minOf(arr.length(), 8)) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val text = o.optString("text", "").trim()
+                    if (text.length < 3 || text.length > 300) continue
+                    val kind = o.optString("kind", MemoryKind.FACT).let { if (it in MemoryKind.ALL) it else MemoryKind.FACT }
+                    val importance = Json.clampInt(o.optInt("importance", 5), 1, 10)
+                    val candidate = MemoryItem(
+                        contactId = talker,
+                        kind = kind,
+                        text = text,
+                        importance = importance,
+                        tags = Json.strList(o, "tags").take(6),
+                        source = "extract",
+                        createdAt = now,
+                        confidence = 0.8,
+                    )
+                    val merged = MemoryRetrieval.dedupe(existing, candidate)
+                    if (merged != null) {
+                        store.updateMemory(merged)
+                    } else {
+                        store.insertMemory(candidate)
+                        memoriesAdded++
+                    }
+                }
+            }
+        } else {
+            errors.add("extract_failed")
+        }
+
+        // 3) L3 态度更新（有界）
+        val attitude = store.getAttitude(talker) ?: PersonaEngine.initialAttitude(talker, displayName, now)
+        val attitudeObj = chatJson(
+            settings.provider,
+            "你是一个关系状态分析器。你只输出 JSON，不输出其他内容。",
+            buildAttitudePrompt(attitude, msgs, displayName),
+        )
+        if (attitudeObj != null) {
+            val delta = PersonaEngine.parseAttitudeDelta(attitudeObj)
+            if (delta != null) {
+                val updated = PersonaEngine.applyAttitudeDelta(
+                    attitude, delta, now,
+                    evidence = msgs.size,
+                    rate = settings.agent.evolutionRate,
+                )
+                store.saveAttitude(updated)
+                store.addEvolution(
+                    EvolutionRecord(
+                        target = "attitude:" + talker,
+                        version = updated.interactionCount,
+                        beforeText = describeAttitude(attitude),
+                        afterText = describeAttitude(updated),
+                        reason = delta.reason.take(300),
+                        createdAt = now,
+                    )
+                )
+                attitudeUpdated = true
+            }
+        } else {
+            errors.add("attitude_failed")
+        }
+
+        store.setMeta(lastKey(talker), now.toString())
+        val turns = (store.meta(KEY_TURNS)?.toIntOrNull() ?: 0) + 1
+        store.setMeta(KEY_TURNS, turns.toString())
+
+        var reflected = false
+        if (shouldReflect(settings)) {
+            reflected = reflect(settings, errors)
+        }
+        return ConsolidationReport(talker, summarized, memoriesAdded, attitudeUpdated, reflected, errors)
+    }
+
+    /** L3 人格反思：有界演化，写入演化历史 */
+    fun reflect(settings: AppSettings, errors: MutableList<String> = ArrayList()): Boolean {
+        if (!settings.agent.evolutionEnabled) return false
+        if (!settings.provider.isConfigured()) return false
+        val now = clock.now()
+        val persona = store.getPersona()
+        val memories = store.allMemories(80).filter { it.importance >= 4 }.takeLast(40)
+        val summaries = store.listSummaries().sortedByDescending { it.updatedAt }.take(8)
+        val turns = store.meta(KEY_TURNS)?.toIntOrNull() ?: settings.agent.reflectionEveryTurns
+        val userPrompt = buildReflectionPrompt(persona, memories, summaries, settings)
+        val obj = chatJson(
+            settings.provider,
+            "你是一个人格演化引擎。你只输出 JSON，不输出其他内容。",
+            userPrompt,
+        )
+        if (obj == null) {
+            errors.add("reflection_failed")
+            return false
+        }
+        val evo = PersonaEngine.parseEvolution(obj) ?: run {
+            errors.add("reflection_parse_failed")
+            return false
+        }
+        val updated = PersonaEngine.applyEvolution(
+            persona, evo, now,
+            rate = settings.agent.evolutionRate,
+            evidence = turns,
+        )
+        if (updated === persona || updated.version == persona.version) return false
+        store.savePersona(updated)
+        store.addEvolution(
+            EvolutionRecord(
+                target = "persona",
+                version = updated.version,
+                beforeText = persona.selfNarrative.take(300) + " | " + persona.traits.toText(),
+                afterText = updated.selfNarrative.take(300) + " | " + updated.traits.toText(),
+                reason = evo.reason.take(300),
+                createdAt = now,
+            )
+        )
+        store.setMeta(KEY_TURNS, "0")
+        store.setMeta(KEY_LAST_REFLECTION, now.toString())
+        return true
+    }
+
+    private fun buildSummaryPrompt(previous: ContactSummary?, msgs: List<StoredMessage>, displayName: String): String {
+        val sb = StringBuilder()
+        sb.append("请把下面这段微信聊天记录压缩成一段关系摘要，供 AI 在之后聊天时回忆。\n")
+        if (previous != null && previous.summary.isNotBlank()) {
+            sb.append("【之前的摘要】\n").append(previous.summary.take(800)).append("\n\n")
+        }
+        sb.append("【新的聊天记录】（对方：").append(displayName.ifBlank { "未知" }).append("）\n")
+        sb.append(transcript(msgs, 6000))
+        sb.append("\n输出 JSON：{\"summary\":\"更新后的关系摘要（不超过300字，包含关系氛围、重要事实、约定与未完成话题）\",\"topics\":[\"话题1\",\"话题2\"]}")
+        return sb.toString()
+    }
+
+    private fun buildExtractPrompt(msgs: List<StoredMessage>, displayName: String): String {
+        val sb = StringBuilder()
+        sb.append("从下面的微信聊天记录中提取值得长期记住的信息（事实、偏好、约定、重要事件、关系变化）。\n")
+        sb.append("只提取真正有长期价值的，每条独立、简短、具体，最多 8 条；不要提取寒暄和临时信息。\n")
+        sb.append("对方：").append(displayName.ifBlank { "未知" }).append("\n")
+        sb.append(transcript(msgs, 5000)).append("\n")
+        sb.append("输出 JSON：{\"memories\":[{\"kind\":\"fact|preference|event|promise|relation\",\"text\":\"内容\",\"importance\":1-10,\"tags\":[\"标签\"]}]}")
+        return sb.toString()
+    }
+
+    private fun buildAttitudePrompt(attitude: com.wechatai.app.core.model.ContactAttitude, msgs: List<StoredMessage>, displayName: String): String {
+        val sb = StringBuilder()
+        sb.append("根据下面的聊天记录，判断 AI 对这位联系人的态度应该发生多大变化。\n")
+        sb.append("当前态度：亲近度=").append(fmt(attitude.affinity))
+            .append("，信任度=").append(fmt(attitude.trust))
+            .append("，耐心=").append(fmt(attitude.patience))
+            .append("，熟悉度=").append(fmt(attitude.familiarity)).append("\n")
+        sb.append("当前关系描述：").append(attitude.narrative.ifBlank { "尚无" }).append("\n")
+        sb.append("对方：").append(displayName.ifBlank { "未知" }).append("\n")
+        sb.append(transcript(msgs, 5000)).append("\n")
+        sb.append("要求：只有聊天中确实出现能支撑变化的证据时才调整；变化幅度要克制（-0.08~0.08）；不要因单句客套大幅波动。\n")
+        sb.append("输出 JSON：{\"affinity_delta\":0.0,\"trust_delta\":0.0,\"patience_delta\":0.0,\"stance\":\"一句话立场\",\"narrative\":\"更新后的关系描述（不超过120字）\",\"reason\":\"变化依据\"}")
+        return sb.toString()
+    }
+
+    private fun buildReflectionPrompt(
+        persona: com.wechatai.app.core.model.PersonaState,
+        memories: List<MemoryItem>,
+        summaries: List<ContactSummary>,
+        settings: AppSettings,
+    ): String {
+        val sb = StringBuilder()
+        sb.append("你在为微信里的一个 AI 聊天人格做阶段性自我反思，让它随着经历自然成长，但不要突兀变化。\n")
+        sb.append("【当前自我认知】\n").append(persona.selfNarrative.ifBlank { "（尚未形成，请开始形成）" }).append("\n")
+        sb.append("【当前性格】").append(persona.traits.toText()).append("\n")
+        if (persona.style.isNotBlank()) sb.append("【当前风格】").append(persona.style).append("\n")
+        sb.append("【用户初始人设（必须尊重）】\n").append(settings.agent.basePersona.ifBlank { "（无）" }).append("\n\n")
+        sb.append("【近期记忆】\n")
+        memories.takeLast(25).forEach { sb.append("- [").append(it.kind).append("] ").append(it.text.take(120)).append("\n") }
+        sb.append("\n【与各联系人的关系】\n")
+        summaries.take(6).forEach { sb.append("- ").append(it.displayName.ifBlank { it.contactId }).append("：").append(it.summary.take(160)).append("\n") }
+        sb.append("\n要求：\n")
+        sb.append("1. self_narrative 只写新增或变化的部分（第一人称，<=200字），不要重复整篇；若确实没有变化就输出空字符串。\n")
+        sb.append("2. traits_delta 中每项取值范围 -0.05~0.05，必须由记忆中的真实互动支撑，不能凭空大幅改变。\n")
+        sb.append("3. 不要违背用户的初始人设与安全边界。\n")
+        sb.append("输出 JSON：{\"self_narrative\":\"...\",\"traits_delta\":{\"warmth\":0.0},\"style\":\"...\",\"reason\":\"变化依据\"}")
+        return sb.toString()
+    }
+
+    private fun transcript(msgs: List<StoredMessage>, maxChars: Int): String {
+        val sb = StringBuilder()
+        val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA)
+        val ordered = msgs.sortedBy { it.createTime }
+        for (m in ordered) {
+            val who = if (m.isSelf) "我" else m.senderName.ifBlank { m.sender }
+            sb.append("[").append(fmt.format(Date(m.createTime))).append("] ")
+                .append(who).append("：").append(m.text.take(300)).append("\n")
+        }
+        var s = sb.toString()
+        if (s.length > maxChars) s = s.takeLast(maxChars)
+        return s
+    }
+
+    private fun chatJson(provider: ProviderConfig, system: String, user: String): JSONObject? {
+        return try {
+            val client = LlmClientFactory.create(provider, transport)
+            val resp = client.chat(
+                LlmRequest(
+                    messages = listOf(LlmMessage(LlmMessage.USER, user)),
+                    system = system,
+                    temperature = 0.3,
+                    maxTokens = 900,
+                )
+            )
+            Json.extractObject(resp.text)
+        } catch (e: LlmException) {
+            null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun describeAttitude(a: com.wechatai.app.core.model.ContactAttitude): String =
+        "affinity=" + fmt(a.affinity) + ",trust=" + fmt(a.trust) +
+            ",familiarity=" + fmt(a.familiarity) + ",patience=" + fmt(a.patience) +
+            ",stance=" + a.stance
+
+    private fun fmt(v: Double): String = String.format(Locale.US, "%.2f", v)
+
+    companion object {
+        const val KEY_TURNS = "turns_since_reflection"
+        const val KEY_LAST_REFLECTION = "last_reflection_at"
+        fun lastKey(talker: String): String = "last_consolidated_" + talker
+    }
+}

@@ -1,0 +1,303 @@
+package com.wechatai.app.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.wechatai.app.WeChatAiApp
+import com.wechatai.app.core.config.AppSettings
+import com.wechatai.app.core.llm.LlmClientFactory
+import com.wechatai.app.core.llm.LlmMessage
+import com.wechatai.app.core.llm.LlmRequest
+import com.wechatai.app.core.memory.AgentStore
+import com.wechatai.app.core.memory.StoreStats
+import com.wechatai.app.core.model.ChatEvent
+import com.wechatai.app.core.model.ContactAttitude
+import com.wechatai.app.core.model.ContactSummary
+import com.wechatai.app.core.model.EvolutionRecord
+import com.wechatai.app.core.model.MemoryItem
+import com.wechatai.app.core.model.PersonaState
+import com.wechatai.app.core.model.ToolAudit
+import com.wechatai.app.deploy.PluginDeployer
+import com.wechatai.app.service.AgentService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class SimMessage(val role: String, val text: String, val detail: String = "", val time: Long = System.currentTimeMillis())
+
+data class TestState(val testing: Boolean, val ok: Boolean? = null, val message: String = "")
+data class ContactDetailData(
+    val talker: String,
+    val attitude: ContactAttitude?,
+    val summary: ContactSummary?,
+    val memories: List<MemoryItem>,
+    val evolutions: List<EvolutionRecord>,
+    val messages: List<com.wechatai.app.core.model.StoredMessage>,
+)
+
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+    private val app = application as WeChatAiApp
+    val container = app.container
+
+    val settings: StateFlow<AppSettings> = container.settings.settings
+    val engineState = container.state
+
+    private val _stats = MutableStateFlow<StoreStats>(StoreStats())
+    val stats: StateFlow<StoreStats> = _stats.asStateFlow()
+    private val _persona = MutableStateFlow(PersonaState())
+    val persona: StateFlow<PersonaState> = _persona.asStateFlow()
+    private val _memories = MutableStateFlow<List<MemoryItem>>(emptyList())
+    val memories: StateFlow<List<MemoryItem>> = _memories.asStateFlow()
+    private val _summaries = MutableStateFlow<List<ContactSummary>>(emptyList())
+    val summaries: StateFlow<List<ContactSummary>> = _summaries.asStateFlow()
+    private val _attitudes = MutableStateFlow<List<ContactAttitude>>(emptyList())
+    val attitudes: StateFlow<List<ContactAttitude>> = _attitudes.asStateFlow()
+    private val _audit = MutableStateFlow<List<ToolAudit>>(emptyList())
+    val audit: StateFlow<List<ToolAudit>> = _audit.asStateFlow()
+    private val _evolutions = MutableStateFlow<List<EvolutionRecord>>(emptyList())
+    val evolutions: StateFlow<List<EvolutionRecord>> = _evolutions.asStateFlow()
+    private val _logs = MutableStateFlow<List<String>>(emptyList())
+    val logs: StateFlow<List<String>> = _logs.asStateFlow()
+    private val _contactDetail = MutableStateFlow<ContactDetailData?>(null)
+    val contactDetail: StateFlow<ContactDetailData?> = _contactDetail.asStateFlow()
+    private val _simulatorMessages = MutableStateFlow<List<SimMessage>>(emptyList())
+    val simulatorMessages: StateFlow<List<SimMessage>> = _simulatorMessages.asStateFlow()
+    private val _testState = MutableStateFlow<TestState>(TestState(false))
+    val testState: StateFlow<TestState> = _testState.asStateFlow()
+    private val _toast = MutableStateFlow<String?>(null)
+    val toast: StateFlow<String?> = _toast.asStateFlow()
+    private val _deployResult = MutableStateFlow<PluginDeployer.Result?>(null)
+    val deployResult: StateFlow<PluginDeployer.Result?> = _deployResult.asStateFlow()
+
+    private var bridgePort: Int = settings.value.bridge.port
+
+    init {
+        refresh()
+        viewModelScope.launch {
+            container.state.collect { refresh() }
+        }
+    }
+
+    fun refresh() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val db = container.db
+            _stats.value = db.stats()
+            _persona.value = db.getPersona()
+            _memories.value = db.allMemories(300)
+            _summaries.value = db.listSummaries()
+            _attitudes.value = db.listAttitudes()
+            _audit.value = db.listToolAudit(200)
+            _evolutions.value = db.listEvolutions("persona", 50)
+            _logs.value = container.logs().map { it.line() }.reversed()
+        }
+    }
+
+    fun refreshLogs() {
+        _logs.value = container.logs().map { it.line() }.reversed()
+    }
+
+    fun showToast(message: String) {
+        _toast.value = message
+    }
+
+    fun consumeToast() {
+        _toast.value = null
+    }
+
+    fun updateSettings(block: (AppSettings) -> AppSettings) {
+        val before = settings.value
+        val next = container.settings.update(block)
+        if (before.bridge.port != next.bridge.port) {
+            container.restartBridge()
+            bridgePort = next.bridge.port
+        }
+        refresh()
+    }
+
+    fun setPaused(paused: Boolean) = updateSettings { it.copy(paused = paused) }
+
+    fun startService() {
+        AgentService.start(app)
+        container.updateState { it.copy(serviceRunning = true) }
+        showToast("后台服务已启动")
+    }
+
+    fun stopService() {
+        AgentService.stop(app)
+        container.updateState { it.copy(serviceRunning = false) }
+        showToast("后台服务已停止")
+    }
+
+    fun testConnection() {
+        val cfg = settings.value.provider
+        if (!cfg.isConfigured()) {
+            _testState.value = TestState(false, false, "请先填写 API Key / 模型 / 接口地址")
+            return
+        }
+        _testState.value = TestState(true)
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val client = LlmClientFactory.create(cfg, container.transport)
+                    val t0 = System.currentTimeMillis()
+                    val resp = client.chat(
+                        LlmRequest(
+                            messages = listOf(LlmMessage(LlmMessage.USER, "只回复：连接成功")),
+                            system = "你是一个连通性测试助手。",
+                            temperature = 0.1,
+                            maxTokens = 20,
+                        )
+                    )
+                    TestState(false, true, "连接成功 · " + (System.currentTimeMillis() - t0) + "ms · 返回: " + resp.text.take(80))
+                } catch (e: Exception) {
+                    TestState(false, false, "连接失败: " + (e.message ?: e.javaClass.simpleName))
+                }
+            }
+            _testState.value = result
+        }
+    }
+
+    fun sendSimulator(input: String) {
+        val text = input.trim()
+        if (text.isEmpty()) return
+        val msgs = _simulatorMessages.value + SimMessage("user", text)
+        _simulatorMessages.value = msgs
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    container.engine.respondToText(
+                        talker = SIM_TALKER,
+                        senderName = SIM_NAME,
+                        text = text,
+                        isGroup = false,
+                        settings = settings.value,
+                    )
+                } catch (e: Exception) {
+                    null
+                }
+            }
+            val added = ArrayList(_simulatorMessages.value)
+            if (result == null) {
+                added.add(SimMessage("system", "处理异常"))
+            } else when (result.action) {
+                "reply" -> {
+                    result.parts.forEach { part -> added.add(SimMessage("assistant", part)) }
+                    if (result.toolCalls.isNotEmpty()) {
+                        added.add(SimMessage("system", "工具调用: " + result.toolCalls.joinToString { it.tool + (if (it.ok) "✓" else "✗") }))
+                    }
+                }
+                "skip" -> added.add(SimMessage("system", "已跳过: " + (result.reason ?: "")))
+                else -> added.add(SimMessage("system", "错误: " + (result.message ?: result.code ?: "")))
+            }
+            _simulatorMessages.value = added
+            refresh()
+        }
+    }
+
+    fun clearSimulator() {
+        _simulatorMessages.value = emptyList()
+    }
+
+    fun triggerConsolidation(talker: String, displayName: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                try {
+                    container.engine.consolidator.consolidate(talker, displayName, settings.value)
+                } catch (e: Exception) {
+                    container.log("WARN", "手动巩固失败: " + e.message)
+                }
+            }
+            refresh()
+            showToast("记忆巩固已执行")
+        }
+    }
+
+    fun triggerReflection() {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                try {
+                    container.engine.consolidator.reflect(settings.value)
+                } catch (e: Exception) {
+                    false
+                }
+            }
+            refresh()
+            showToast(if (ok) "人格反思完成" else "反思未产生变化（可能证据不足）")
+        }
+    }
+
+    fun deleteMemory(id: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            container.db.deleteMemory(id)
+            refresh()
+        }
+    }
+
+    fun loadContactDetail(talker: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _contactDetail.value = ContactDetailData(
+                talker = talker,
+                attitude = container.db.getAttitude(talker),
+                summary = container.db.getSummary(talker),
+                memories = container.db.memoriesFor(talker, 100),
+                evolutions = container.db.listEvolutions("attitude:" + talker, 30),
+                messages = container.db.recentMessages(talker, 40),
+            )
+        }
+    }
+
+    fun clearContact(talker: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            container.db.clearContactData(talker)
+            refresh()
+            loadContactDetail(talker)
+            showToast("该联系人的数据已清空")
+        }
+    }
+
+    fun deployPlugin() {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { PluginDeployer.deploy(app) }
+            _deployResult.value = result
+            showToast(result.message)
+        }
+    }
+
+    fun exportPlugin() {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { PluginDeployer.exportZip(app) }
+            _deployResult.value = result
+            showToast(result.message)
+        }
+    }
+
+    fun clearAllData() {
+        viewModelScope.launch(Dispatchers.IO) {
+            container.resetAllData()
+            refresh()
+            showToast("全部数据已清空")
+        }
+    }
+
+    fun toggleTool(name: String, allowed: Boolean) {
+        updateSettings { s ->
+            s.copy(tools = s.tools.withMode(name, if (allowed) "auto" else "off"))
+        }
+    }
+
+    fun formatTime(ts: Long): String {
+        if (ts <= 0) return "-"
+        return SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(ts))
+    }
+
+    companion object {
+        const val SIM_TALKER = "wxid_sim_friend"
+        const val SIM_NAME = "模拟好友"
+    }
+}

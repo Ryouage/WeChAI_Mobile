@@ -1,0 +1,23 @@
+# 构建产物
+.gradle/
+.kotlin/
+build/
+app/build/
+test/plugin-harness/out/
+app/src/main/assets/waplugin/
+
+# 本地工具链 / 调研资料（体积大，可重新获取）
+toolchain/
+research/
+
+# 本机配置
+local.properties
+*.log
+tools/e2e_out.log
+reports/*.png
+
+# IDE / OS
+.idea/
+*.iml
+.DS_Store
+Thumbs.db

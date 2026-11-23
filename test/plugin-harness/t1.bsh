@@ -1,0 +1,12 @@
+String a(String p) {
+    return b(p);
+}
+String b(String p) {
+    try {
+        return "hello " + p;
+    } finally {
+        log("fin");
+    }
+}
+void log(Object o) { System.out.println(o); }
+System.out.println(a("world"));

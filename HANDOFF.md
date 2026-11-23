@@ -1,0 +1,216 @@
+# HANDOFF · WeChatAI（微信个人 AI 智能体）
+
+> 检查点时间：2026-11-23 23:55（Asia/Shanghai）
+> 状态：**主体功能已实现并通过 App 真机端到端验证；插件在真实微信内的加载尚未验证（设备无 root/LSPosed）；插件↔App 的真机联调步骤存在挂起问题待修复。**
+
+---
+
+## 1. 目标（原始需求）
+
+编写一个安卓 APP，基于开源 LSPosed 模块 **WAuxiliary**，实现一款基于微信运行的、具有**分层记忆**和**有限工具权限**的个人 AI 智能体：
+
+- 接入大模型 API；
+- 在安卓设备上**后台运行**；
+- 按设定好的人格提示词**自主回复微信消息**；
+- 可选：不设定过多初始人格提示词，让 AI 随聊天记录增加产生**性格的自主变化**与**对列表聊天对象态度的自主变化**。
+
+## 2. 当前完成度总览
+
+| 模块 | 状态 |
+|---|---|
+| 架构设计（App 大脑 + WAuxiliary 插件手脚，本机 HTTP 桥接） | ✅ 完成并有文档 |
+| Android App（Kotlin/Compose）：模型接入、分层记忆、人格演化、工具权限、后台服务、控制台 UI | ✅ 完成 |
+| App 真机验证（安装、UI、桥接、LLM、工具、巩固、反思） | ✅ 32/32 E2E 通过 |
+| WAuxiliary 插件（BeanShell）：触发/过滤/桥接/设置/命令/重连 | ✅ 完成 |
+| 插件 JVM 仿真测试（Mock WA API） | ✅ 21/22（唯一失败为测试断言问题，已修复待复跑） |
+| 插件 ↔ 真实 App 联调 E2E（JVM） | ⚠️ 挂起，待修复 |
+| 真实微信内插件端到端验证 | ❌ 未做（设备无 root/LSPosed） |
+| 文档 | ✅ 除最终报告外基本完成 |
+| 交付物 | ✅ `dist/WeChatAI-App-1.0.0-debug.apk`、`dist/WeChatAI-Plugin-1.0.0.zip` |
+
+## 3. 已实现内容
+
+### 3.1 Android App（`app/`）
+
+**核心（纯 JVM，可单测）** `app/src/main/java/com/wechatai/app/core/`：
+- `llm/Llm.kt`：OpenAI 兼容 / Anthropic / Gemini 三种客户端；可替换 `LlmTransport`（HttpURLConnection 实现 + 测试注入）
+- `agent/AgentEngine.kt`：消息处理主流程（L0 写入、上下文检索、LLM 循环、工具调用、回复消毒）
+- `agent/PromptBuilder.kt`：人格/态度/摘要/记忆/工具/协议的完整系统提示词
+- `agent/Consolidator.kt`：L2 摘要、L1 记忆提取、L3 态度更新、周期人格反思
+- `agent/ToolProtocol.kt`、`agent/ReplySanitizer.kt`
+- `memory/`：`AgentStore` 接口、`InMemoryAgentStore`、`MemoryRetrieval`（关键词+时间衰减+重要性+关系相关）
+- `persona/PersonaEngine.kt`：有界演化（性格 ≤0.05/次、态度 ≤0.08/次、证据门槛、价值观/边界不可变）
+- `tools/Tools.kt`：工具注册表、权限（off/auto）、限频、审计；工具：memory_search/memory_save/time_now/web_search/note_add/note_list/persona_note
+- `bridge/LocalHttpServer.kt`、`bridge/BridgeJson.kt`：本机 HTTP/1.1 服务与协议编解码
+- `config/Config.kt`、`model/Models.kt`、`util/Json.kt`
+
+**Android 层** `app/src/main/java/com/wechatai/app/`：
+- `data/WeChatAiDb.kt`：SQLite 实现（messages/memories/summaries/persona/evolutions/attitudes/tool_audit/kv）
+- `data/SettingsRepository.kt`：设置 JSON 持久化、令牌生成（首次启动落盘）
+- `AppContainer.kt`、`BridgeController.kt`：依赖装配、路由、鉴权、限频、心跳、调试接口（仅 debug 构建）
+- `service/AgentService.kt`：前台服务（dataSync）+ 常驻通知 + 5 分钟 tick
+- `service/BootReceiver.kt`：开机自启
+- `deploy/PluginDeployer.kt`：从 assets 一键部署插件到微信插件目录 / 导出 zip
+- `ui/`：Compose 控制台（首页/记忆/人格/模型/设置/工具/插件部署/日志/模拟聊天/联系人档案）
+- `app/build.gradle.kts`：preBuild 自动把 `plugin/WeChatAI` 同步进 APK assets（一键部署用）
+
+### 3.2 WAuxiliary 插件（`plugin/WeChatAI/`）
+
+- `info.prop`、`main.java`（加载模块 + 宿主回调）
+- `src/Http.java`：原生 Socket HTTP 客户端（避开 localhost 明文策略；含 chunked 解码）
+- `src/Config.java`：配置读写（config.prop）、静默时段、CSV 列表、会话 mute
+- `src/Bridge.java`：事件组装（含 queryHistoryMsg 历史/群信息）、POST /v1/event、回复分条发送、心跳、错误节流通知
+- `src/Service.java`：onLoad/onUnload、单线程队列 worker、定时同步/心跳线程、去重、限频、触发判断
+- `src/Commands.java`：`/ai status|on|off|test|sync|mute|unmute|bind|token|clear|help`
+- `src/SettingsUi.java`：原生 Dialog 设置（桥接地址/令牌/触发方式/群设置/黑白名单选择器/限频/静默/前缀/状态）
+- `readme.md`
+
+### 3.3 测试与工具
+
+- `app/src/test/java/com/wechatai/app/core/`：CoreTest、AgentEngineTest、ConsolidatorTest（JVM）
+- `test/plugin-harness/`：BeanShell 2.0b5 + MockHost（模拟 WA API/桥接）+ Android 类 stub + `Harness.java`（22 项断言，支持 mock/real 模式）
+- `tools/mock_llm.py`：OpenAI 兼容 Mock LLM（工具协议、巩固/反思 JSON、请求日志）
+- `tools/e2e_test.py`：App 真机 E2E（32 项断言；第 14 步插件联调待修复）
+- `tools/build_plugin.py`、`tools/build_apk.bat`
+- `README.md`、`docs/01~07`
+
+### 3.4 文档
+
+- `docs/01-architecture.md`：总体架构、消息流、模块划分、分层记忆、数据模型、安全
+- `docs/02-bridge-protocol.md`：桥接协议 v1（ping/plugin config/event/heartbeat/错误码）
+- `docs/03-installation.md`：安装、部署插件、启用、命令、FAQ
+- `docs/04-memory-persona.md`：分层记忆与人格演化设计细节
+- `docs/05-tools-security.md`：工具权限、审计、桥接安全、隐私
+- `docs/06-testing.md`：测试报告（已验证/待复跑/真机验收清单）
+- `docs/07-limitations.md`：限制与风险
+
+## 4. 已验证的证据
+
+1. **单元测试**：`./gradlew :app:testDebugUnitTest` → BUILD SUCCESSFUL。
+2. **App 真机 E2E**：`python tools/e2e_test.py` → **通过 32，失败 0**（安装/启动、鉴权、回复、工具审计、去重、记忆巩固、人格反思 v1→v2、暂停、心跳）。
+3. **真机 UI 截图**：`reports/screen_tap.png`（App 首页：后台服务运行中、桥接 127.0.0.1:18765、DeepSeek、人格 v1）、`reports/screen_page2.png`（桌面图标）。
+4. **插件仿真**：21/22（mock 模式；唯一失败为测试断言，已修复待复跑）。
+5. 交付物哈希：
+   - APK `dist/WeChatAI-App-1.0.0-debug.apk` sha256 `2e5922bfb04115333d810bfa2c1556c7bd71972ca53f8e653f37a1c90646f839`
+   - 插件 zip `dist/WeChatAI-Plugin-1.0.0.zip` sha256 `05ba4021ff24af97e93af29601e0aa0082ceea998f935e7c91e88cea2209f4a5`
+
+## 5. 未完成 / 已知问题（按优先级）
+
+1. **【P0】插件 real 模式联调挂起**（E2E 第 14 步）：2026-11-23 23:52 启动的 `python tools/e2e_test.py` 在插件↔App 联调步骤挂起，已人工 kill。排查建议：
+   - 先确认 `adb forward tcp:18765 tcp:18765` 与 App 桥接可用，再手动跑 `bash test/plugin-harness/run.sh real 18765 <token>`；
+   - Harness 里 JVM 可能因插件 scheduler/worker 非 daemon 线程在异常后不退出 → 在 `Harness.main` 外层加 try/finally + `System.exit`；
+   - E2E 里对 harness 子进程加 timeout/kill、输出落盘。
+2. **【P1】真实微信内插件端到端验证**：测试设备（HONOR EBG-AN10）当前没有可用 root/LSPosed，无法加载 WAuxiliary。可选路径：
+   - 检查设备上已安装的 **KernelSU**（桌面可见）是否能启用 root；若可用，安装 LSPosed + WAuxiliary 后按 `docs/06-testing.md §5` 验收；
+   - 或使用另一台已 root 设备 / 模拟器（注意微信风控与登录风险）。
+3. **【P1】targetSdk 决策**：为排查荣耀启动拦截，`app/build.gradle.kts` 当前 `targetSdk = 31`（临时）。已证明与启动拦截无关；建议改回 34 后重建 + 重跑 E2E。
+4. **【P2】插件 mock 模式复跑**：修复断言后重跑 `bash test/plugin-harness/run.sh` 确认 22/22，并更新 `docs/06-testing.md`。
+5. **【P2】最终报告**：`docs/08-final-report.md` 未写（汇总成果、验证范围、限制、使用说明）。
+6. **【P2】E2E 日志被截断**：`tools/e2e_out.log` 当前 0 字节（挂起运行导致），复跑即可恢复。
+7. **【P3】插件设置 UI 较简陋**；可选增强（好友/群选择器已实现，更多设置在 App 中）。
+
+## 6. 关键文件索引
+
+```
+D:/WeChatAI_Mobile/
+├── README.md                    项目总览与快速开始
+├── HANDOFF.md                   本文件
+├── resume.sh                    一条命令恢复/继续（见 §9）
+├── settings.gradle.kts / build.gradle.kts / gradle.properties / local.properties
+├── app/
+│   ├── build.gradle.kts         含 plugin assets 自动同步任务
+│   └── src/main/java/com/wechatai/app/
+│       ├── core/...             LLM/记忆/人格/工具/Agent/桥接（纯 JVM）
+│       ├── data/...             SQLite + 设置
+│       ├── service/...          前台服务/开机自启
+│       ├── deploy/PluginDeployer.kt
+│       └── ui/...               Compose 控制台
+├── app/src/main/assets/waplugin/WeChatAI/   （构建时由 plugin/ 同步生成的副本）
+├── app/src/test/java/com/wechatai/app/core/  单元测试
+├── plugin/WeChatAI/             WAuxiliary 插件（可交付目录）
+├── test/plugin-harness/         插件 JVM 仿真（run.sh / src / mock_prelude.bsh / lib）
+├── tools/                       mock_llm.py / e2e_test.py / build_plugin.py / build_apk.bat
+├── docs/01~07                   设计/协议/安装/记忆人格/工具安全/测试/限制
+├── dist/                        交付物（APK + 插件 zip）
+├── reports/                     真机截图（screen_*.png）
+├── research/                    调研资料（WAuxiliary 仓库、APK 反编译、官方插件示例）— 不入库
+└── toolchain/                   本地工具链（JDK/Gradle/SDK/jadx）— 不入库
+```
+
+## 7. 环境与工具链（断点恢复必须知道）
+
+| 项目 | 路径 / 值 |
+|---|---|
+| JDK 17 | `C:/Program Files/HBuilderX.4.76.2025082103/HBuilderX/plugins/amazon-corretto`（java/javac 17.0.12） |
+| Gradle 8.9 | `D:/WeChatAI_Mobile/toolchain/gradle/gradle-8.9`（仓库带 wrapper，分发地址已指向腾讯镜像） |
+| Android SDK | `D:/WeChatAI_Mobile/toolchain/android-sdk`（platform-34、build-tools 34.0.0、platform-tools） |
+| jadx | `D:/WeChatAI_Mobile/toolchain/jadx`（调研用，已反编译 WAuxiliary 到 `toolchain/dl/wauxv_src`） |
+| adb | `C:/Program Files (x86)/platform-tools/adb.exe`（已在 PATH） |
+| Python | `D:/Python/python.exe`（3.12） |
+| Node | v24（未用于本项目，可忽略） |
+| GitHub 代理 | `http://127.0.0.1:7897`（Clash；下载 GitHub 时用 `export https_proxy=...`） |
+| Maven 镜像 | Aliyun（已写入 settings.gradle.kts） |
+| Gradle 镜像 | `https://mirrors.cloud.tencent.com/gradle/` |
+| Android SDK 镜像 | `https://mirrors.cloud.tencent.com/AndroidSDK/` |
+| 测试设备 | HONOR EBG-AN10，Android 12，序列号 TTNDU20C10004618，微信 8.0.71 |
+
+**注意（MSYS/Git Bash）**：运行 adb 涉及设备绝对路径时加 `export MSYS_NO_PATHCONV=1`，否则 `/sdcard/...` 会被转换成 Windows 路径。
+
+## 8. 常用命令
+
+```bash
+# 环境变量（每次新 shell 需要）
+export JAVA_HOME='C:/Program Files/HBuilderX.4.76.2025082103/HBuilderX/plugins/amazon-corretto'
+export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
+
+cd D:/WeChatAI_Mobile
+
+# 构建 APK
+./gradlew :app:assembleDebug --no-daemon
+# 单元测试
+./gradlew :app:testDebugUnitTest --no-daemon
+# 插件打包
+python tools/build_plugin.py
+# 插件 mock 仿真
+bash test/plugin-harness/run.sh
+# App 真机 E2E（需连接手机；首次需手动点开 App 一次）
+python tools/e2e_test.py
+# 启动 mock LLM（E2E 会自动启动；手动调试时）
+python tools/mock_llm.py 19090
+# 安装/启动 App
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell am start -n com.wechatai.app/.ui.MainActivity
+# 读取桥接令牌
+adb shell run-as com.wechatai.app cat shared_prefs/wechatai_settings.xml
+```
+
+## 9. 恢复步骤（断电后）
+
+```bash
+cd D:/WeChatAI_Mobile
+bash resume.sh
+```
+
+`resume.sh` 会：设置工具链环境变量 → 重建 local.properties（如缺失）→ 清理 adb forward/reverse → 构建 APK + 跑单元测试 → 打包插件 → 打印交付物路径与下一步清单。可选设置 `DEVICE_E2E=1` 额外跑真机 E2E（需设备在线且 App 已手动启动过一次）。
+
+## 10. 关键坑与修复记录（避免重复踩）
+
+1. **BeanShell 2.0b5 语法限制**（WA 插件运行时同源风险）：
+   - 方法参数不能带 `final`；已全部移除；
+   - `try { return ...; } finally { ... }` 会导致方法被当成 void（实测）；`Http.wcaiHttpRequest` 已改为"局部结果变量 + finally 后 return"；
+   - 避免依赖匿名内部类捕获局部变量 → `Service.java` 改为 LinkedBlockingQueue + 单 worker 线程。
+2. **荣耀系统首次启动拦截**：侧载应用在"用户从未手动启动过"时，`adb shell am start`/monkey 均失败（Error type 3 / result -91/-92），桌面手动点开一次后 adb 启动正常。E2E 已适配（真机验收时注意）。
+3. **App 设置未落盘**：最初 SettingsRepository 只在内存生成令牌，导致设备上读不到 token；已改为 init 时持久化。
+4. **重复 MainActivity**：ui/ui 路径下误建同名文件曾导致编译失败；已修正。
+5. **E2E 巩固/反思时序**：无新消息时 consolidate 会提前返回、不累计反思轮次；E2E 改为"发消息 → 巩固"多次累计。
+6. **WAuxiliary APK 反编译**：插件运行时/敏感逻辑被混淆/加固，无法从 APK 拿到 API 实现；以官方插件文档 + 同版本插件示例为准（`research/WAuxiliary_Plugin/`）。
+7. **设备无 root**：先前会话的 ghostroot 方案无持久化且 overlay 不可用；当前设备仍无 LSPosed，因此真实微信端到端未验证。
+
+## 11. 下一步建议（优先级顺序）
+
+1. 修插件 real 模式联调挂起 → 让 `python tools/e2e_test.py` 全绿（含第 14 步）。
+2. 复跑插件 mock 仿真确认 22/22；更新 `docs/06-testing.md`。
+3. 检查 KernelSU 是否可用；若可 root，安装 LSPosed + WAuxiliary，按 `docs/06-testing.md §5` 做真实微信验收。
+4. targetSdk 恢复 34 并重跑 E2E/冒烟。
+5. 写 `docs/08-final-report.md`，汇总交付物、验证范围、限制与使用手册。
+6. 可选增强：流式输出、主动发起消息、单个记忆/人格回滚 UI、语义向量检索、多账号隔离。

@@ -1,0 +1,45 @@
+// WeChatAI 插件 JVM 仿真：模拟 WAuxiliary 运行时注入的全局变量与 API
+String pluginName = "WeChatAI 微信智能体";
+String pluginVersion = "1.0.0";
+String pluginUpdateTime = "20261124";
+String pluginAuthor = "WeChatAI";
+String pluginId = "wechatai.harness";
+String hostVerName = "8.0.71";
+int hostVerCode = 3080;
+String hostVerClient = "android";
+Object hostContext = null;
+
+void log(Object msg) { __host.log(String.valueOf(msg)); }
+void toast(String text) { __host.toast(text); }
+void notify(String title, String text) { __host.notify(title, text); }
+
+void sendText(String talker, String content) { __host.sendText(talker, content); }
+void sendText(String talker, String content, Object callback) { __host.sendText(talker, content); }
+void insertSystemMsg(String talker, String content, long createTime) { __host.insertSystemMsg(talker, content); }
+
+List queryHistoryMsg(String talker, long startTime, boolean isAsc, int count) {
+    return __host.queryHistory(talker, startTime, isAsc, count);
+}
+
+List getFriendList() { return __host.getFriendList(); }
+List getGroupList() { return __host.getGroupList(); }
+String getFriendRemarkName(String wxid) { return __host.getFriendRemark(wxid); }
+String getFriendNickName(String wxid) { return __host.getFriendNick(wxid); }
+String getFriendDisplayName(String wxid, String roomId) { return __host.getFriendDisplay(wxid, roomId); }
+int getGroupMemberCount(String roomId) { return __host.getGroupMemberCount(roomId); }
+String getLoginWxid() { return __host.loginWxid; }
+Object getTopActivity() { return null; }
+
+void addConversationItemMenuItem(String title, Object action) { __host.log("MENU conversation: " + title); }
+void addHomePopMenuItem(String title, String icon, Runnable action) { __host.log("MENU home: " + title); }
+
+String getString(String key, String defValue) { return __host.getString(key, defValue); }
+boolean getBoolean(String key, boolean defValue) { return __host.getBoolean(key, defValue); }
+int getInt(String key, int defValue) { return __host.getInt(key, defValue); }
+long getLong(String key, long defValue) { return __host.getLong(key, defValue); }
+void putString(String key, String value) { __host.put(key, value); }
+void putBoolean(String key, boolean value) { __host.put(key, String.valueOf(value)); }
+void putInt(String key, int value) { __host.put(key, String.valueOf(value)); }
+void putLong(String key, long value) { __host.put(key, String.valueOf(value)); }
+
+void loadJava(String path) { __runtime.loadJava(path); }

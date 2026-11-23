@@ -1,0 +1,136 @@
+package com.wechatai.app.core.memory
+
+import com.wechatai.app.core.model.ContactAttitude
+import com.wechatai.app.core.model.ContactSummary
+import com.wechatai.app.core.model.EvolutionRecord
+import com.wechatai.app.core.model.MemoryItem
+import com.wechatai.app.core.model.PersonaState
+import com.wechatai.app.core.model.StoredMessage
+import com.wechatai.app.core.model.ToolAudit
+
+/** 纯内存实现：用于 JVM 单元测试与"无数据库"降级 */
+class InMemoryAgentStore : AgentStore {
+    private val messages = ArrayList<StoredMessage>()
+    private val memories = ArrayList<MemoryItem>()
+    private val summaries = LinkedHashMap<String, ContactSummary>()
+    private val attitudes = LinkedHashMap<String, ContactAttitude>()
+    private val evolutions = ArrayList<EvolutionRecord>()
+    private val audits = ArrayList<ToolAudit>()
+    private val metas = LinkedHashMap<String, String>()
+    private var persona = PersonaState()
+    private var memSeq = 1L
+    private var msgSeq = 1L
+
+    override fun appendMessages(items: List<StoredMessage>) {
+        synchronized(messages) {
+            for (m in items) {
+                messages.add(
+                    m.copy(
+                        id = msgSeq++,
+                        createTime = if (m.createTime > 0) m.createTime else System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+    }
+
+    override fun recentMessages(talker: String, limit: Int): List<StoredMessage> = synchronized(messages) {
+        messages.filter { it.talker == talker }.sortedBy { it.createTime }.takeLast(limit)
+    }
+
+    override fun lastMessageTime(talker: String): Long = synchronized(messages) {
+        messages.filter { it.talker == talker }.maxOfOrNull { it.createTime } ?: 0L
+    }
+
+    override fun clearMessages(talker: String) {
+        synchronized(messages) { messages.removeAll { it.talker == talker } }
+    }
+
+    override fun insertMemory(m: MemoryItem): Long {
+        val id = memSeq++
+        memories.add(m.copy(id = id, createdAt = if (m.createdAt > 0) m.createdAt else System.currentTimeMillis()))
+        return id
+    }
+
+    override fun updateMemory(m: MemoryItem) {
+        val idx = memories.indexOfFirst { it.id == m.id }
+        if (idx >= 0) memories[idx] = m
+    }
+
+    override fun memoriesFor(contactId: String?, limit: Int): List<MemoryItem> = synchronized(memories) {
+        memories.filter { contactId == null || it.contactId == null || it.contactId == contactId }
+            .sortedByDescending { it.createdAt }
+            .take(limit)
+    }
+
+    override fun allMemories(limit: Int): List<MemoryItem> = synchronized(memories) {
+        memories.sortedByDescending { it.createdAt }.take(limit)
+    }
+
+    override fun deleteMemory(id: Long) {
+        synchronized(memories) { memories.removeAll { it.id == id } }
+    }
+
+    override fun touchMemories(ids: List<Long>, at: Long) {
+        for (id in ids) {
+            val idx = memories.indexOfFirst { it.id == id }
+            if (idx >= 0) memories[idx] = memories[idx].copy(lastAccessAt = at, accessCount = memories[idx].accessCount + 1)
+        }
+    }
+
+    override fun getSummary(contactId: String): ContactSummary? = summaries[contactId]
+
+    override fun upsertSummary(s: ContactSummary) {
+        summaries[s.contactId] = s
+    }
+
+    override fun listSummaries(): List<ContactSummary> = summaries.values.toList()
+
+    override fun getPersona(): PersonaState = persona
+
+    override fun savePersona(p: PersonaState) {
+        persona = p
+    }
+
+    override fun listEvolutions(target: String, limit: Int): List<EvolutionRecord> =
+        evolutions.filter { it.target == target }.sortedByDescending { it.createdAt }.take(limit)
+
+    override fun addEvolution(r: EvolutionRecord) {
+        evolutions.add(r.copy(id = (evolutions.size + 1).toLong()))
+    }
+
+    override fun getAttitude(contactId: String): ContactAttitude? = attitudes[contactId]
+
+    override fun saveAttitude(a: ContactAttitude) {
+        attitudes[a.contactId] = a
+    }
+
+    override fun listAttitudes(): List<ContactAttitude> = attitudes.values.toList()
+
+    override fun auditTool(t: ToolAudit) {
+        audits.add(t)
+    }
+
+    override fun listToolAudit(limit: Int): List<ToolAudit> = audits.sortedByDescending { it.createdAt }.take(limit)
+
+    override fun meta(key: String): String? = metas[key]
+
+    override fun setMeta(key: String, value: String) {
+        metas[key] = value
+    }
+
+    override fun stats(): StoreStats = StoreStats(
+        messages = messages.size,
+        memories = memories.size,
+        contacts = attitudes.size,
+        personaVersion = persona.version,
+        lastEventAt = messages.maxOfOrNull { it.createTime } ?: 0L,
+    )
+
+    override fun clearContactData(contactId: String) {
+        synchronized(messages) { messages.removeAll { it.talker == contactId } }
+        synchronized(memories) { memories.removeAll { it.contactId == contactId } }
+        summaries.remove(contactId)
+        attitudes.remove(contactId)
+    }
+}

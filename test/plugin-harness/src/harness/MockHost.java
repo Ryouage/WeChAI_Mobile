@@ -1,0 +1,223 @@
+package harness;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.*;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import java.util.concurrent.*;
+
+/** 模拟 WAuxiliary 插件宿主 + 模拟 WeChatAI App 桥接服务 */
+public class MockHost {
+    public static final MockHost INSTANCE = new MockHost();
+
+    public final Map<String, String> config = new ConcurrentHashMap<>();
+    public final List<Sent> sent = Collections.synchronizedList(new ArrayList<>());
+    public final List<MockMsg> history = Collections.synchronizedList(new ArrayList<>());
+    public final List<MockFriend> friends = new ArrayList<>();
+    public final List<MockGroup> groups = new ArrayList<>();
+    public final List<String> logs = Collections.synchronizedList(new ArrayList<>());
+    public final List<String> notifications = Collections.synchronizedList(new ArrayList<>());
+    public final List<String> systemMsgs = Collections.synchronizedList(new ArrayList<>());
+
+    public volatile String replyMode = "reply";
+    public volatile int bridgePort = 18777;
+    public volatile int eventCount = 0;
+    public volatile String lastEventBody = "";
+    public volatile String loginWxid = "wxid_self";
+    public volatile String hostVer = "8.0.71";
+    public volatile String triggerMode = "all";
+    public volatile String groupTriggerMode = "at_me";
+    public volatile int rateLimit = 8;
+    public volatile String replyPrefix = "";
+    public volatile int maxParts = 2;
+
+    private HttpServer server;
+
+    public static class Sent {
+        public final String talker;
+        public final String text;
+        public final long at;
+        public Sent(String talker, String text) {
+            this.talker = talker;
+            this.text = text;
+            this.at = System.currentTimeMillis();
+        }
+    }
+
+    public void init() {
+        friends.add(new MockFriend("wxid_friend", "张三"));
+        friends.add(new MockFriend("wxid_friend2", "李四"));
+        groups.add(new MockGroup("123@chatroom", "测试群"));
+        history.add(new MockMsg(1001L, "wxid_friend", "wxid_friend", false, "在吗", System.currentTimeMillis() - 60000));
+        history.add(new MockMsg(1002L, "wxid_friend", "wxid_self", true, "在的", System.currentTimeMillis() - 30000));
+        config.put("wcai_bridge_host", "127.0.0.1");
+        config.put("wcai_bridge_port", String.valueOf(bridgePort));
+        config.put("wcai_bridge_token", "test-token");
+    }
+
+    public void startServer() throws IOException {
+        server = HttpServer.create(new InetSocketAddress("127.0.0.1", bridgePort), 0);
+        server.createContext("/v1/ping", this::handlePing);
+        server.createContext("/v1/plugin/config", this::handleConfig);
+        server.createContext("/v1/event", this::handleEvent);
+        server.createContext("/v1/heartbeat", this::handleHeartbeat);
+        server.setExecutor(Executors.newFixedThreadPool(2));
+        server.start();
+    }
+
+    public void stopServer() {
+        if (server != null) server.stop(0);
+    }
+
+    private void handlePing(HttpExchange ex) throws IOException {
+        respond(ex, 200, new JSONObject()
+                .put("ok", true).put("name", "WeChatAI").put("version", "1.0.0")
+                .put("protocol", 1).put("engine", "ready").put("paused", false)
+                .put("token_required", true).put("server_time", System.currentTimeMillis())
+                .put("stats", new JSONObject().put("replies_today", 0).put("memories", 0)));
+    }
+
+    private void handleConfig(HttpExchange ex) throws IOException {
+        JSONObject cfg = new JSONObject();
+        cfg.put("enabled", true);
+        cfg.put("trigger_mode", triggerMode);
+        cfg.put("keyword", "");
+        cfg.put("prefix", "");
+        cfg.put("group_enabled", true);
+        cfg.put("group_trigger_mode", groupTriggerMode);
+        cfg.put("whitelist_users", new JSONArray());
+        cfg.put("blacklist_users", new JSONArray());
+        cfg.put("whitelist_groups", new JSONArray());
+        cfg.put("blacklist_groups", new JSONArray());
+        cfg.put("rate_limit_per_min", rateLimit);
+        cfg.put("quiet_hours", "");
+        cfg.put("reply_prefix", replyPrefix);
+        cfg.put("max_reply_parts", maxParts);
+        cfg.put("typing_hint", false);
+        cfg.put("owner_wxid", loginWxid);
+        respond(ex, 200, new JSONObject().put("ok", true).put("config", cfg));
+    }
+
+    private void handleEvent(HttpExchange ex) throws IOException {
+        String body = readBody(ex);
+        lastEventBody = body;
+        eventCount++;
+        JSONObject resp = new JSONObject();
+        if ("skip".equals(replyMode)) {
+            resp.put("ok", true).put("action", "skip").put("reason", "quiet_hours");
+        } else if ("error".equals(replyMode)) {
+            resp.put("ok", false).put("action", "error").put("code", "llm_not_configured").put("message", "mock error");
+        } else if ("multi".equals(replyMode)) {
+            resp.put("ok", true).put("request_id", "mock-multi").put("action", "reply");
+            JSONObject reply = new JSONObject();
+            reply.put("text", "第一段第二段");
+            reply.put("parts", new JSONArray().put("第一段").put("第二段"));
+            reply.put("delay_ms", 0);
+            resp.put("reply", reply);
+            resp.put("engine", new JSONObject().put("provider", "mock").put("model", "mock").put("latency_ms", 1));
+        } else {
+            resp.put("ok", true).put("request_id", "mock-1").put("action", "reply");
+            JSONObject reply = new JSONObject();
+            String text = "你好呀，这是测试回复";
+            reply.put("text", text);
+            reply.put("parts", new JSONArray().put(text));
+            reply.put("delay_ms", 0);
+            resp.put("reply", reply);
+            resp.put("engine", new JSONObject().put("provider", "mock").put("model", "mock").put("latency_ms", 1));
+        }
+        respond(ex, 200, resp);
+    }
+
+    private void handleHeartbeat(HttpExchange ex) throws IOException {
+        readBody(ex);
+        respond(ex, 200, new JSONObject().put("ok", true).put("server_time", System.currentTimeMillis()));
+    }
+
+    private String readBody(HttpExchange ex) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (InputStream in = ex.getRequestBody()) {
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
+    }
+
+    private void respond(HttpExchange ex, int code, JSONObject body) throws IOException {
+        byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+        ex.sendResponseHeaders(code, bytes.length);
+        try (OutputStream os = ex.getResponseBody()) {
+            os.write(bytes);
+        }
+    }
+
+    public void log(String msg) {
+        logs.add(msg);
+    }
+
+    public void toast(String text) {
+        logs.add("TOAST: " + text);
+    }
+
+    public void notify(String title, String text) {
+        notifications.add(title + " | " + text);
+    }
+
+    public void sendText(String talker, String content) {
+        sent.add(new Sent(talker, content));
+        logs.add("SEND " + talker + ": " + content);
+    }
+
+    public void insertSystemMsg(String talker, String content) {
+        systemMsgs.add(talker + ": " + content);
+    }
+
+    public List<MockMsg> queryHistory(String talker, long start, boolean asc, int count) {
+        List<MockMsg> out = new ArrayList<>();
+        synchronized (history) {
+            for (MockMsg m : history) {
+                if (m.talker.equals(talker)) out.add(m);
+            }
+        }
+        if (out.size() > count) out = out.subList(out.size() - count, out.size());
+        return out;
+    }
+
+    public List<MockFriend> getFriendList() { return friends; }
+    public List<MockGroup> getGroupList() { return groups; }
+
+    public String getFriendRemark(String wxid) {
+        for (MockFriend f : friends) if (f.wxid.equals(wxid)) return f.name;
+        return "";
+    }
+
+    public String getFriendNick(String wxid) {
+        for (MockFriend f : friends) if (f.wxid.equals(wxid)) return f.name;
+        return "";
+    }
+
+    public String getFriendDisplay(String wxid, String room) {
+        return getFriendRemark(wxid);
+    }
+
+    public int getGroupMemberCount(String room) { return 42; }
+
+    public String getString(String key, String def) { return config.getOrDefault(key, def); }
+    public boolean getBoolean(String key, boolean def) {
+        String v = config.get(key);
+        return v == null ? def : Boolean.parseBoolean(v);
+    }
+    public int getInt(String key, int def) {
+        try { return Integer.parseInt(config.get(key)); } catch (Exception e) { return def; }
+    }
+    public long getLong(String key, long def) {
+        try { return Long.parseLong(config.get(key)); } catch (Exception e) { return def; }
+    }
+    public void put(String key, String value) { config.put(key, value); }
+}

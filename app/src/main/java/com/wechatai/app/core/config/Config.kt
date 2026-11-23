@@ -1,0 +1,284 @@
+package com.wechatai.app.core.config
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** LLM 提供商配置 */
+data class ProviderConfig(
+    val type: String = TYPE_OPENAI,
+    val name: String = "DeepSeek",
+    val baseUrl: String = "https://api.deepseek.com/v1",
+    val apiKey: String = "",
+    val model: String = "deepseek-chat",
+    val temperature: Double = 0.8,
+    val maxTokens: Int = 800,
+    val timeoutMs: Long = 60_000L,
+) {
+    fun isConfigured(): Boolean = apiKey.isNotBlank() && model.isNotBlank() && baseUrl.isNotBlank()
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("type", type); put("name", name); put("baseUrl", baseUrl); put("apiKey", apiKey)
+        put("model", model); put("temperature", temperature); put("maxTokens", maxTokens)
+        put("timeoutMs", timeoutMs)
+    }
+
+    companion object {
+        const val TYPE_OPENAI = "openai"
+        const val TYPE_ANTHROPIC = "anthropic"
+        const val TYPE_GEMINI = "gemini"
+
+        fun fromJson(o: JSONObject): ProviderConfig = ProviderConfig(
+            type = o.optString("type", TYPE_OPENAI),
+            name = o.optString("name", "DeepSeek"),
+            baseUrl = o.optString("baseUrl", ""),
+            apiKey = o.optString("apiKey", ""),
+            model = o.optString("model", ""),
+            temperature = o.optDouble("temperature", 0.8),
+            maxTokens = o.optInt("maxTokens", 800),
+            timeoutMs = o.optLong("timeoutMs", 60_000L),
+        )
+
+        /** 常见提供商预设 */
+        val PRESETS: List<ProviderConfig> = listOf(
+            ProviderConfig(TYPE_OPENAI, "DeepSeek", "https://api.deepseek.com/v1", "", "deepseek-chat"),
+            ProviderConfig(TYPE_OPENAI, "OpenAI", "https://api.openai.com/v1", "", "gpt-4o-mini"),
+            ProviderConfig(TYPE_OPENAI, "Kimi (Moonshot)", "https://api.moonshot.cn/v1", "", "moonshot-v1-8k"),
+            ProviderConfig(TYPE_OPENAI, "智谱 GLM", "https://open.bigmodel.cn/api/paas/v4", "", "glm-4-flash"),
+            ProviderConfig(TYPE_OPENAI, "阿里通义", "https://dashscope.aliyuncs.com/compatible-mode/v1", "", "qwen-plus"),
+            ProviderConfig(TYPE_OPENAI, "SiliconFlow", "https://api.siliconflow.cn/v1", "", "Qwen/Qwen2.5-7B-Instruct"),
+            ProviderConfig(TYPE_ANTHROPIC, "Anthropic Claude", "https://api.anthropic.com", "", "claude-3-5-haiku-20241022"),
+            ProviderConfig(TYPE_GEMINI, "Google Gemini", "https://generativelanguage.googleapis.com", "", "gemini-2.0-flash"),
+            ProviderConfig(TYPE_OPENAI, "自定义 OpenAI 兼容", "", "", ""),
+        )
+    }
+}
+
+/** 智能体行为配置 */
+data class AgentConfig(
+    val agentName: String = "小满",
+    val basePersona: String = "",
+    val autoReplyEnabled: Boolean = true,
+    val evolutionEnabled: Boolean = true,
+    val maxHistoryMessages: Int = 16,
+    val maxPromptChars: Int = 12000,
+    val maxReplyChars: Int = 400,
+    val maxReplyParts: Int = 2,
+    val quietHours: String = "",
+    val consolidationEveryMessages: Int = 8,
+    val reflectionEveryTurns: Int = 20,
+    val maxToolRounds: Int = 2,
+    val memoryTopK: Int = 8,
+    val evolutionRate: Double = 1.0,
+    val groupReplyEnabled: Boolean = true,
+    val proactiveEnabled: Boolean = false,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("agentName", agentName); put("basePersona", basePersona)
+        put("autoReplyEnabled", autoReplyEnabled); put("evolutionEnabled", evolutionEnabled)
+        put("maxHistoryMessages", maxHistoryMessages); put("maxPromptChars", maxPromptChars)
+        put("maxReplyChars", maxReplyChars); put("maxReplyParts", maxReplyParts)
+        put("quietHours", quietHours); put("consolidationEveryMessages", consolidationEveryMessages)
+        put("reflectionEveryTurns", reflectionEveryTurns); put("maxToolRounds", maxToolRounds)
+        put("memoryTopK", memoryTopK); put("evolutionRate", evolutionRate)
+        put("groupReplyEnabled", groupReplyEnabled); put("proactiveEnabled", proactiveEnabled)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): AgentConfig = AgentConfig(
+            agentName = o.optString("agentName", "小满"),
+            basePersona = o.optString("basePersona", ""),
+            autoReplyEnabled = o.optBoolean("autoReplyEnabled", true),
+            evolutionEnabled = o.optBoolean("evolutionEnabled", true),
+            maxHistoryMessages = o.optInt("maxHistoryMessages", 16),
+            maxPromptChars = o.optInt("maxPromptChars", 12000),
+            maxReplyChars = o.optInt("maxReplyChars", 400),
+            maxReplyParts = o.optInt("maxReplyParts", 2),
+            quietHours = o.optString("quietHours", ""),
+            consolidationEveryMessages = o.optInt("consolidationEveryMessages", 8),
+            reflectionEveryTurns = o.optInt("reflectionEveryTurns", 20),
+            maxToolRounds = o.optInt("maxToolRounds", 2),
+            memoryTopK = o.optInt("memoryTopK", 8),
+            evolutionRate = o.optDouble("evolutionRate", 1.0).coerceIn(0.0, 2.0),
+            groupReplyEnabled = o.optBoolean("groupReplyEnabled", true),
+            proactiveEnabled = o.optBoolean("proactiveEnabled", false),
+        )
+    }
+}
+
+/** 工具权限：off / auto */
+data class ToolPermissions(val modes: Map<String, String> = emptyMap()) {
+    fun modeOf(tool: String): String = modes[tool] ?: DEFAULT_MODES[tool] ?: MODE_OFF
+    fun isAllowed(tool: String): Boolean = modeOf(tool) == MODE_AUTO
+    fun withMode(tool: String, mode: String): ToolPermissions = ToolPermissions(modes + (tool to mode))
+
+    fun toJson(): JSONObject = JSONObject().apply { modes.forEach { (k, v) -> put(k, v) } }
+
+    companion object {
+        const val MODE_OFF = "off"
+        const val MODE_AUTO = "auto"
+        val DEFAULT_MODES = mapOf(
+            "memory_search" to MODE_AUTO,
+            "memory_save" to MODE_AUTO,
+            "time_now" to MODE_AUTO,
+            "web_search" to MODE_OFF,
+            "note_add" to MODE_OFF,
+            "note_list" to MODE_OFF,
+            "persona_note" to MODE_OFF,
+        )
+        fun fromJson(o: JSONObject): ToolPermissions {
+            val m = LinkedHashMap<String, String>()
+            val keys = o.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                m[k] = o.optString(k, MODE_OFF)
+            }
+            return ToolPermissions(m)
+        }
+    }
+}
+
+/** 联网搜索配置 */
+data class SearchConfig(
+    val provider: String = "none", // none | tavily | searxng | bing(custom url)
+    val endpoint: String = "",
+    val apiKey: String = "",
+    val maxResults: Int = 5,
+) {
+    fun isConfigured(): Boolean = provider != "none" && endpoint.isNotBlank()
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("provider", provider); put("endpoint", endpoint); put("apiKey", apiKey); put("maxResults", maxResults)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): SearchConfig = SearchConfig(
+            provider = o.optString("provider", "none"),
+            endpoint = o.optString("endpoint", ""),
+            apiKey = o.optString("apiKey", ""),
+            maxResults = o.optInt("maxResults", 5),
+        )
+    }
+}
+
+/** 桥接服务配置 */
+data class BridgeConfig(
+    val port: Int = 18765,
+    val token: String = "",
+    val authEnabled: Boolean = true,
+    val allowRemote: Boolean = false,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("port", port); put("token", token); put("authEnabled", authEnabled); put("allowRemote", allowRemote)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): BridgeConfig = BridgeConfig(
+            port = o.optInt("port", 18765),
+            token = o.optString("token", ""),
+            authEnabled = o.optBoolean("authEnabled", true),
+            allowRemote = o.optBoolean("allowRemote", false),
+        )
+    }
+}
+
+/** App 全量设置 */
+data class AppSettings(
+    val provider: ProviderConfig = ProviderConfig(),
+    val agent: AgentConfig = AgentConfig(),
+    val tools: ToolPermissions = ToolPermissions(),
+    val search: SearchConfig = SearchConfig(),
+    val bridge: BridgeConfig = BridgeConfig(),
+    val triggers: PluginTriggerConfig = PluginTriggerConfig(),
+    val paused: Boolean = false,
+    val setupCompleted: Boolean = false,
+    val autoStart: Boolean = true,
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("provider", provider.toJson()); put("agent", agent.toJson()); put("tools", tools.toJson())
+        put("search", search.toJson()); put("bridge", bridge.toJson()); put("triggers", triggers.toJson())
+        put("paused", paused); put("setupCompleted", setupCompleted); put("autoStart", autoStart)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): AppSettings = AppSettings(
+            provider = ProviderConfig.fromJson(o.optJSONObject("provider") ?: JSONObject()),
+            agent = AgentConfig.fromJson(o.optJSONObject("agent") ?: JSONObject()),
+            tools = ToolPermissions.fromJson(o.optJSONObject("tools") ?: JSONObject()),
+            search = SearchConfig.fromJson(o.optJSONObject("search") ?: JSONObject()),
+            bridge = BridgeConfig.fromJson(o.optJSONObject("bridge") ?: JSONObject()),
+            triggers = PluginTriggerConfigJson.fromJson(o.optJSONObject("triggers") ?: JSONObject()),
+            paused = o.optBoolean("paused", false),
+            setupCompleted = o.optBoolean("setupCompleted", false),
+            autoStart = o.optBoolean("autoStart", true),
+        )
+
+        fun fromJsonString(s: String?): AppSettings = try {
+            if (s.isNullOrBlank()) AppSettings() else fromJson(JSONObject(s))
+        } catch (e: Exception) {
+            AppSettings()
+        }
+    }
+}
+
+object PluginTriggerConfigJson {
+    fun fromJson(o: JSONObject): PluginTriggerConfig = PluginTriggerConfig(
+        enabled = o.optBoolean("enabled", true),
+        triggerMode = o.optString("trigger_mode", "all"),
+        keyword = o.optString("keyword", ""),
+        prefix = o.optString("prefix", ""),
+        groupEnabled = o.optBoolean("group_enabled", true),
+        groupTriggerMode = o.optString("group_trigger_mode", "at_me"),
+        whitelistUsers = Json2.strList(o, "whitelist_users"),
+        blacklistUsers = Json2.strList(o, "blacklist_users"),
+        whitelistGroups = Json2.strList(o, "whitelist_groups"),
+        blacklistGroups = Json2.strList(o, "blacklist_groups"),
+        rateLimitPerMin = o.optInt("rate_limit_per_min", 8),
+        quietHours = o.optString("quiet_hours", ""),
+        replyPrefix = o.optString("reply_prefix", ""),
+        maxReplyParts = o.optInt("max_reply_parts", 2),
+        typingHint = o.optBoolean("typing_hint", false),
+        ownerWxid = o.optString("owner_wxid", ""),
+    )
+}
+
+object Json2 {
+    fun strList(o: JSONObject, key: String): List<String> {
+        val a = o.optJSONArray(key) ?: return emptyList()
+        val out = ArrayList<String>()
+        for (i in 0 until a.length()) {
+            val v = a.opt(i)
+            if (v != null && v != JSONObject.NULL) out.add(v.toString())
+        }
+        return out
+    }
+}
+
+/** 触发器配置（下发给插件） */
+data class PluginTriggerConfig(
+    val enabled: Boolean = true,
+    val triggerMode: String = "all",
+    val keyword: String = "",
+    val prefix: String = "",
+    val groupEnabled: Boolean = true,
+    val groupTriggerMode: String = "at_me",
+    val whitelistUsers: List<String> = emptyList(),
+    val blacklistUsers: List<String> = emptyList(),
+    val whitelistGroups: List<String> = emptyList(),
+    val blacklistGroups: List<String> = emptyList(),
+    val rateLimitPerMin: Int = 8,
+    val quietHours: String = "",
+    val replyPrefix: String = "",
+    val maxReplyParts: Int = 2,
+    val typingHint: Boolean = false,
+    val ownerWxid: String = "",
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("enabled", enabled); put("trigger_mode", triggerMode); put("keyword", keyword); put("prefix", prefix)
+        put("group_enabled", groupEnabled); put("group_trigger_mode", groupTriggerMode)
+        put("whitelist_users", JSONArray(whitelistUsers)); put("blacklist_users", JSONArray(blacklistUsers))
+        put("whitelist_groups", JSONArray(whitelistGroups)); put("blacklist_groups", JSONArray(blacklistGroups))
+        put("rate_limit_per_min", rateLimitPerMin); put("quiet_hours", quietHours)
+        put("reply_prefix", replyPrefix); put("max_reply_parts", maxReplyParts)
+        put("typing_hint", typingHint); put("owner_wxid", ownerWxid)
+    }
+}

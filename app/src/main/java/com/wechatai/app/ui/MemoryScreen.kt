@@ -1,0 +1,282 @@
+package com.wechatai.app.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.wechatai.app.core.model.ContactAttitude
+import com.wechatai.app.core.model.MemoryItem
+import com.wechatai.app.ui.components.AppTextField
+import com.wechatai.app.ui.components.EmptyHint
+import com.wechatai.app.ui.components.KeyValueRow
+import com.wechatai.app.ui.components.SecondaryButton
+import com.wechatai.app.ui.components.SectionCard
+import com.wechatai.app.ui.theme.WcaiAmber
+import com.wechatai.app.ui.theme.WcaiGreen
+import com.wechatai.app.ui.theme.WcaiMuted
+import com.wechatai.app.ui.theme.WcaiRed
+import com.wechatai.app.ui.theme.WcaiText
+
+@Composable
+fun MemoryScreen(vm: MainViewModel, onOpenContact: (String) -> Unit) {
+    val memories by vm.memories.collectAsStateWithLifecycle()
+    val summaries by vm.summaries.collectAsStateWithLifecycle()
+    val attitudes by vm.attitudes.collectAsStateWithLifecycle()
+    var view by remember { mutableStateOf("memories") }
+    var filter by remember { mutableStateOf("all") }
+    var query by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("memories" to "情景记忆", "summaries" to "关系摘要", "contacts" to "联系人").forEach { (id, label) ->
+                FilterChip(
+                    selected = view == id,
+                    onClick = { view = id },
+                    label = { Text(label) },
+                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = WcaiGreen, selectedLabelColor = Color(0xFF06240F)),
+                )
+            }
+        }
+        when (view) {
+            "memories" -> {
+                AppTextField(
+                    label = "搜索记忆",
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    placeholder = "输入关键词",
+                )
+                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        "all" to "全部", "fact" to "事实", "preference" to "偏好", "event" to "事件",
+                        "promise" to "约定", "relation" to "关系", "other" to "其他",
+                    ).forEach { (id, label) ->
+                        FilterChip(
+                            selected = filter == id,
+                            onClick = { filter = id },
+                            label = { Text(label, style = androidx.compose.material3.MaterialTheme.typography.labelSmall) },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = WcaiGreen, selectedLabelColor = Color(0xFF06240F)),
+                        )
+                    }
+                }
+                val filtered = memories.filter { m ->
+                    (filter == "all" || m.kind == filter) &&
+                        (query.isBlank() || m.text.contains(query, ignoreCase = true))
+                }
+                if (filtered.isEmpty()) {
+                    EmptyHint("暂无记忆。和微信好友聊几句，或触发一次记忆巩固。")
+                } else {
+                    LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(filtered) { m -> MemoryRow(m) { vm.deleteMemory(m.id) } }
+                    }
+                }
+            }
+            "summaries" -> {
+                if (summaries.isEmpty()) {
+                    EmptyHint("暂无关系摘要")
+                } else {
+                    LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(summaries) { s ->
+                            SectionCard {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(s.displayName.ifBlank { s.contactId }, style = androidx.compose.material3.MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                                    Text(vm.formatTime(s.updatedAt), style = androidx.compose.material3.MaterialTheme.typography.labelSmall)
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(s.summary, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium)
+                                if (s.topics.isNotEmpty()) {
+                                    Spacer(Modifier.height(6.dp))
+                                    Text("话题：" + s.topics.joinToString("、"), style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                SecondaryButton("查看档案", { onOpenContact(s.contactId) })
+                            }
+                        }
+                    }
+                }
+            }
+            "contacts" -> {
+                if (attitudes.isEmpty()) {
+                    EmptyHint("还没有联系人档案。收到消息并完成巩固后会自动生成。")
+                } else {
+                    LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(attitudes) { a -> AttitudeRow(a, vm) { onOpenContact(a.contactId) } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MemoryRow(m: MemoryItem, onDelete: () -> Unit) {
+    SectionCard {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                kindLabel(m.kind),
+                style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                color = WcaiGreen,
+            )
+            Spacer(Modifier.weight(1f))
+            Text("重要度 " + m.importance + "/10 · " + android.text.format.DateFormat.format("MM-dd", m.createdAt), style = androidx.compose.material3.MaterialTheme.typography.labelSmall)
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(m.text, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = onDelete) { Text("删除", color = WcaiRed) }
+        }
+    }
+}
+
+@Composable
+private fun AttitudeRow(a: ContactAttitude, vm: MainViewModel, onClick: () -> Unit) {
+    SectionCard {
+        Row(Modifier.fillMaxWidth().clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(a.displayName.ifBlank { a.contactId }, style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
+                Text(
+                    "亲近 " + pct(a.affinity) + " · 信任 " + pct(a.trust) + " · 熟悉 " + pct(a.familiarity),
+                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                )
+                if (a.stance.isNotBlank()) Text("立场：" + a.stance, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = WcaiAmber)
+                if (a.narrative.isNotBlank()) Text(a.narrative, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, maxLines = 2)
+            }
+            Text("›", color = WcaiMuted, style = androidx.compose.material3.MaterialTheme.typography.titleLarge)
+        }
+    }
+}
+
+@Composable
+fun ContactDetailScreen(vm: MainViewModel, talker: String) {
+    var confirmClear by remember { mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(talker) { vm.loadContactDetail(talker) }
+    val detail by vm.contactDetail.collectAsStateWithLifecycle()
+    val d = detail
+    if (d == null || d.talker != talker) {
+        EmptyHint("加载中…")
+        return
+    }
+    LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            SectionCard("关系状态") {
+                KeyValueRow("联系人", d.attitude?.displayName?.ifBlank { talker } ?: talker)
+                KeyValueRow("wxid", talker)
+                val a = d.attitude
+                if (a != null) {
+                    KeyValueRow("亲近度", pct(a.affinity), WcaiGreen)
+                    KeyValueRow("信任度", pct(a.trust), WcaiGreen)
+                    KeyValueRow("熟悉度", pct(a.familiarity), WcaiGreen)
+                    KeyValueRow("耐心", pct(a.patience), WcaiGreen)
+                    KeyValueRow("互动次数", a.interactionCount.toString())
+                    if (a.stance.isNotBlank()) KeyValueRow("关系立场", a.stance, WcaiAmber)
+                    if (a.narrative.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(a.narrative, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
+        item {
+            SectionCard("关系摘要") {
+                if (d.summary == null) {
+                    Text("暂无摘要", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                } else {
+                    Text(d.summary!!.summary, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium)
+                    if (d.summary!!.topics.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text("话题：" + d.summary!!.topics.joinToString("、"), style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+        item {
+            SectionCard("态度演化记录") {
+                if (d.evolutions.isEmpty()) {
+                    Text("暂无记录", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                } else {
+                    d.evolutions.take(6).forEach { e ->
+                        Column(Modifier.padding(vertical = 4.dp)) {
+                            Text(vm.formatTime(e.createdAt) + " · " + e.reason, style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = WcaiMuted)
+                            Text(e.afterText, style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                        }
+                        HorizontalDivider(color = Color(0xFF223047))
+                    }
+                }
+            }
+        }
+        item {
+            SectionCard("相关记忆 (" + d.memories.size + ")") {
+                if (d.memories.isEmpty()) {
+                    Text("暂无", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                }
+                d.memories.take(30).forEach { m ->
+                    Text("· [" + kindLabel(m.kind) + "] " + m.text, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 2.dp))
+                }
+            }
+        }
+        item {
+            SectionCard("最近对话") {
+                if (d.messages.isEmpty()) {
+                    Text("暂无", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                }
+                d.messages.takeLast(20).forEach { msg ->
+                    Text(
+                        (if (msg.isSelf) "我" else msg.senderName.ifBlank { msg.sender }) + "：" + msg.text,
+                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                        color = if (msg.isSelf) WcaiGreen else WcaiText,
+                        modifier = Modifier.padding(vertical = 2.dp),
+                    )
+                }
+            }
+        }
+        item {
+            SecondaryButton("清空此联系人数据", { confirmClear = true }, Modifier.fillMaxWidth())
+            if (confirmClear) {
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { confirmClear = false },
+                    title = { Text("确认清空？") },
+                    text = { Text("将删除该联系人的消息、记忆、摘要、态度与演化记录。") },
+                    confirmButton = { TextButton(onClick = { confirmClear = false; vm.clearContact(talker) }) { Text("清空", color = WcaiRed) } },
+                    dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } },
+                )
+            }
+        }
+    }
+}
+
+private fun pct(v: Double): String = (v * 100).toInt().toString() + "%"
+
+private fun kindLabel(kind: String): String = when (kind) {
+    "fact" -> "事实"
+    "preference" -> "偏好"
+    "event" -> "事件"
+    "promise" -> "约定"
+    "relation" -> "关系"
+    else -> "其他"
+}

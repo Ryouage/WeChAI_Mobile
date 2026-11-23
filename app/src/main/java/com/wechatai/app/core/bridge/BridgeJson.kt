@@ -1,0 +1,126 @@
+package com.wechatai.app.core.bridge
+
+import com.wechatai.app.core.config.PluginTriggerConfig
+import com.wechatai.app.core.model.AgentReply
+import com.wechatai.app.core.model.ChatEvent
+import com.wechatai.app.core.model.HistoryItem
+import com.wechatai.app.core.util.Json
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** 桥接协议的 JSON 编解码（协议见 docs/02-bridge-protocol.md） */
+object BridgeJson {
+
+    class BadRequest(message: String) : Exception(message)
+
+    fun parseEvent(body: String): ChatEvent {
+        val root = Json.obj(body) ?: throw BadRequest("invalid json")
+        val protocol = root.optInt("protocol", 1)
+        if (protocol != 1) throw BadRequest("unsupported protocol: " + protocol)
+        val eventId = root.optString("event_id", "").trim()
+        if (eventId.isEmpty()) throw BadRequest("event_id required")
+        val message = root.optJSONObject("message") ?: throw BadRequest("message required")
+        val talker = message.optString("talker", "").trim()
+        if (talker.isEmpty()) throw BadRequest("talker required")
+        val text = message.optString("text", "")
+        if (text.isBlank()) throw BadRequest("text required")
+        val historyArr = root.optJSONArray("history")
+        val history = ArrayList<HistoryItem>()
+        if (historyArr != null) {
+            for (i in 0 until minOf(historyArr.length(), 60)) {
+                val h = historyArr.optJSONObject(i) ?: continue
+                val ht = h.optString("text", "")
+                if (ht.isBlank()) continue
+                history.add(
+                    HistoryItem(
+                        sender = h.optString("sender", ""),
+                        senderName = h.optString("sender_name", ""),
+                        isSelf = h.optBoolean("is_self", false),
+                        text = ht,
+                        createTime = h.optLong("create_time", 0L),
+                    )
+                )
+            }
+        }
+        val extra = root.optJSONObject("extra")
+        val host = root.optJSONObject("host")
+        return ChatEvent(
+            eventId = eventId,
+            msgId = message.optLong("msg_id", 0L),
+            talker = talker,
+            sender = message.optString("sender", talker),
+            senderName = message.optString("sender_name", ""),
+            isGroup = message.optBoolean("is_group", talker.endsWith("@chatroom")),
+            isAtMe = message.optBoolean("is_at_me", false),
+            text = text,
+            createTime = message.optLong("create_time", 0L),
+            history = history,
+            groupName = if (extra != null && extra.has("group_name")) extra.optString("group_name") else null,
+            memberCount = extra?.optInt("member_count", 0) ?: 0,
+            loginWxid = if (host != null && host.has("login_wxid")) host.optString("login_wxid") else null,
+        )
+    }
+
+    fun replyResponse(reply: AgentReply): JSONObject {
+        val root = JSONObject()
+        root.put("ok", reply.action != "error")
+        root.put("request_id", reply.requestId)
+        root.put("action", reply.action)
+        when (reply.action) {
+            "reply" -> {
+                val arr = JSONArray()
+                reply.parts.forEach { arr.put(it) }
+                root.put(
+                    "reply",
+                    JSONObject()
+                        .put("text", reply.parts.joinToString(""))
+                        .put("parts", arr)
+                        .put("delay_ms", reply.delayMs)
+                )
+            }
+            "skip" -> root.put("reason", reply.reason ?: "skipped")
+            "error" -> {
+                root.put("code", reply.code ?: "internal_error")
+                root.put("message", reply.message ?: "internal error")
+            }
+        }
+        val engine = JSONObject()
+            .put("provider", reply.provider)
+            .put("model", reply.model)
+            .put("latency_ms", reply.latencyMs)
+        val tools = JSONArray()
+        reply.toolCalls.forEach { t ->
+            tools.put(JSONObject().put("tool", t.tool).put("ok", t.ok).put("summary", t.summary))
+        }
+        engine.put("tool_calls", tools)
+        root.put("engine", engine)
+        return root
+    }
+
+    fun errorResponse(code: String, message: String): JSONObject = JSONObject()
+        .put("ok", false)
+        .put("action", "error")
+        .put("code", code)
+        .put("message", message)
+
+    fun pingResponse(
+        version: String,
+        engineState: String,
+        paused: Boolean,
+        tokenRequired: Boolean,
+        now: Long,
+        stats: JSONObject,
+    ): JSONObject = JSONObject()
+        .put("ok", true)
+        .put("name", "WeChatAI")
+        .put("version", version)
+        .put("protocol", 1)
+        .put("engine", engineState)
+        .put("paused", paused)
+        .put("token_required", tokenRequired)
+        .put("server_time", now)
+        .put("stats", stats)
+
+    fun pluginConfigResponse(config: PluginTriggerConfig): JSONObject =
+        JSONObject().put("ok", true).put("config", config.toJson())
+}

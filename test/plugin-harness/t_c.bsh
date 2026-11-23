@@ -1,0 +1,2 @@
+String b4(String p) { try { return "x" + p; } finally { System.out.println("f"); } }
+System.out.println(b4("y"));

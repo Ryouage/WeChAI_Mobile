@@ -1,0 +1,118 @@
+package com.wechatai.app.core
+
+import com.wechatai.app.core.agent.ReplySanitizer
+import com.wechatai.app.core.agent.ToolProtocol
+import com.wechatai.app.core.agent.ParsedOutput
+import com.wechatai.app.core.memory.InMemoryAgentStore
+import com.wechatai.app.core.memory.MemoryRetrieval
+import com.wechatai.app.core.model.MemoryItem
+import com.wechatai.app.core.model.PersonaEvolution
+import com.wechatai.app.core.model.PersonaState
+import com.wechatai.app.core.model.AttitudeDelta
+import com.wechatai.app.core.model.ContactAttitude
+import com.wechatai.app.core.model.TraitVector
+import com.wechatai.app.core.persona.PersonaEngine
+import com.wechatai.app.core.util.Json
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class CoreTest {
+
+    @Test
+    fun parseReplyJson() {
+        val p = ToolProtocol.parse("{\"type\":\"reply\",\"text\":\"你好\"}")
+        assertTrue(p is ParsedOutput.Reply)
+        assertEquals("你好", (p as ParsedOutput.Reply).text)
+    }
+
+    @Test
+    fun parseToolJsonInCodeFence() {
+        val p = ToolProtocol.parse("\u0060\u0060\u0060json\n{\"type\":\"tool\",\"tool\":\"time_now\",\"args\":{}}\n\u0060\u0060\u0060")
+        assertTrue(p is ParsedOutput.ToolCall)
+        assertEquals("time_now", (p as ParsedOutput.ToolCall).tool)
+    }
+
+    @Test
+    fun parsePlainTextAsRaw() {
+        val p = ToolProtocol.parse("在的，周末有空")
+        assertTrue(p is ParsedOutput.Raw)
+        assertEquals("在的，周末有空", (p as ParsedOutput.Raw).text)
+    }
+
+    @Test
+    fun sanitizerSplitsAndCleans() {
+        val parts = ReplySanitizer.sanitize("**你好**呀|||今天有空吗", 100, 2)
+        assertEquals(2, parts.size)
+        assertEquals("你好呀", parts[0])
+        assertEquals("今天有空吗", parts[1])
+    }
+
+    @Test
+    fun sanitizerRespectsMaxChars() {
+        val long = "这是一句很长的话。".repeat(30)
+        val parts = ReplySanitizer.sanitize(long, 50, 3)
+        assertTrue(parts.isNotEmpty())
+        parts.forEach { assertTrue("part too long: " + it.length, it.length <= 50) }
+    }
+
+    @Test
+    fun retrievalRanksRelevantMemoryHigher() {
+        val store = InMemoryAgentStore()
+        store.insertMemory(MemoryItem(contactId = "c1", text = "对方养了一只叫豆豆的猫", importance = 6, createdAt = 1000))
+        store.insertMemory(MemoryItem(contactId = "c1", text = "对方周末喜欢去爬山", importance = 6, createdAt = 1000))
+        val list = MemoryRetrieval.retrieve(store, "c1", "豆豆 最近怎么样", 2, 2000)
+        assertTrue(list.isNotEmpty())
+        assertTrue(list[0].text.contains("豆豆"))
+    }
+
+    @Test
+    fun personaEvolutionIsBounded() {
+        val cur = PersonaState()
+        val evo = PersonaEvolution(
+            selfNarrative = "我发现自己越来越愿意表达关心。",
+            traitDeltas = mapOf("warmth" to 1.0, "humor" to -1.0),
+        )
+        val next = PersonaEngine.applyEvolution(cur, evo, 123, rate = 1.0, evidence = 5)
+        assertEquals(2, next.version)
+        assertEquals(cur.traits.get("warmth") + PersonaEngine.MAX_TRAIT_DELTA, next.traits.get("warmth"), 1e-9)
+        assertEquals(cur.traits.get("humor") - PersonaEngine.MAX_TRAIT_DELTA, next.traits.get("humor"), 1e-9)
+        assertEquals(cur.values, next.values)
+        assertEquals(cur.boundaries, next.boundaries)
+    }
+
+    @Test
+    fun personaEvolutionRequiresEvidence() {
+        val cur = PersonaState()
+        val evo = PersonaEvolution(selfNarrative = "变", traitDeltas = mapOf("warmth" to 0.05))
+        val next = PersonaEngine.applyEvolution(cur, evo, 1, rate = 1.0, evidence = 1)
+        assertEquals(1, next.version)
+    }
+
+    @Test
+    fun attitudeDeltaIsBounded() {
+        val cur = ContactAttitude(contactId = "c1")
+        val delta = AttitudeDelta(affinity = 1.0, trust = -1.0, patience = 0.0)
+        val next = PersonaEngine.applyAttitudeDelta(cur, delta, 5, evidence = 10, rate = 1.0)
+        assertTrue(next.affinity <= cur.affinity + PersonaEngine.MAX_ATTITUDE_DELTA + 1e-9)
+        assertTrue(next.trust >= cur.trust - PersonaEngine.MAX_ATTITUDE_DELTA - 1e-9)
+        assertTrue(next.interactionCount == cur.interactionCount + 1)
+    }
+
+    @Test
+    fun jsonExtractHandlesGarbage() {
+        val o = Json.extractObject("好的，这是结果：{\"a\": 1} 希望有帮助")
+        assertNotNull(o)
+        assertEquals(1, o!!.optInt("a"))
+        assertEquals(null, Json.extractObject("没有 json"))
+    }
+
+    @Test
+    fun traitVectorWithDeltaClampsRange() {
+        val t = TraitVector(mapOf("warmth" to 0.97))
+        val next = t.withDelta(mapOf("warmth" to 1.0), maxAbs = 0.5)
+        assertEquals(0.98, next.get("warmth"), 1e-9)
+    }
+}
