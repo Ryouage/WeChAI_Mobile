@@ -19,7 +19,20 @@ public class Harness {
     static final List<String> failures = new ArrayList<>();
     static long msgIdSeq = 2000L;
 
-    public static void main(String[] args) throws Exception {
+    public static void main(String[] args) {
+        int code = 1;
+        try {
+            code = run(args);
+        } catch (Throwable t) {
+            System.out.println("HARNESS_EXCEPTION: " + t);
+            t.printStackTrace(System.out);
+        } finally {
+            System.out.flush();
+            System.exit(code);
+        }
+    }
+
+    static int run(String[] args) throws Exception {
         Path pluginDir = Paths.get(args.length > 0 ? args[0] : "../../plugin/WeChatAI").toAbsolutePath().normalize();
         Path preludeFile = Paths.get(args.length > 1 ? args[1] : "mock_prelude.bsh").toAbsolutePath().normalize();
         String mode = args.length > 2 ? args[2] : "mock";
@@ -63,9 +76,11 @@ public class Harness {
         if (replied) {
             check("回复内容来自桥接响应", host.sent.get(0).text.contains(realMode ? "小满" : "你好呀"));
             check("回复发往正确会话", "wxid_friend".equals(host.sent.get(0).talker));
-            JSONObject ev = new JSONObject(host.lastEventBody);
-            check("事件包含 talker", "wxid_friend".equals(ev.getJSONObject("message").optString("talker")));
-            check("事件包含历史消息", ev.optJSONArray("history") != null && ev.getJSONArray("history").length() >= 1);
+            if (!realMode) {
+                JSONObject ev = new JSONObject(host.lastEventBody);
+                check("事件包含 talker", "wxid_friend".equals(ev.getJSONObject("message").optString("talker")));
+                check("事件包含历史消息", ev.optJSONArray("history") != null && ev.getJSONArray("history").length() >= 1);
+            }
         }
 
         // 3. 群聊未 @ 我 → 不回复
@@ -170,9 +185,9 @@ public class Harness {
         System.out.println("\n===== 插件仿真测试结果 =====");
         System.out.println("通过: " + passed + "，失败: " + failures.size());
         for (String f : failures) System.out.println("  ✗ " + f);
-        if (!failures.isEmpty()) System.exit(1);
+        if (!failures.isEmpty()) return 1;
         System.out.println("全部通过 ✓");
-        System.exit(0);
+        return 0;
     }
 
     static MockMsg msg(String talker, String sender, boolean send, boolean group, String content, boolean atMe) {

@@ -303,7 +303,8 @@ def main():
         run_sh = os.path.join(ROOT, "test", "plugin-harness", "run.sh")
         try:
             harness = subprocess.run(["bash", run_sh, "real", str(BRIDGE_PORT), TOKEN],
-                                     capture_output=True, text=True, timeout=240, cwd=ROOT)
+                                     capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                     timeout=240, cwd=ROOT)
             out = (harness.stdout or "") + (harness.stderr or "")
             check("插件↔App 联调全部通过", "全部通过" in out, out.strip().splitlines()[-1] if out.strip() else "no output")
             if "全部通过" not in out:

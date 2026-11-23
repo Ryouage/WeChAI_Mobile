@@ -6,9 +6,10 @@
 
 | 项目 | 值 |
 |---|---|
-| 测试机 | HONOR EBG-AN10，Android 12（SDK 31），HarmonyOS 4.2.0.121 |
-| 微信 | 8.0.71（WAuxiliary 声明适配 8.0.44~8.0.65，存在版本风险） |
-| root / LSPosed | **无**（设备当前无可用的 Zygisk/LSPosed；KernelSU 应用存在但未启用） |
+| 目标设备（部署对象） | **已 root + Zygisk**，可安装 LSPosed + WAuxiliary（具体机型/Android/微信版本未提供，验收时记录） |
+| 本地联调测试机（仅 App 侧/协议验证） | HONOR EBG-AN10，Android 12（SDK 31），HarmonyOS 4.2.0.121，**无 root**；**不代表目标环境** |
+| 微信（本地联调机） | 8.0.71（WAuxiliary 声明适配 8.0.44~8.0.65，存在版本风险） |
+| 构建 | targetSdk 34 / compileSdk 34 / minSdk 26（本地联调机为 Android 12，可正常安装运行 34 target 的应用） |
 | 构建环境 | JDK 17.0.12（HBuilderX 内置 Corretto），Gradle 8.9，Android SDK platform-34 / build-tools 34.0.0 |
 | Mock LLM | 本机 Python HTTP 服务（`tools/mock_llm.py`），通过 `adb reverse` 供手机访问 |
 | App | com.wechatai.app，debug 构建 |
@@ -29,7 +30,7 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 - `AgentEngineTest`：正常回复、纯文本兜底、工具调用与审计、未授权工具拒绝、LLM HTTP 错误 → error action、暂停 skip、重复事件 skip、提示词包含记忆/人格。
 - `ConsolidatorTest`：摘要/记忆/态度巩固、人格反思有界演化与历史记录、LLM 失败降级、巩固阈值。
 
-## 3. 插件 JVM 仿真测试（21/22 → 修正断言后待复跑）
+## 3. 插件 JVM 仿真测试（22/22 通过）
 
 命令：
 ```bash
@@ -39,7 +40,8 @@ bash test/plugin-harness/run.sh real 18765 <token>   # 真实 App 桥接
 
 实现方式：BeanShell 2.0b5 + MockHost（模拟 WA 全局函数：sendText/queryHistoryMsg/getFriendList/getGroupList/配置读写/日志/通知等），加载真实插件脚本 `plugin/WeChatAI/main.java` 与 `src/*.java`，驱动 `onHandleMsg` 并断言发出的消息。
 
-最近一次 mock 模式结果（修复前）：**21 通过 / 1 失败**，唯一失败是测试自身断言错误（多段回复第二段实际带上了回复前缀，属于预期行为），已修正断言，**待复跑确认 22/22**。
+mock 模式结果（2026-11-24 复跑）：**通过 22 / 失败 0，全部通过 ✓**。
+real 模式（插件连接真实 App 桥接）已纳入 §4 的 E2E 第 14 步，**通过**。
 
 覆盖场景：
 - onLoad 自动从 App 同步配置、上报心跳
@@ -52,12 +54,13 @@ bash test/plugin-harness/run.sh real 18765 <token>   # 真实 App 桥接
 - 同一 msgId 重复投递去重
 - onUnload 清理
 
-### 待修复：`real` 模式联调挂起
+### 已修复：`real` 模式联调挂起
 
-在 2026-11-23 23:52 的 E2E 中，第 14 步「插件 ↔ 真实 App 联调」出现挂起（E2E 进程与 Harness JVM 一直等待），已人工终止。下次优先排查：
-1. 手动运行 `bash test/plugin-harness/run.sh real 18765 <token>`（需先 `adb forward tcp:18765 tcp:18765` 并启动 App），观察 Harness 是否异常退出但 JVM 因插件非 daemon 线程不退出；
-2. 在 `Harness.main` 外层加 `try/finally { System.exit(...) }`；
-3. E2E 中对 harness 子进程增加超时、输出落盘与 kill 清理。
+根因与修复：
+1. **Harness JVM 不退出**：插件启动的 scheduler/worker 线程非 daemon，Harness 抛异常后 JVM 继续存活导致父进程等待。已在 `Harness.main` 外层加 `try/finally + System.exit`。
+2. **子进程编码**：Windows 下 Python `subprocess` 默认 GBK 解码 harness 的 UTF-8 中文输出会抛 UnicodeDecodeError；E2E 已显式指定 `encoding="utf-8", errors="replace"`。
+3. **real 模式断言**：real 模式下 MockHost 不记录 `lastEventBody`，事件体断言仅应在 mock 模式执行；已加条件。
+修复后 E2E 第 14 步 **通过**（`全部通过 ✓`）。
 
 ## 4. App 真机端到端测试（32/32 通过）
 
@@ -68,7 +71,7 @@ python tools/e2e_test.py
 
 链路：PC 脚本 → `adb forward` → 手机 App（真实 SQLite/引擎/桥接） → `adb reverse` → PC Mock LLM。
 
-**最近一次完整 App E2E 结果：通过 32，失败 0。** 覆盖：
+**最近一次完整 E2E 结果（2026-11-24 复跑）：通过 33，失败 0。** 覆盖：
 
 | 分类 | 断言 |
 |---|---|
@@ -83,6 +86,7 @@ python tools/e2e_test.py
 | 人格反思 | 人格版本 1→2、自我叙事含"倾听"、empathy 0.60→0.65（≤0.05 有界）、演化历史记录理由 |
 | 暂停 | paused 时返回 skip/paused |
 | 心跳 | `/v1/heartbeat` 后 state 显示插件在线 |
+| 插件↔App 联调 | JVM 仿真插件 real 模式连接真实 App 桥接，全部断言通过 |
 
 证据：运行日志（检查点前）见会话记录；截图：
 - `reports/screen_page2.png`：桌面上的 WeChatAI 图标
@@ -90,15 +94,47 @@ python tools/e2e_test.py
 
 > 注意：`tools/e2e_out.log` 在挂起的那次运行中被截断为 0 字节；重新执行 `python tools/e2e_test.py` 可复现 32/32。
 
-## 5. 真机插件验收清单（尚未执行，需要带 root/LSPosed 的设备）
+## 5. 目标设备（root + Zygisk）真机插件验收清单（待执行）
 
-1. 安装 WAuxiliary APK，LSPosed 中启用并勾选微信作用域，重启微信；
-2. 部署插件到 `/storage/emulated/0/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI`；
-3. 微信 → 设置 → WAuxiliary → 插件管理，启用 WeChatAI，打开设置填入桥接地址/令牌，测试连接；
-4. App 配置模型、启动后台服务；
-5. 用另一账号/好友发消息，验证：回复内容、延迟、群 @ 回复、白名单、静默时段、限频、mute、`/ai status`；
-6. 观察 App 日志与 `/v1/debug/state`：消息、记忆、态度、人格演化是否按预期增长；
-7. 杀进程/重启手机后验证后台恢复与插件重连。
+> 目标设备已具备 root 与 Zygisk。以下步骤在**目标设备**执行；本地无 root 测试机的数据仅用于 App 侧验证，不作为验收依据。
+
+### 5.1 环境准备
+
+0. 记录：机型、Android 版本、微信版本、LSPosed 版本、WAuxiliary 版本、root 方案（Magisk/KernelSU + Zygisk）。
+1. root 管理器启用 **Zygisk**，重启；安装 **LSPosed（Zygisk 变体）**；
+2. 安装 WAuxiliary APK（`io.github.wauxv.v1`），LSPosed 中启用并勾选**微信**作用域；
+3. 强行停止微信并重新打开（或重启设备），确认 微信 → 设置 → 出现 **WAuxiliary** 入口；
+4. 安装 WeChatAI App，打开一次并授权通知/自启动/电池不优化；
+5. 部署插件（任选）：
+   - App「设置 → 插件部署 → 部署插件」；
+   - 或 `bash tools/install_on_target.sh`（adb）；
+   - 或手动复制到 `/storage/emulated/0/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI`；
+6. 微信 → 设置 → WAuxiliary → 插件管理 → 启用 WeChatAI → 填入桥接地址/令牌 → 测试连接；
+7. App 配置模型（真实大模型或本地 mock，建议先用真实 API 小流量验证）。
+
+### 5.2 功能验收
+
+1. **私聊**：好友发消息 → 插件日志出现"收到消息" → App 调用 LLM → 微信收到回复；回复在预期延迟内、内容自然、不分段异常；
+2. **群聊**：默认未 @ 不回复；@ 我时回复并带 `[AtWx=...]`；切到"所有消息"模式验证再改回；
+3. **触发规则**：白名单/黑名单/关键词/前缀各验证一次；静默时段内不回复；`/ai off` 后不回复、`/ai on` 恢复；
+4. **限频**：连续快速发消息，超过每分钟限制后跳过（App 日志 reason=rate_limited）；
+5. **会话暂停**：`/ai mute` / 会话列表长按开关；
+6. **记忆**：多轮聊天后触发巩固 → App「记忆」页出现摘要/记忆；再问此前说过的事，AI 能通过 `memory_search` 或提示词记忆回答；
+7. **人格/态度**：多轮互动后手动「立即反思」或等待阈值 → 人格版本 +1、演化历史有记录、单次变化有界；联系人档案态度值变化合理；
+8. **稳定性**：杀微信/杀 App/重启手机后，后台服务与插件能恢复连接；
+9. **兼容性**：记录 WAuxiliary 日志中是否有 Hook/API 异常；若微信版本超出 WAuxiliary 适配范围，说明风险。
+
+### 5.3 验收记录模板
+
+```
+日期/执行人：
+目标设备：机型 / Android / root方案+Zygisk / LSPosed版本
+微信版本： / WAuxiliary版本：
+App构建：targetSdk 34, versionName 1.0.0
+结果：通过 X / 失败 Y
+失败项与日志（App 运行日志 / WAuxiliary 日志 / logcat）：
+备注：
+```
 
 ## 6. 自动化资产
 
@@ -110,8 +146,14 @@ python tools/e2e_test.py
 | `tools/e2e_test.py` | App 真机 E2E |
 | `tools/build_plugin.py` | 插件 zip 打包 |
 | `tools/e2e_out.log` | E2E 输出（检查点时为 0 字节，需重跑） |
-## 7. 检查点状态（2026-11-23 23:58）
+## 6.1 Android 14/15 注意事项
 
-- `bash resume.sh` 已验证通过：Gradle BUILD SUCCESSFUL（含单元测试）、插件 zip 重建成功、dist 产物重建后 git 工作区干净。
-- 当前 HEAD 提交 `9fa6658`；上一条检查点提交 `7eb4471`。
-- 待复跑/待修项见 `HANDOFF.md` §5 与本文 §3、§5。
+- 应用 targetSdk 34；在 Android 14+ 上前台服务需要声明 `FOREGROUND_SERVICE_DATA_SYNC`（已声明）。
+- Android 15+ 限制"从 BOOT_COMPLETED 启动 dataSync 类型前台服务"：本项目已在 `BootReceiver` 中捕获异常并发送"未自动启动，点按恢复"通知；如遇开机未自启，打开一次 App 即可恢复。
+- 目标设备的 Zygisk/LSPosed 版本需与 Android 版本匹配；升级系统后需重装 LSPosed/WAuxiliary。
+
+## 7. 检查点状态
+
+- 2026-11-23 23:58：`bash resume.sh` 已验证通过（构建/单测/插件打包/工作区干净）。
+- 2026-11-24：targetSdk 恢复 34；插件 mock 模式 22/22；E2E 补齐插件↔App 联调后 33/33；targetSdk 34 构建与单测通过。
+- 待目标设备执行：§5 真实微信 + WAuxiliary 验收。

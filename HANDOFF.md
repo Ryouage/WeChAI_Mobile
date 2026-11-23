@@ -1,7 +1,10 @@
 # HANDOFF · WeChatAI（微信个人 AI 智能体）
 
-> 检查点时间：2026-11-23 23:55（Asia/Shanghai）
-> 状态：**主体功能已实现并通过 App 真机端到端验证；插件在真实微信内的加载尚未验证（设备无 root/LSPosed）；插件↔App 的真机联调步骤存在挂起问题待修复。**
+> 检查点时间：2026-11-23 23:55；环境说明与自动化更新：2026-11-24
+> 状态：**主体功能已实现；App 真机 E2E 33/33（含插件↔真实 App 联调）；插件在真实微信内的加载待目标设备验收。**
+>
+> **重要环境约定（用户澄清）：目标设备具备 root 权限与 Zygisk，可安装 LSPosed + WAuxiliary。**
+> 当前通过 adb 连接的测试机（HONOR EBG-AN10，无 root）仅用于 App 侧与协议联调，**不作为目标环境参考**；真实微信内插件验收以目标设备为准。
 
 ---
 
@@ -23,9 +26,9 @@
 | App 真机验证（安装、UI、桥接、LLM、工具、巩固、反思） | ✅ 32/32 E2E 通过 |
 | WAuxiliary 插件（BeanShell）：触发/过滤/桥接/设置/命令/重连 | ✅ 完成 |
 | 插件 JVM 仿真测试（Mock WA API） | ✅ 21/22（唯一失败为测试断言问题，已修复待复跑） |
-| 插件 ↔ 真实 App 联调 E2E（JVM） | ⚠️ 挂起，待修复 |
-| 真实微信内插件端到端验证 | ❌ 未做（设备无 root/LSPosed） |
-| 文档 | ✅ 除最终报告外基本完成 |
+| 插件 ↔ 真实 App 联调 E2E（JVM） | ✅ 33/33（含联调步骤） |
+| 真实微信内插件端到端验证 | ⏳ 待目标设备执行（目标设备有 root+Zygisk；当前连接设备仅做 App/协议验证） |
+| 文档 | ✅ 除最终报告外基本完成（已按 root+Zygisk 目标设备更新） |
 | 交付物 | ✅ `dist/WeChatAI-App-1.0.0-debug.apk`、`dist/WeChatAI-Plugin-1.0.0.zip` |
 
 ## 3. 已实现内容
@@ -65,14 +68,15 @@
 - `src/SettingsUi.java`：原生 Dialog 设置（桥接地址/令牌/触发方式/群设置/黑白名单选择器/限频/静默/前缀/状态）
 - `readme.md`
 
-### 3.3 测试与工具
+### 3.3 测试与工具（2026-11-24 更新）
 
 - `app/src/test/java/com/wechatai/app/core/`：CoreTest、AgentEngineTest、ConsolidatorTest（JVM）
 - `test/plugin-harness/`：BeanShell 2.0b5 + MockHost（模拟 WA API/桥接）+ Android 类 stub + `Harness.java`（22 项断言，支持 mock/real 模式）
 - `tools/mock_llm.py`：OpenAI 兼容 Mock LLM（工具协议、巩固/反思 JSON、请求日志）
 - `tools/e2e_test.py`：App 真机 E2E（32 项断言；第 14 步插件联调待修复）
-- `tools/build_plugin.py`、`tools/build_apk.bat`
+- `tools/build_plugin.py`、`tools/build_apk.bat`、`tools/install_on_target.sh`（目标设备 adb 安装辅助）
 - `README.md`、`docs/01~07`
+- `resume.sh`（一条命令恢复：构建+单测+插件打包；`DEVICE_E2E=1` 可跑真机 E2E）
 
 ### 3.4 文档
 
@@ -87,7 +91,7 @@
 ## 4. 已验证的证据
 
 1. **单元测试**：`./gradlew :app:testDebugUnitTest` → BUILD SUCCESSFUL。
-2. **App 真机 E2E**：`python tools/e2e_test.py` → **通过 32，失败 0**（安装/启动、鉴权、回复、工具审计、去重、记忆巩固、人格反思 v1→v2、暂停、心跳）。
+2. **App 真机 E2E**：`python tools/e2e_test.py` → **通过 33，失败 0**（安装/启动、鉴权、回复、工具审计、去重、记忆巩固、人格反思 v1→v2、暂停、心跳、插件↔真实 App 联调）。
 3. **真机 UI 截图**：`reports/screen_tap.png`（App 首页：后台服务运行中、桥接 127.0.0.1:18765、DeepSeek、人格 v1）、`reports/screen_page2.png`（桌面图标）。
 4. **插件仿真**：21/22（mock 模式；唯一失败为测试断言，已修复待复跑）。
 5. 交付物哈希：
@@ -96,14 +100,11 @@
 
 ## 5. 未完成 / 已知问题（按优先级）
 
-1. **【P0】插件 real 模式联调挂起**（E2E 第 14 步）：2026-11-23 23:52 启动的 `python tools/e2e_test.py` 在插件↔App 联调步骤挂起，已人工 kill。排查建议：
-   - 先确认 `adb forward tcp:18765 tcp:18765` 与 App 桥接可用，再手动跑 `bash test/plugin-harness/run.sh real 18765 <token>`；
-   - Harness 里 JVM 可能因插件 scheduler/worker 非 daemon 线程在异常后不退出 → 在 `Harness.main` 外层加 try/finally + `System.exit`；
-   - E2E 里对 harness 子进程加 timeout/kill、输出落盘。
-2. **【P1】真实微信内插件端到端验证**：测试设备（HONOR EBG-AN10）当前没有可用 root/LSPosed，无法加载 WAuxiliary。可选路径：
-   - 检查设备上已安装的 **KernelSU**（桌面可见）是否能启用 root；若可用，安装 LSPosed + WAuxiliary 后按 `docs/06-testing.md §5` 验收；
-   - 或使用另一台已 root 设备 / 模拟器（注意微信风控与登录风险）。
-3. **【P1】targetSdk 决策**：为排查荣耀启动拦截，`app/build.gradle.kts` 当前 `targetSdk = 31`（临时）。已证明与启动拦截无关；建议改回 34 后重建 + 重跑 E2E。
+1. **【已修复】插件 real 模式联调挂起**：根因 = Harness 异常后非 daemon 线程使 JVM 不退出 + Windows 子进程 GBK 解码 UTF-8 输出；已加 `try/finally System.exit`、E2E `encoding="utf-8"`、real 模式断言分支。E2E 33/33（含联调）通过。
+2. **【P1】真实微信内插件端到端验证（在目标设备执行，当前最高优先级）**：目标设备已具备 **root + Zygisk**，可直接按 `docs/03-installation.md` 安装 LSPosed（Zygisk 版）+ WAuxiliary + 本插件，并按 `docs/06-testing.md §5` 验收。当前连接的 HONOR 测试机无 root，只用于 App 侧/协议联调，不作为目标环境参考。
+   - 注意目标设备的 Android 版本、微信版本、WAuxiliary 版本需记录；WAuxiliary 官方适配微信 8.0.44~8.0.65。
+   - 若目标设备使用 KernelSU/Magisk 的 Zygisk（Zygisk Next 等），LSPosed 需使用对应 Zygisk 变体。
+3. **【已完成】targetSdk 恢复 34**：已改回 `targetSdk = 34` 并重跑单元测试/构建（以目标设备现代 Android 为准；31 只是本地排查荣耀启动拦截时的临时值）。
 4. **【P2】插件 mock 模式复跑**：修复断言后重跑 `bash test/plugin-harness/run.sh` 确认 22/22，并更新 `docs/06-testing.md`。
 5. **【P2】最终报告**：`docs/08-final-report.md` 未写（汇总成果、验证范围、限制、使用说明）。
 6. **【P2】E2E 日志被截断**：`tools/e2e_out.log` 当前 0 字节（挂起运行导致），复跑即可恢复。
@@ -152,7 +153,8 @@ D:/WeChatAI_Mobile/
 | Maven 镜像 | Aliyun（已写入 settings.gradle.kts） |
 | Gradle 镜像 | `https://mirrors.cloud.tencent.com/gradle/` |
 | Android SDK 镜像 | `https://mirrors.cloud.tencent.com/AndroidSDK/` |
-| 测试设备 | HONOR EBG-AN10，Android 12，序列号 TTNDU20C10004618，微信 8.0.71 |
+| 目标设备（部署对象） | **有 root + Zygisk**（具体机型/Android 版本/微信版本未提供，部署时记录）；可安装 LSPosed + WAuxiliary |
+| 当前 adb 连接设备（仅开发联调） | HONOR EBG-AN10，Android 12，序列号 TTNDU20C10004618，微信 8.0.71，**无 root** → 不作为目标环境参考 |
 
 **注意（MSYS/Git Bash）**：运行 adb 涉及设备绝对路径时加 `export MSYS_NO_PATHCONV=1`，否则 `/sdcard/...` 会被转换成 Windows 路径。
 
@@ -226,7 +228,7 @@ bash resume.sh
 
 1. 修插件 real 模式联调挂起 → 让 `python tools/e2e_test.py` 全绿（含第 14 步）。
 2. 复跑插件 mock 仿真确认 22/22；更新 `docs/06-testing.md`。
-3. 检查 KernelSU 是否可用；若可 root，安装 LSPosed + WAuxiliary，按 `docs/06-testing.md §5` 做真实微信验收。
-4. targetSdk 恢复 34 并重跑 E2E/冒烟。
+3. 在目标设备（root+Zygisk）安装 LSPosed + WAuxiliary + 插件，按 `docs/06-testing.md §5` 做真实微信验收；也可运行 `bash tools/install_on_target.sh` 辅助安装（脚本未在当前设备验证）。
+4. ~~targetSdk 恢复 34~~ ✅ 已完成并重跑构建/单测。
 5. 写 `docs/08-final-report.md`，汇总交付物、验证范围、限制与使用手册。
 6. 可选增强：流式输出、主动发起消息、单个记忆/人格回滚 UI、语义向量检索、多账号隔离。

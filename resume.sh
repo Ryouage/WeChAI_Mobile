@@ -69,4 +69,4 @@ if [ "${DEVICE_E2E:-0}" = "1" ]; then
 fi
 
 echo "\n==== 恢复完成 ===="
-echo "下一步请阅读 HANDOFF.md：优先修复『插件 real 模式联调挂起』，然后做真实微信验收（需 root/LSPosed）。"
+echo "下一步请阅读 HANDOFF.md：插件↔App 联调已通过；当前最高优先级 = 在目标设备（root+Zygisk）按 docs/06-testing.md §5 做真实微信验收。"

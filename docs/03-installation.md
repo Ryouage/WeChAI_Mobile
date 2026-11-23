@@ -2,15 +2,27 @@
 
 ## 1. 环境要求
 
+> **目标设备要求：已 root + 已启用 Zygisk（Magisk / KernelSU + Zygisk Next 等），可安装 LSPosed。**
+> 本项目开发过程中通过 adb 连接的临时测试机没有 root，仅用于 App 侧与协议联调，**不代表目标环境**。
+
 | 项目 | 要求 |
 |---|---|
-| 手机 | Android 8.0+（minSdk 26），已 root，安装了 **LSPosed** |
-| 微信 | WAuxiliary 理论适配 8.0.44 ~ 8.0.65（本仓库在微信 8.0.71 上做了防御式兼容，未实测） |
-| WAuxiliary | 最新版（1.2.7+），作用域勾选微信 |
+| 手机 | Android 8.0+（minSdk 26），**已 root + Zygisk**，安装 LSPosed（Zygisk 版） |
+| 微信 | WAuxiliary 理论适配 8.0.44 ~ 8.0.65；请以目标设备实际微信版本与 WAuxiliary 说明为准 |
+| WAuxiliary | 最新版（1.2.7+），LSPosed 作用域勾选微信 |
 | 大模型 | 任意 OpenAI 兼容接口（DeepSeek/OpenAI/Kimi/GLM/通义/SiliconFlow/自建），或 Anthropic、Gemini |
 | 构建环境（可选） | JDK 17、Android SDK platform-34 / build-tools 34.0.0 |
 
-> **没有 root 时**：插件无法运行，但 App 仍可用「模拟聊天」完整体验记忆/人格/工具逻辑。
+### 1.1 目标设备准备 LSPosed + WAuxiliary
+
+1. 确认 root 管理器（Magisk / KernelSU）已启用 **Zygisk**（Zygisk Next 也可），重启生效；
+2. 安装 **LSPosed（Zygisk 变体）**，在 LSPosed 管理器中确认模块状态正常；
+3. 安装 WAuxiliary APK（`io.github.wauxv.v1`，可从 GitHub Releases 获取）；
+4. LSPosed → 模块 → 启用 **WAuxiliary** → 作用域勾选 **微信（com.tencent.mm）**；
+5. 强制停止微信并重新打开（或重启手机），进入 微信 → 设置 → 应出现 **WAuxiliary** 入口；
+6. 记录目标设备信息（Android 版本、微信版本、WAuxiliary 版本、LSPosed 版本），填入 `docs/06-testing.md` 验收记录。
+
+> 没有 root 时：插件无法运行，但 App 仍可用「模拟聊天」完整体验记忆/人格/工具逻辑。
 
 ## 2. 安装 App
 
@@ -31,7 +43,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 先确认微信插件目录：`/storage/emulated/0/Android/media/com.tencent.mm/WAuxiliary/Plugin`（首次启用 WAuxiliary 后才会创建）。
 
-### 方式 A：App 一键部署（推荐）
+### 方式 A：App 一键部署（推荐；也可用 `tools/install_on_target.sh`）
 
 App → 底部「设置」→「插件部署」：
 1. 点「去授权文件访问」，在系统设置中允许 WeChatAI「所有文件访问权限」（Android 11+ 需要 MANAGE_EXTERNAL_STORAGE 才能写入微信的外部插件目录）；
@@ -62,6 +74,17 @@ python tools/build_plugin.py
    - 访问令牌：从 App「设置 → 桥接服务」复制
    - 点「测试连接」，应提示连接成功；
    - 按需设置私聊/群聊触发方式、白名单/黑名单、静默时段、限频。
+
+## 4.1 目标设备快速安装（adb）
+
+目标设备连接 adb 后，可运行：
+
+```bash
+bash tools/install_on_target.sh
+```
+
+脚本会：安装 App APK → 在目标设备创建插件目录 → 逐个 push 插件文件 → 打印 LSPosed/WAuxiliary 启用与验收清单。
+（脚本在无 root 的本地测试机上未做最终验证；如失败请按上面手动步骤操作。）
 
 ## 5. 触发规则说明
 
