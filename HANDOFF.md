@@ -200,9 +200,11 @@ bash resume.sh
 ## 9.1 检查点 git 状态
 
 - 仓库：本地 git（**没有配置 remote**，因此提交只在本地，不会推送；这是有意为之，避免把个人数据/构建产物推到公开仓库）。
-- 提交：
+- 提交（截至 2026-11-24）：
   - `7eb4471` chore: checkpoint WeChatAI v1.0（完整代码/文档/测试/工具）
-  - `9fa6658` chore: remove temporary BeanShell probe scripts（当前 HEAD）
+  - `9fa6658` chore: remove temporary BeanShell probe scripts
+  - `f0f1ab8` docs: checkpoint validation, git state and resume evidence
+  - `96352be` feat: target root+Zygisk environment, fix plugin<->App E2E, targetSdk 34（当前 HEAD）
 - 未入库内容及原因（见 `.gitignore`）：
   - `toolchain/`（JDK/Gradle/Android SDK/jadx，约 1GB+，可从镜像重新安装，路径见 §7）
   - `research/`（WAuxiliary 仓库、APK 反编译结果、插件示例，约 60MB+，可重新 clone）
@@ -210,6 +212,7 @@ bash resume.sh
   - `reports/*.png`（真机截图，本机保留，文档 §4 有说明）
   - `*.log`、`local.properties`（本机路径）
 - dist/ 交付物已入库（小体积、便于恢复核对）；`resume.sh` 重建后内容一致，工作区保持干净。
+- 2026-11-24 最新验证：targetSdk 34 构建 + 单元测试通过；插件 mock 仿真 22/22；E2E 33/33（含插件↔真实 App 联调）；dist 已用 targetSdk 34 重建。
 
 ## 10. 关键坑与修复记录（避免重复踩）
 
