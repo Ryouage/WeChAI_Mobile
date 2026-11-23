@@ -193,6 +193,22 @@ bash resume.sh
 
 `resume.sh` 会：设置工具链环境变量 → 重建 local.properties（如缺失）→ 清理 adb forward/reverse → 构建 APK + 跑单元测试 → 打包插件 → 打印交付物路径与下一步清单。可选设置 `DEVICE_E2E=1` 额外跑真机 E2E（需设备在线且 App 已手动启动过一次）。
 
+**恢复脚本已验证（2026-11-23 23:58）**：`bash resume.sh` 退出码 0， Gradle `BUILD SUCCESSFUL`（含 `:app:testDebugUnitTest`），插件 zip 重建成功，dist/ 产物重建后 git 工作区保持干净。
+
+## 9.1 检查点 git 状态
+
+- 仓库：本地 git（**没有配置 remote**，因此提交只在本地，不会推送；这是有意为之，避免把个人数据/构建产物推到公开仓库）。
+- 提交：
+  - `7eb4471` chore: checkpoint WeChatAI v1.0（完整代码/文档/测试/工具）
+  - `9fa6658` chore: remove temporary BeanShell probe scripts（当前 HEAD）
+- 未入库内容及原因（见 `.gitignore`）：
+  - `toolchain/`（JDK/Gradle/Android SDK/jadx，约 1GB+，可从镜像重新安装，路径见 §7）
+  - `research/`（WAuxiliary 仓库、APK 反编译结果、插件示例，约 60MB+，可重新 clone）
+  - `app/build/`、`.gradle/`、`test/plugin-harness/out/`、`app/src/main/assets/waplugin/`（构建产物，`resume.sh` 可重建）
+  - `reports/*.png`（真机截图，本机保留，文档 §4 有说明）
+  - `*.log`、`local.properties`（本机路径）
+- dist/ 交付物已入库（小体积、便于恢复核对）；`resume.sh` 重建后内容一致，工作区保持干净。
+
 ## 10. 关键坑与修复记录（避免重复踩）
 
 1. **BeanShell 2.0b5 语法限制**（WA 插件运行时同源风险）：

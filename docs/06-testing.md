@@ -110,3 +110,8 @@ python tools/e2e_test.py
 | `tools/e2e_test.py` | App 真机 E2E |
 | `tools/build_plugin.py` | 插件 zip 打包 |
 | `tools/e2e_out.log` | E2E 输出（检查点时为 0 字节，需重跑） |
+## 7. 检查点状态（2026-11-23 23:58）
+
+- `bash resume.sh` 已验证通过：Gradle BUILD SUCCESSFUL（含单元测试）、插件 zip 重建成功、dist 产物重建后 git 工作区干净。
+- 当前 HEAD 提交 `9fa6658`；上一条检查点提交 `7eb4471`。
+- 待复跑/待修项见 `HANDOFF.md` §5 与本文 §3、§5。
