@@ -1,2 +1,0 @@
-String b5(String p) { String r = null; try { r = "x" + p; } finally { System.out.println("f"); } return r; }
-System.out.println(b5("y"));

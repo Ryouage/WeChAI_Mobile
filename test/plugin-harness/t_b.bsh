@@ -1,2 +1,0 @@
-String b3(String p) { try { return "x" + p; } catch (Throwable t) { return "e"; } }
-System.out.println(b3("y"));
