@@ -96,6 +96,7 @@ void wcaiWorkerLoop() {
             if ("sync".equals(kind)) {
                 wcaiSyncConfigFromApp();
                 wcaiSendHeartbeat();
+                wcaiSelfTestSend();
             } else if ("event".equals(kind)) {
                 wcaiWorker(
                     job.optString("talker", ""),

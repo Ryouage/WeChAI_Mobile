@@ -4,6 +4,7 @@ import org.json.*;
 
 long wcaiLastNotifyAt = 0L;
 boolean wcaiWakeEnabled = true;
+boolean wcaiSelfTestSend = false;
 long wcaiLastHeartbeatAt = 0L;
 long wcaiLastBridgeOkAt = 0L;
 HashMap wcaiGroupNameCache = new HashMap();
@@ -313,6 +314,7 @@ void wcaiDispatchToApp(String talker, String sender, String senderName, String c
             return;
         }
         wcaiLastBridgeOkAt = System.currentTimeMillis();
+        wcaiTrace("event resp len=" + resp.length() + " body=" + wcaiShortText(resp));
         wcaiHandleAppResponse(talker, sender, isGroup, isAtMe, resp, cost);
     } catch (Throwable t) {
         log("WeChatAI 调度异常: " + t);
@@ -320,6 +322,7 @@ void wcaiDispatchToApp(String talker, String sender, String senderName, String c
 }
 
 void wcaiHandleAppResponse(String talker, String sender, boolean isGroup, boolean isAtMe, String resp, long cost) {
+    wcaiTrace("handle resp begin talker=" + talker);
     try {
         JSONObject root = new JSONObject(resp);
         boolean ok = root.optBoolean("ok", false);
@@ -381,8 +384,10 @@ void wcaiHandleAppResponse(String talker, String sender, boolean isGroup, boolea
             }
         }
     } catch (Throwable t) {
+        wcaiTrace("handle resp error " + t);
         log("WeChatAI 解析回复失败: " + t);
     }
+    wcaiTrace("handle resp end");
 }
 
 void wcaiNotifyErrorThrottled(String message) {
@@ -391,5 +396,18 @@ void wcaiNotifyErrorThrottled(String message) {
     wcaiLastNotifyAt = now;
     try { notify(pluginName, message); } catch (Throwable t) {
         try { toast(message); } catch (Throwable t2) {}
+    }
+}
+
+void wcaiSelfTestSend() {
+    if (!wcaiSelfTestSend) return;
+    try {
+        wcaiTrace("selftest send begin");
+        sendText("filehelper", "WeChatAI 自检消息 " + System.currentTimeMillis());
+        wcaiTrace("selftest send ok");
+        log("WeChatAI 自检消息已发送到文件传输助手");
+    } catch (Throwable t) {
+        wcaiTrace("selftest send error " + t);
+        log("WeChatAI 自检发送失败: " + t);
     }
 }

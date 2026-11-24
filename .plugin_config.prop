@@ -8,3 +8,4 @@ wcai_group_enabled=true
 wcai_group_trigger_mode=at_me
 wcai_rate_limit=20
 wcai_sync_from_app=true
+wcai_selftest_send=false

@@ -48,6 +48,7 @@ void wcaiLoadConfig() {
     wcaiMutedTalkers = getString("wcai_muted_talkers", "");
     wcaiSyncFromApp = getBoolean("wcai_sync_from_app", true);
     wcaiWakeEnabled = getBoolean("wcai_wake_enabled", true);
+    wcaiSelfTestSend = getBoolean("wcai_selftest_send", false);
     wcaiGroupAtReply = getBoolean("wcai_group_at_reply", true);
     wcaiLastSyncAt = getLong("wcai_last_sync_at", 0L);
 }
@@ -75,6 +76,7 @@ void wcaiSaveConfig() {
     putString("wcai_muted_talkers", wcaiMutedTalkers);
     putBoolean("wcai_sync_from_app", wcaiSyncFromApp);
     putBoolean("wcai_wake_enabled", wcaiWakeEnabled);
+    putBoolean("wcai_selftest_send", wcaiSelfTestSend);
     putBoolean("wcai_group_at_reply", wcaiGroupAtReply);
     putLong("wcai_last_sync_at", wcaiLastSyncAt);
 }
