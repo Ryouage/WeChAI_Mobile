@@ -346,18 +346,27 @@ void wcaiHandleAppResponse(String talker, String sender, boolean isGroup, boolea
             }
             int maxParts = wcaiMaxParts <= 0 ? 1 : wcaiMaxParts;
             int sent = 0;
+            wcaiTrace("reply begin talker=" + talker + " parts=" + texts.size());
             for (int i = 0; i < texts.size() && i < maxParts; i++) {
                 String out = String.valueOf(texts.get(i));
                 if (wcaiReplyPrefix != null && wcaiReplyPrefix.length() > 0) out = wcaiReplyPrefix + out;
                 if (isGroup && wcaiGroupAtReply && isAtMe && i == 0 && sender != null && sender.length() > 0) {
                     out = "[AtWx=" + sender + "] " + out;
                 }
-                sendText(talker, out);
+                wcaiTrace("sendText begin " + i + " text=" + out);
+                try {
+                    sendText(talker, out);
+                    wcaiTrace("sendText ok " + i);
+                } catch (Throwable st) {
+                    wcaiTrace("sendText error " + i + " " + st);
+                    log("WeChatAI 发送失败: " + st);
+                }
                 sent++;
                 if (i < texts.size() - 1) {
                     try { Thread.sleep(400L + i * 150L); } catch (Throwable t) {}
                 }
             }
+            wcaiTrace("reply done sent=" + sent);
             log("WeChatAI 已回复 " + wcaiDisplayName(sender, talker) + " · " + sent + " 段 · " + cost + "ms");
         } else if (ok && "skip".equals(action)) {
             log("WeChatAI 跳过回复: " + root.optString("reason", ""));
