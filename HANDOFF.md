@@ -234,7 +234,8 @@ bash resume.sh
   - `7eb4471` chore: checkpoint WeChatAI v1.0（完整代码/文档/测试/工具）
   - `9fa6658` chore: remove temporary BeanShell probe scripts
   - `f0f1ab8` docs: checkpoint validation, git state and resume evidence
-  - `96352be` feat: target root+Zygisk environment, fix plugin<->App E2E, targetSdk 34（当前 HEAD）
+  - `96352be` feat: target root+Zygisk environment, fix plugin<->App E2E, targetSdk 34
+  - `5e3ae0c` feat: target device verified (OnePlus/Android17); Android 14+ specialUse FGS; readonly target checker（当前 HEAD）
 - 未入库内容及原因（见 `.gitignore`）：
   - `toolchain/`（JDK/Gradle/Android SDK/jadx，约 1GB+，可从镜像重新安装，路径见 §7）
   - `research/`（WAuxiliary 仓库、APK 反编译结果、插件示例，约 60MB+，可重新 clone）
