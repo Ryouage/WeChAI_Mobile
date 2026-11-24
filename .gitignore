@@ -21,3 +21,13 @@ reports/*.png
 *.iml
 .DS_Store
 Thumbs.db
+
+# 本机运行配置/调试产物（含 API Key，禁止提交）
+.appcfg.json
+.state*.json
+.cfg_now*.prop
+.plugin_config.prop
+.wc*.png
+.set*.png
+.ping*.json
+.evt.json
