@@ -1,3 +1,5 @@
+> **新会话入口（开发新功能 / 代码审查）**：先读 `HANDOVER_NEXT.md`；配套提示词：`docs/prompts/next-feature-dev.md`、`docs/prompts/code-review.md`。
+
 # HANDOFF · WeChatAI（微信个人 AI 智能体）
 
 > 检查点时间：2026-11-23 23:55；目标设备部署与联调：2026-11-24 19:35
