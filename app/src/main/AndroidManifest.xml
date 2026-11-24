@@ -48,6 +48,20 @@
                 android:value="personal-ai-agent: bridges WeChat messages to a local LLM engine with layered memory" />
         </service>
 
+        <!-- 由 WAuxiliary 插件 startService 唤醒被系统冻结的 App 进程 -->
+        <service
+            android:name=".service.WakeService"
+            android:exported="true" />
+
+        <!-- 由 WAuxiliary 插件发送显式广播唤醒被系统冻结的 App（无危险权限，仅触发自身服务） -->
+        <receiver
+            android:name=".service.WakeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.wechatai.app.action.WAKE" />
+            </intent-filter>
+        </receiver>
+
         <receiver
             android:name=".service.BootReceiver"
             android:enabled="true"

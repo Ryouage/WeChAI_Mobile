@@ -1,0 +1,55 @@
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<map>
+    <boolean name="AutoViewOriginalPhotoHook.enabled" value="true" />
+    <string name="val.MsgInfoHook.ValDarkTextColor">#FFFFFFFF</string>
+    <boolean name="MsgInfoHook.enabled" value="false" />
+    <boolean name="val.MsgInfoHook.ValTextClick" value="false" />
+    <boolean name="ShowInfoHook.enabled" value="true" />
+    <string name="val.MsgInfoHook.ValLightTextColor">#FFFFFFFF</string>
+    <int name="policyAcceptKey" value="820776173" />
+    <string name="isInitDexObfKey">微信8.0.47(2560)_0x28002F36.624.1747660284138</string>
+    <boolean name="MsgRepeatHook.enabled" value="false" />
+    <boolean name="OpenInfoUiHook.enabled" value="true" />
+    <boolean name="VoiceSaveHook.enabled" value="false" />
+    <boolean name="DisableSendStatusHook.enabled" value="true" />
+    <string name="val.MsgInfoHook.ValLightBgColor">#11000000</string>
+    <boolean name="SnsForwardHook.enabled" value="false" />
+    <boolean name="EmojiGameHook.enabled" value="true" />
+    <boolean name="NewBizListHook.enabled" value="true" />
+    <int name="val.MsgInfoHook.ValLeftMargin" value="64" />
+    <boolean name="VoiceForwardHook.enabled" value="false" />
+    <boolean name="ShowHideEmojiHook.enabled" value="true" />
+    <string name="val.SnsUploadAppInfoHook.ValWindowsAppName">网抑云音乐</string>
+    <boolean name="DevDebugHook.enabled" value="false" />
+    <boolean name="AppBrandVideoRewardHook.enabled" value="true" />
+    <string name="val.SnsUploadAppInfoHook.ValPhoneAppId">wx8dd6ecd81906fd84</string>
+    <boolean name="AppBrandForceShareHook.enabled" value="true" />
+    <boolean name="isAccept.-1165168033" value="true" />
+    <string name="initDexObfKey">微信8.0.47(2560)_0x28002F36.772.1750572118683</string>
+    <boolean name="SnsUploadOriginalPhoto.enabled" value="true" />
+    <boolean name="ClearSexHook.enabled" value="false" />
+    <boolean name="SnsEnhanceHook.enabled" value="true" />
+    <boolean name="HandleGroupMemberHook.enabled" value="true" />
+    <boolean name="EmojiSaveHook.enabled" value="false" />
+    <boolean name="AntiRevoke1Hook.enabled" value="false" />
+    <boolean name="MockScanHook.enabled" value="true" />
+    <boolean name="AppBrandAntiSplashAdHook.enabled" value="true" />
+    <boolean name="AutoSelectOriginalPhotoHook.enabled" value="true" />
+    <boolean name="SnsUploadAppInfoHook.enabled" value="true" />
+    <boolean name="SnsInfoHook.enabled" value="true" />
+    <boolean name="val.MsgInfoHook.ValTextStyle" value="false" />
+    <int name="val.EmojiGameHook.ValDice" value="4" />
+    <boolean name="MsgFormatHook.enabled" value="false" />
+    <boolean name="AntiSnsDeleteHook.enabled" value="true" />
+    <boolean name="AntiSnsAutoPlayHook.enabled" value="true" />
+    <string name="val.MsgInfoHook.ValTimeFormat">HH:mm:ss</string>
+    <string name="val.MsgInfoHook.ValTextFormat">${time} | ${type}</string>
+    <boolean name="PluginHook.enabled" value="true" />
+    <boolean name="AntiSnsAdInfo.enabled" value="true" />
+    <int name="val.MsgInfoHook.ValFont" value="10" />
+    <int name="val.MsgInfoHook.ValRightMargin" value="64" />
+    <boolean name="AntiRevoke2Hook.enabled" value="true" />
+    <boolean name="AntiRevoke3Hook.enabled" value="false" />
+    <string name="val.MsgInfoHook.ValDarkBgColor">#11FFFFFF</string>
+    <boolean name="AppBrandAntiAdHook.enabled" value="false" />
+</map>

@@ -1,7 +1,7 @@
 # HANDOFF · WeChatAI（微信个人 AI 智能体）
 
-> 检查点时间：2026-11-23 23:55；目标设备接入与 Android 17 加固：2026-11-24
-> 状态：**主体功能已实现；App 真机 E2E 33/33；目标设备环境已验证并就绪（OnePlus PJZ110 / Android 17 / KernelSU+Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7 已注入微信）；真实微信验收待部署 App+插件（需用户批准）。**
+> 检查点时间：2026-11-23 23:55；目标设备部署与联调：2026-11-24 19:35
+> 状态：**目标设备（OnePlus PJZ110 / Android 17 / KernelSU+Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7）已完成 App 安装与插件部署；插件成功加载并与 App 完成配置同步+心跳；后台存活问题已通过 ColorOS「完全允许后台行为」解决；待用户重发真实微信消息做最终收发验收。**
 >
 > **重要环境约定（用户澄清）：目标设备具备 root 权限与 Zygisk，可安装 LSPosed + WAuxiliary。**
 > 当前通过 adb 连接的测试机（HONOR EBG-AN10，无 root）仅用于 App 侧与协议联调，**不作为目标环境参考**；真实微信内插件验收以目标设备为准。
@@ -97,6 +97,21 @@
 5. 交付物哈希：
    - APK `dist/WeChatAI-App-1.0.0-debug.apk` sha256 `2e5922bfb04115333d810bfa2c1556c7bd71972ca53f8e653f37a1c90646f839`
    - 插件 zip `dist/WeChatAI-Plugin-1.0.0.zip` sha256 `05ba4021ff24af97e93af29601e0aa0082ceea998f935e7c91e88cea2209f4a5`
+
+## 4.0 目标设备部署联调进展（2026-11-24 19:35）
+
+已打通：
+1. debug APK 安装并运行（Android 17；为兼容 ColorOS 将 FGS 类型改为 dataSync，targetSdk 34 不受 Android 15 六小时限制影响）；
+2. 插件部署到 WAuxiliary 插件目录；**WAuxiliary「插件总开关」默认关闭**，已在 微信→设置→WAuxiliary→插件 中打开，并单独启用 WeChatAI 1.0.1；
+3. 插件加载成功：trace 显示 ping/config/heartbeat 全部 200，App 侧 `plugin_last_seen_at` 更新，插件 config.prop 被同步重写（keyword 触发、owner wxid）；
+4. 后台存活：ColorOS 应用速冻实测会冻结 App（广播/startService 唤醒无效）；已在系统设置把 WeChatAI 耗电管理设为「完全允许后台行为」，之后后台 80 秒+ 桥接仍正常。
+
+部署中修复：
+- WA 的 BeanShell 对 byte[]/数组参数不兼容（ClassCastException）→ 插件 HTTP 客户端重写为纯文本逐字符读写；
+- 增加 WakeReceiver/WakeService 与插件异步限时唤醒广播（作为兜底，不阻塞）；
+- 插件版本 1.0.1；打包脚本按 info.prop 读取版本。
+
+待完成：用户第二账号重发「小满测试」（首次消息在插件修复前发送，未触发回复）→ 验证真实收发，然后做多轮记忆/人格验收。
 
 ## 4.1 目标设备实测（2026-11-24，只读）
 

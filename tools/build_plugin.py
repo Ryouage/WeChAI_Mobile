@@ -7,7 +7,18 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC = os.path.join(ROOT, "plugin", "WeChatAI")
 OUT_DIR = os.path.join(ROOT, "dist")
-VERSION = "1.0.0"
+def read_version():
+    info = os.path.join(SRC, "info.prop")
+    try:
+        for line in open(info, encoding="utf-8"):
+            if line.strip().startswith("version"):
+                return line.split("=", 1)[1].strip()
+    except Exception:
+        pass
+    return "1.0.0"
+
+
+VERSION = read_version()
 
 
 def main():

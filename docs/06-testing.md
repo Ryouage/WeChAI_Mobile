@@ -182,3 +182,22 @@ App构建：targetSdk 34, versionName 1.0.0
 - 2026-11-23 23:58：`bash resume.sh` 已验证通过（构建/单测/插件打包/工作区干净）。
 - 2026-11-24：targetSdk 恢复 34；插件 mock 模式 22/22；E2E 补齐插件↔App 联调后 33/33；targetSdk 34 构建与单测通过。
 - 待目标设备执行：§5 真实微信 + WAuxiliary 验收。
+## 9. 目标设备部署实测记录（2026-11-24，OnePlus PJZ110 / Android 17 / KernelSU+Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7）
+
+### 已打通
+
+1. 安装 debug APK，Android 17 上 FGS 正常（曾用 specialUse；为兼容 ColorOS 改为 dataSync，targetSdk 34 不触发 Android 15 的 6 小时限制）。
+2. 插件部署到 `/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI`；WAuxiliary「插件」页能识别。
+3. **WAuxiliary「插件总开关」默认关闭**，必须在 微信→设置→WAuxiliary→插件→插件设置 打开，并单独启用 WeChatAI（否则插件不会加载）。
+4. 插件加载后成功连接 App：trace 证据显示 ping 200 → /v1/plugin/config 200 → /v1/heartbeat 200；App 侧 `plugin_last_seen_at` 更新；插件目录 config.prop 被同步重写（keyword 触发、owner wxid 等）。
+5. App 保持后台存活：ColorOS 设置「完全允许后台行为」后，退到后台 80 秒以上仍可响应桥接（未设置时会被 `do_freezer_trap` 冻结）。
+
+### 关键修复（部署过程中发现并解决）
+
+- **BeanShell 兼容**：WA 运行时的 BeanShell 对 `byte[]`/数组参数存在 ClassCastException（"Cannot cast primitive value to object type [B"）；已将插件 HTTP 客户端重写为纯文本逐字符读写，不再使用 byte[]/char[] 数组参数。
+- **后台冻结**：ColorOS 应用速冻无法用广播/startService 唤醒（实测无效）；正确解法是系统电池设置「完全允许后台行为」；同时保留插件的异步唤醒广播（限时 1.2s，不阻塞）作为兜底。
+- **WakeReceiver/WakeService**：App 增加导出唤醒接收器/服务；广播在部分 ROM 上可能挂起，插件侧已放入独立线程限时等待。
+
+### 待完成
+
+- 真实微信消息自动回复验收：用户第二账号已发送过一次「小满测试」（19:13，当时插件尚未修复），需重发一次；预期插件触发 App（Mock LLM）并回复到微信。

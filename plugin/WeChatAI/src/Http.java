@@ -1,4 +1,4 @@
-// WeChatAI 插件 HTTP 客户端（原生 Socket，避免明文/localhost 策略影响）
+// WeChatAI 插件 HTTP 客户端（原生 Socket，纯文本读写，规避 BeanShell 的 byte[] 兼容问题）
 import java.net.*;
 import java.io.*;
 import java.util.*;
@@ -16,75 +16,58 @@ String wcaiHttpPost(String path, String body, int timeoutMs) {
 }
 
 String wcaiHttpRequest(String method, String path, String body, int timeoutMs) {
+    wcaiTrace("http " + method + " " + path + " timeout=" + timeoutMs);
     Socket socket = null;
     String result = null;
     try {
         socket = new Socket();
         socket.connect(new InetSocketAddress(wcaiBridgeHost, wcaiBridgePort), 5000);
         socket.setSoTimeout(timeoutMs);
+        String bodyText = (body == null) ? "" : body;
+        String req = method + " " + path + " HTTP/1.1\r\n"
+            + "Host: " + wcaiBridgeHost + ":" + wcaiBridgePort + "\r\n"
+            + "Content-Type: application/json; charset=utf-8\r\n"
+            + "Accept: application/json\r\n"
+            + (wcaiBridgeToken != null && wcaiBridgeToken.length() > 0 ? ("X-WCAI-Token: " + wcaiBridgeToken + "\r\n") : "")
+            + "Content-Length: " + bodyText.getBytes("UTF-8").length + "\r\n"
+            + "Connection: close\r\n\r\n";
         OutputStream os = socket.getOutputStream();
-        byte[] bodyBytes = (body == null) ? new byte[0] : body.getBytes("UTF-8");
-        StringBuilder req = new StringBuilder();
-        req.append(method).append(" ").append(path).append(" HTTP/1.1\r\n");
-        req.append("Host: ").append(wcaiBridgeHost).append(":").append(wcaiBridgePort).append("\r\n");
-        req.append("Content-Type: application/json; charset=utf-8\r\n");
-        req.append("Accept: application/json\r\n");
-        if (wcaiBridgeToken != null && wcaiBridgeToken.length() > 0) {
-            req.append("X-WCAI-Token: ").append(wcaiBridgeToken).append("\r\n");
-        }
-        req.append("Content-Length: ").append(bodyBytes.length).append("\r\n");
-        req.append("Connection: close\r\n\r\n");
-        os.write(req.toString().getBytes("UTF-8"));
-        if (bodyBytes.length > 0) os.write(bodyBytes);
+        os.write(req.getBytes("UTF-8"));
+        if (bodyText.length() > 0) os.write(bodyText.getBytes("UTF-8"));
         os.flush();
-        InputStream in = socket.getInputStream();
-        ByteArrayOutputStream all = new ByteArrayOutputStream();
-        byte[] buf = new byte[4096];
-        int n = in.read(buf);
-        while (n > 0) {
-            all.write(buf, 0, n);
-            if (all.size() > 6 * 1024 * 1024) break;
-            n = in.read(buf);
+        // 逐字符读取到连接关闭，避免 BeanShell 对 byte[]/char[] 数组参数的处理问题
+        InputStreamReader reader = new InputStreamReader(socket.getInputStream(), "UTF-8");
+        StringBuilder sb = new StringBuilder();
+        int ch = reader.read();
+        while (ch >= 0) {
+            sb.append((char) ch);
+            if (sb.length() > 4 * 1024 * 1024) break;
+            ch = reader.read();
         }
-        byte[] resp = all.toByteArray();
-        int sep = wcaiHeaderEnd(resp);
-        String header = (sep > 0) ? new String(resp, 0, sep, "UTF-8") : "";
+        String resp = sb.toString();
+        int sep = resp.indexOf("\r\n\r\n");
+        String header = (sep >= 0) ? resp.substring(0, sep) : resp;
+        String text = (sep >= 0) ? resp.substring(sep + 4) : "";
         int code = wcaiParseStatusCode(header);
         wcaiHttpLastCode = code;
-        byte[] bodyArr;
-        if (sep > 0) {
-            bodyArr = new byte[resp.length - sep - 4];
-            System.arraycopy(resp, sep + 4, bodyArr, 0, bodyArr.length);
-        } else {
-            bodyArr = new byte[0];
-        }
-        String text;
-        if (header.toLowerCase().indexOf("transfer-encoding: chunked") >= 0) {
-            text = wcaiDecodeChunked(bodyArr);
-        } else {
-            text = new String(bodyArr, "UTF-8");
-        }
         wcaiHttpLastBody = text;
+        wcaiTrace("http response " + path + " code=" + code + " len=" + text.length());
         if (code < 200 || code >= 300) {
             wcaiHttpLastError = "HTTP " + code + ": " + wcaiShortText(text);
             log("WeChatAI bridge HTTP " + code + " " + wcaiShortText(text));
+        } else {
+            wcaiHttpLastError = "";
         }
         result = text;
     } catch (Throwable t) {
         wcaiHttpLastError = String.valueOf(t);
+        wcaiTrace("http exception " + path + " " + t);
         log("WeChatAI bridge exception: " + t);
         result = null;
     } finally {
         try { if (socket != null) socket.close(); } catch (Throwable t2) {}
     }
     return result;
-}
-
-int wcaiHeaderEnd(byte[] data) {
-    for (int i = 0; i < data.length - 3; i++) {
-        if (data[i] == 13 && data[i+1] == 10 && data[i+2] == 13 && data[i+3] == 10) return i;
-    }
-    return -1;
 }
 
 int wcaiParseStatusCode(String header) {
@@ -97,28 +80,6 @@ int wcaiParseStatusCode(String header) {
         return Integer.parseInt(codeStr.trim());
     } catch (Throwable t) {
         return 0;
-    }
-}
-
-String wcaiDecodeChunked(byte[] data) {
-    try {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        int pos = 0;
-        while (pos < data.length) {
-            int lineEnd = pos;
-            while (lineEnd + 1 < data.length && !(data[lineEnd] == 13 && data[lineEnd+1] == 10)) lineEnd++;
-            String sizeLine = new String(data, pos, lineEnd - pos, "UTF-8").trim();
-            int semi = sizeLine.indexOf(';');
-            if (semi > 0) sizeLine = sizeLine.substring(0, semi);
-            int size = Integer.parseInt(sizeLine.trim(), 16);
-            if (size == 0) break;
-            int start = lineEnd + 2;
-            out.write(data, start, size);
-            pos = start + size + 2;
-        }
-        return new String(out.toByteArray(), "UTF-8");
-    } catch (Throwable t) {
-        return new String(data, "UTF-8");
     }
 }
 

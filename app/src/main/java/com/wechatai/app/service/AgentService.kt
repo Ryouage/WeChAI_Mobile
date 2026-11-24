@@ -128,14 +128,12 @@ class AgentService : Service() {
      * Android 12/13 仍使用 dataSync（旧系统不认识 specialUse）。
      */
     private fun startForegroundCompat(notification: Notification) {
-        when {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-            }
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-            }
-            else -> startForeground(NOTIFICATION_ID, notification)
+        // ColorOS 对 specialUse 类型的 FGS 可能不识别、仍会速冻进程；实测用 dataSync 更兼容。
+        // 本 App targetSdk=34，Android 15 的 dataSync 6 小时限制不适用于 targetSdk<35 的应用。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
         }
     }
 

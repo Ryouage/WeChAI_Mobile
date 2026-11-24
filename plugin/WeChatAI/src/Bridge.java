@@ -3,6 +3,7 @@ import java.util.*;
 import org.json.*;
 
 long wcaiLastNotifyAt = 0L;
+boolean wcaiWakeEnabled = true;
 long wcaiLastHeartbeatAt = 0L;
 long wcaiLastBridgeOkAt = 0L;
 HashMap wcaiGroupNameCache = new HashMap();
@@ -13,6 +14,59 @@ JSONObject wcaiPingApp() {
     String body = wcaiHttpGet("/v1/ping");
     if (body == null) return null;
     try { return new JSONObject(body); } catch (Throwable t) { return null; }
+}
+
+void wcaiTrace(String msg) {
+    try {
+        java.io.File f = new java.io.File(cacheDir, "wcai_trace.log");
+        java.io.FileWriter w = new java.io.FileWriter(f, true);
+        w.write(System.currentTimeMillis() + " " + msg + "\n");
+        w.close();
+    } catch (Throwable t) {}
+}
+
+void wcaiWakeApp() {
+    try {
+        android.content.Intent intent = new android.content.Intent("com.wechatai.app.action.WAKE");
+        intent.setPackage("com.wechatai.app");
+        hostContext.sendBroadcast(intent);
+        log("WeChatAI 已发送唤醒广播");
+    } catch (Throwable t) {
+        log("WeChatAI 唤醒广播失败: " + t);
+    }
+}
+
+/** 确保 App 进程被唤醒（对抗 ColorOS 等 ROM 的后台速冻），最多尝试 4 次 */
+boolean wcaiEnsureAppAwake() {
+    wcaiTrace("ensure start");
+    for (int i = 0; i < 3; i++) {
+        String body = wcaiHttpRequest("GET", "/v1/ping", "", 2500);
+        wcaiTrace("ping " + i + " -> " + (body == null ? "null" : "ok") + " err=" + wcaiHttpLastError);
+        if (body != null && body.indexOf("\"ok\":true") >= 0) {
+            wcaiTrace("ensure ok");
+            return true;
+        }
+        // 首次失败时异步发送唤醒广播（WA 宿主的 sendBroadcast 在某些状态下会卡住，
+        // 因此放到独立线程并限时等待，绝不阻塞消息处理）
+        if (i == 0 && wcaiWakeEnabled) {
+            try {
+                Thread wakeThread = new Thread(new Runnable() {
+                    public void run() {
+                        try { wcaiWakeApp(); } catch (Throwable t) {}
+                    }
+                });
+                wakeThread.setDaemon(true);
+                wakeThread.start();
+                wakeThread.join(1200L);
+                wcaiTrace("wake dispatched (async)");
+            } catch (Throwable t) {
+                wcaiTrace("wake async error " + t);
+            }
+        }
+        try { Thread.sleep(500L + i * 500L); } catch (Throwable t) {}
+    }
+    wcaiTrace("ensure fail");
+    return false;
 }
 
 boolean wcaiTestConnection() {
@@ -30,6 +84,10 @@ boolean wcaiTestConnection() {
 }
 
 boolean wcaiSyncConfigFromApp() {
+    if (!wcaiEnsureAppAwake()) {
+        log("WeChatAI App 未唤醒，跳过配置同步");
+        return false;
+    }
     JSONObject root = null;
     String body = wcaiHttpGet("/v1/plugin/config");
     if (body != null) {
@@ -84,6 +142,7 @@ String wcaiJoinArray(JSONArray arr, String fallback) {
 
 void wcaiSendHeartbeat() {
     try {
+        wcaiEnsureAppAwake();
         JSONObject body = new JSONObject();
         body.put("login_wxid", wcaiSafeLoginWxid());
         body.put("plugin_version", pluginVersion);
@@ -238,6 +297,11 @@ String wcaiBuildEvent(String talker, String sender, String senderName, String co
 void wcaiDispatchToApp(String talker, String sender, String senderName, String content,
                        boolean isGroup, boolean isAtMe, long msgId, long createTime) {
     try {
+        if (!wcaiEnsureAppAwake()) {
+            log("WeChatAI App 唤醒失败，消息未送达: " + content);
+            wcaiNotifyErrorThrottled("WeChatAI App 未运行或被系统冻结，暂时无法回复");
+            return;
+        }
         String eventJson = wcaiBuildEvent(talker, sender, senderName, content, isGroup, isAtMe, msgId, createTime);
         if (eventJson == null) return;
         long t0 = System.currentTimeMillis();

@@ -1,0 +1,1 @@
+{"protocol":1,"event_id":"target-selftest-1","plugin_version":"1.0.0","host":{"ver_name":"8.0.65","ver_code":"2940","login_wxid":"target_self"},"message":{"msg_id":1,"talker":"wxid_target_test","sender":"wxid_target_test","sender_name":"自测好友","is_group":false,"is_at_me":false,"text":"在吗？自测一下","create_time":1795496773746},"history":[],"extra":{}}
