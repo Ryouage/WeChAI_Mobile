@@ -203,3 +203,10 @@ App构建：targetSdk 34, versionName 1.0.0
 - 真实微信消息自动回复验收：**已通过（2026-11-24 19:54）**。第二账号发送「小满测试 finale」，App 记录事件并调用 Mock LLM，微信聊天中出现回复「你好呀，我是小满，刚看到消息。」（截图 reports/target_reply_success_chat.png）。
 - **部署坑（已解决）**：WAuxiliary 会缓存已编译插件脚本，仅修改 src 文件不生效；需提升插件版本 + 修改 main.java + 整目录重推 + 重启微信，才会加载新代码（v1.0.2 实测生效）。
 - 下一步：多轮消息触发记忆巩固/摘要、人格反思、App 重启持久化、群聊 @ 测试。
+### 多轮记忆 / 人格 / 重启持久化验收（2026-11-24 20:15，Mock LLM）
+
+- 多轮消息：messages 9→37；回复正常；记忆 8 条（咖啡/猫/爬山/考试等），摘要随新内容更新；态度 affinity 0.90、trust 0.74、stance「亲近的朋友」；人格 v1→v3（warmth 0.55→0.61、empathy 0.60→0.70，单步≤0.05 有界），narrative/style 生成。
+- 反思：mock reflections=3；新对话不足时手动 reflect 返回 evolved=false（证据门槛生效）。
+- 重启持久化：force-stop 后重启，messages/memories/summary/persona/attitude 完整保留；FGS 正常；微信重启后插件自动重连并心跳。
+- **已知限制**：极短时间内连发多条消息（约 1 秒 4 条）时 WA 回调可能只触发部分消息（实测 3/4），且插件串行处理带来延迟；单条或间隔发送正常。后续可在插件侧增加批量/回调补漏处理。
+- 插件 v1.0.3：trace 文件写入改为可配置（默认关闭），减少 sdcard I/O。

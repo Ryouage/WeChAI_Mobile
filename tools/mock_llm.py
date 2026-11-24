@@ -30,22 +30,72 @@ def last_user_text(req_body: dict) -> str:
     return ""
 
 
+def detect_facts(text: str):
+    """从对话提示词中识别可记忆事实（mock 专用，让记忆随对话内容变化）。"""
+    rules = [
+        ("美式咖啡", "preference", "阿渚喜欢喝美式咖啡", ["饮食", "咖啡"]),
+        ("不太喜欢甜食", "preference", "阿渚不太喜欢甜食", ["饮食"]),
+        ("甜食", "preference", "阿渚不太喜欢甜食", ["饮食"]),
+        ("猫叫团团", "fact", "阿渚养了一只猫，叫团团", ["宠物", "猫"]),
+        ("团团", "fact", "阿渚养了一只猫，叫团团", ["宠物", "猫"]),
+        ("爬山", "event", "阿渚下周末打算去爬山", ["出行", "爬山"]),
+        ("期末考试", "event", "阿渚最近在准备期末考试，压力较大", ["考试", "压力"]),
+        ("考试", "event", "阿渚最近在准备考试", ["考试"]),
+        ("项目上线", "event", "阿渚所在项目最近上线，心情不错", ["工作"]),
+        ("名字", "fact", "对方的名字是阿渚", ["称呼"]),
+        ("项目", "event", "阿渚最近在做项目", ["工作"]),
+        ("吉他", "preference", "阿渚最近在学吉他", ["兴趣", "音乐"]),
+        ("电影", "preference", "阿渚周末打算去看电影", ["娱乐", "电影"]),
+        ("下雨", "preference", "阿渚喜欢下雨天", ["天气", "喜好"]),
+        ("大理", "event", "阿渚下个月打算去大理旅行", ["旅行", "大理"]),
+        ("旅行", "event", "阿渚计划去旅行", ["旅行"]),
+        ("安静", "preference", "阿渚更喜欢安静的环境", ["性格", "环境"]),
+        ("疲惫", "event", "阿渚最近工作有些疲惫", ["工作", "压力"]),
+    ]
+    found = []
+    for kw, kind, text, tags in rules:
+        if kw in text:
+            found.append((kw, (kind, text, tags)))
+    # 去重（同一条记忆只保留一次）
+    uniq = []
+    seen = set()
+    for kw, item in found:
+        if item[1] in seen:
+            continue
+        seen.add(item[1])
+        uniq.append((kw, item))
+    return uniq
+
+
 def make_content(req_body: dict) -> str:
     sys_text = system_text(req_body)
     user_text = last_user_text(req_body)
     if "聊天记忆管理器" in sys_text:
         stats["consolidations"] += 1
+        found = detect_facts(user_text)
+        if found:
+            summary = "；".join(t for _, (kind, t, tags) in found) + "。"
+            topics = []
+            for _, (kind, t, tags) in found:
+                for tag in tags:
+                    if tag not in topics:
+                        topics.append(tag)
+            return json.dumps({"summary": summary, "topics": topics[:8]}, ensure_ascii=False)
         return json.dumps({
             "summary": "两人是朋友关系；对方最近在准备考试，压力较大；约定周末一起吃火锅。",
             "topics": ["考试", "火锅"],
         }, ensure_ascii=False)
     if "长期记忆提取器" in sys_text:
-        return json.dumps({
-            "memories": [
+        found = detect_facts(user_text)
+        memories = []
+        for _, (kind, t, tags) in found[:6]:
+            memories.append({"kind": kind, "text": t, "importance": 8, "tags": tags})
+        if not memories:
+            memories = [
                 {"kind": "preference", "text": "对方喜欢吃火锅，尤其是牛油锅底", "importance": 8, "tags": ["饮食"]},
                 {"kind": "event", "text": "对方下周六要参加考试", "importance": 9, "tags": ["考试"]},
             ]
-        }, ensure_ascii=False)
+        return json.dumps({"memories": memories}, ensure_ascii=False)
     if "关系状态分析器" in sys_text:
         return json.dumps({
             "affinity_delta": 0.05, "trust_delta": 0.03, "patience_delta": 0.0,

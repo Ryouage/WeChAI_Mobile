@@ -5,6 +5,7 @@ import org.json.*;
 long wcaiLastNotifyAt = 0L;
 boolean wcaiWakeEnabled = true;
 boolean wcaiSelfTestSend = false;
+boolean wcaiTraceEnabled = false;
 long wcaiLastHeartbeatAt = 0L;
 long wcaiLastBridgeOkAt = 0L;
 HashMap wcaiGroupNameCache = new HashMap();
@@ -18,6 +19,7 @@ JSONObject wcaiPingApp() {
 }
 
 void wcaiTrace(String msg) {
+    if (!wcaiTraceEnabled) return;
     try {
         java.io.File f = new java.io.File(cacheDir, "wcai_trace.log");
         java.io.FileWriter w = new java.io.FileWriter(f, true);

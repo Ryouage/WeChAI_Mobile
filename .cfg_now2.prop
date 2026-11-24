@@ -1,0 +1,26 @@
+#Tue Nov 24 20:11:20 GMT+08:00 2026
+wcai_bridge_token=123984d5235a44bdb2a0ffe37e6ab467
+wcai_trigger_mode=whitelist
+wcai_whitelist_users=wxid_lj6mn43zqmhi29
+wcai_group_trigger_mode=at_me
+wcai_max_parts=2
+wcai_reply_prefix=
+wcai_group_at_reply=true
+wcai_selftest_send=false
+wcai_bridge_host=127.0.0.1
+wcai_group_enabled=true
+wcai_quiet_hours=
+wcai_typing_hint=false
+wcai_blacklist_users=
+wcai_bridge_port=18765
+wcai_rate_limit=20
+wcai_blacklist_groups=
+wcai_sync_from_app=true
+wcai_owner_wxid=wxid_43xuohs6jj0t22
+wcai_keyword=小满测试
+wcai_muted_talkers=
+wcai_wake_enabled=true
+wcai_whitelist_groups=
+wcai_prefix=
+wcai_enabled=true
+wcai_last_sync_at=1795522280826
