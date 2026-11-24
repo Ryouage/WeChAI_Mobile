@@ -277,11 +277,18 @@ python tools/e2e_test.py     # 33 项检查（含插件↔App 集成）
 
 ---
 
-## 7. 当前交付状态（2026-11-24 23:5x）
+## 7. 当前交付状态（2026-11-25 00:05 收尾后）
 
-- git HEAD `67ff886`（工作区干净；已清理以前误提交的根目录调试产物）。
-- 设备：App 1.0.0 已安装（debug，targetSdk 34）；插件 1.0.4 已加载；bridge 可用；白名单触发（仅 wxid_lj6mn43zqmhi29）；DeepSeek deepseek-chat 已配置（临时 Key，用户将删除）；插件 trace 关闭。
-- 数据：当前测试数据 messages=10、memories=2（糯米/冰美式）、persona v2；如需干净测试可 `POST /v1/debug/reset`。
+**设备已恢复到"普通可使用"状态（开发暂停、不会自动回复）：**
+
+- App 1.0.0（debug）仍安装，但已 **force-stop**；`autoStart=false`（重启不会自启）；无前台服务通知。
+- **自动回复已关闭**：`paused=true`、`agent.autoReplyEnabled=false`、`triggers.enabled=false`。
+- **App 内大模型 Key 已清空**（用户已在 DeepSeek 控制台删除临时 Key；`provider.apiKey=""`）。
+- **测试数据已清空**：messages/memories/summaries/attitudes 全部 0，persona 回到初始 v1（`/v1/debug/reset`）。
+- 插件 v1.0.4 仍安装且 WAuxiliary 侧启用，但插件配置 `wcai_enabled=false`（已从 App 同步），不会处理/回复任何消息；白名单配置仍保留（wxid_lj6mn43zqmhi29）、trace 关闭。
+- 设备设置恢复：`screen_off_timeout=30000`、`svc power stayon false`；adb forward/reverse 已清空。
+- ColorOS 电池设置保留：微信 + WeChatAI 均「完全允许后台行为」（下次开发需要，勿取消）。
+- 微信本身可正常使用；手机仍有锁屏密码，开发时需用户解锁。
 - 已知限制：
   - 极短时间连发多条微信消息时，WA 回调可能丢个别消息（实测 3/4）；建议测试间隔发送。
   - L1 记忆提取偶发漏（摘要能包含，如"杭州出差"）；可在后续调提取提示/阈值。
@@ -291,6 +298,15 @@ python tools/e2e_test.py     # 33 项检查（含插件↔App 集成）
 - 交付物 sha256：
   - `dist/WeChatAI-App-1.0.0-debug.apk` = bf56eecf6adff7e934a2e1355079e9e52b1053386aad436b17f3e4932fe72daa
   - `dist/WeChatAI-Plugin-1.0.4.zip` = 2aa762b7e4bfeb8d36ca60cce12c0e3989aa2a93bb038f1932c6f3aeae193f95
+
+### 7.1 下次开发前如何"重新启用"（必须按顺序）
+
+1. 用手机桌面打开 `WeChatAI` App（启动即会自动拉起前台服务与本地桥接）。
+2. 在 App「设置 → 大模型」填写**用户新提供的 API Key**（或先用 Mock LLM：`python tools/mock_llm.py 19090` + `adb reverse tcp:19090 tcp:19090`，再在 App 里配 `http://127.0.0.1:19090/v1`）。
+3. 打开自动回复与触发器：`paused=false`、`agent.autoReplyEnabled=true`、`triggers.enabled=true`；如需开机自启再把 `autoStart=true`；触发规则保持 whitelist（仅测试账号）即可。
+4. 在电脑上重建桥接映射：`adb forward tcp:18765 tcp:18765`，取 token 后 `GET /v1/ping` 确认 `engine=ready`。
+5. **重启一次微信**，让插件重新同步 App 配置（config.prop 的 `wcai_enabled` 会变回 true），并确认 plugin.log 出现 `已加载` + 心跳。
+6. 之后按 §5 开始图片/表情包功能开发；每次改插件遵守 §3 的缓存刷新流程。
 
 ---
 
