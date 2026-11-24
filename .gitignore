@@ -31,3 +31,19 @@ Thumbs.db
 .set*.png
 .ping*.json
 .evt.json
+
+# 工作区根目录调试产物（禁止提交）
+.dexcheck/
+.c*.dex
+.installed.apk
+.wa*.kva
+.wa*.kvb
+.wa_prefs_*.xml
+.wc*.png
+.wake*.png
+.lock*.png
+.unlock*.png
+.prefs.xml
+.ui.xml
+.pkgdump.txt
+.pmdump.txt
