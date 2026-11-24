@@ -62,6 +62,8 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 前提：**目标设备已 root + 启用 Zygisk**，安装并启用 **LSPosed（Zygisk 版）** 与 **WAuxiliary**（作用域勾选微信）。详细准备步骤见 [docs/03-installation.md](docs/03-installation.md)。
 
+已实测目标环境：OnePlus PJZ110 / Android 17（SDK 37）/ KernelSU + Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7。部署前可运行 `bash tools/check_target.sh` 做只读检查。
+
 - 方式 A：App「插件部署」页授予"所有文件访问权限"后点「部署插件」；
 - 方式 B：手动把 `plugin/WeChatAI` 目录复制到
   `/storage/emulated/0/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI`；

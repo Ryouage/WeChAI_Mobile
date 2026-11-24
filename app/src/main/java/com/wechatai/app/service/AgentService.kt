@@ -122,11 +122,20 @@ class AgentService : Service() {
         return "桥接 :" + state.port + " · " + plugin + " · 今日回复 " + container.db.stats().repliesToday
     }
 
+    /**
+     * Android 14+ 使用 specialUse 前台服务类型：dataSync 在 Android 15+ 有"每 24 小时最长 6 小时"的
+     * 运行时长限制，不适合常驻的 AI 网关；specialUse 无该限制（需声明权限与 subtype）。
+     * Android 12/13 仍使用 dataSync（旧系统不认识 specialUse）。
+     */
     private fun startForegroundCompat(notification: Notification) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            }
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            }
+            else -> startForeground(NOTIFICATION_ID, notification)
         }
     }
 

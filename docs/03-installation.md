@@ -77,6 +77,14 @@ python tools/build_plugin.py
 
 ## 4.1 目标设备快速安装（adb）
 
+部署前建议先做只读环境检查：
+
+```bash
+bash tools/check_target.sh
+```
+
+检查项包括：设备/Android 版本、root、Zygisk/LSPosed 模块、WAuxiliary 是否注入微信、微信版本、插件目录、App/插件是否已安装、页大小/ABI。全部 PASS 后再执行安装。
+
 目标设备连接 adb 后，可运行：
 
 ```bash

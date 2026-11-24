@@ -1,7 +1,7 @@
 # HANDOFF · WeChatAI（微信个人 AI 智能体）
 
-> 检查点时间：2026-11-23 23:55；环境说明与自动化更新：2026-11-24
-> 状态：**主体功能已实现；App 真机 E2E 33/33（含插件↔真实 App 联调）；插件在真实微信内的加载待目标设备验收。**
+> 检查点时间：2026-11-23 23:55；目标设备接入与 Android 17 加固：2026-11-24
+> 状态：**主体功能已实现；App 真机 E2E 33/33；目标设备环境已验证并就绪（OnePlus PJZ110 / Android 17 / KernelSU+Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7 已注入微信）；真实微信验收待部署 App+插件（需用户批准）。**
 >
 > **重要环境约定（用户澄清）：目标设备具备 root 权限与 Zygisk，可安装 LSPosed + WAuxiliary。**
 > 当前通过 adb 连接的测试机（HONOR EBG-AN10，无 root）仅用于 App 侧与协议联调，**不作为目标环境参考**；真实微信内插件验收以目标设备为准。
@@ -27,7 +27,7 @@
 | WAuxiliary 插件（BeanShell）：触发/过滤/桥接/设置/命令/重连 | ✅ 完成 |
 | 插件 JVM 仿真测试（Mock WA API） | ✅ 21/22（唯一失败为测试断言问题，已修复待复跑） |
 | 插件 ↔ 真实 App 联调 E2E（JVM） | ✅ 33/33（含联调步骤） |
-| 真实微信内插件端到端验证 | ⏳ 待目标设备执行（目标设备有 root+Zygisk；当前连接设备仅做 App/协议验证） |
+| 真实微信内插件端到端验证 | ⏳ 目标设备已就绪；**待用户批准后部署 App+插件并验收** |
 | 文档 | ✅ 除最终报告外基本完成（已按 root+Zygisk 目标设备更新） |
 | 交付物 | ✅ `dist/WeChatAI-App-1.0.0-debug.apk`、`dist/WeChatAI-Plugin-1.0.0.zip` |
 
@@ -98,12 +98,39 @@
    - APK `dist/WeChatAI-App-1.0.0-debug.apk` sha256 `2e5922bfb04115333d810bfa2c1556c7bd71972ca53f8e653f37a1c90646f839`
    - 插件 zip `dist/WeChatAI-Plugin-1.0.0.zip` sha256 `05ba4021ff24af97e93af29601e0aa0082ceea998f935e7c91e88cea2209f4a5`
 
+## 4.1 目标设备实测（2026-11-24，只读）
+
+目标设备已接入 adb（序列号 `8d70e509`）并通过 `bash tools/check_target.sh` 只读检查（PASS=10 / WARN=2 / FAIL=0）：
+
+| 检查项 | 结果 |
+|---|---|
+| 设备/系统 | OnePlus **PJZ110**，**Android 17（SDK 37）**，ColorOS 17.0.0.103 |
+| root | **KernelSU**（`su -c id` → `uid=0(root)`） |
+| Zygisk/LSPosed | `zygisk_lsposed`、`zygisksu` 模块已安装，LSPosed 日志正常 |
+| 微信 | **8.0.65**（WAuxiliary 适配范围内） |
+| WAuxiliary | `io.github.wauxv.v1` **1.2.7.r1499**，日志确认已注入微信进程；另有旧包 `me.hd.wauxv` 1.2.7.r1418 |
+| 插件目录 | `/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin` 已存在（当前仅 demo 插件） |
+| 页大小/ABI | 4KB / arm64-v8a（无 16KB 对齐问题） |
+| 待办 | App 未安装、WeChatAI 插件未部署 |
+
+**本轮 Android 17 兼容加固**（已构建、单测通过）：
+- API 34+ 前台服务改用 `specialUse`（避免 Android 15+ dataSync 6 小时限制），API 29~33 回退 `dataSync`；
+- manifest 增加 `FOREGROUND_SERVICE_SPECIAL_USE` 权限、`foregroundServiceType="dataSync|specialUse"`、special-use subtype 属性；
+- MainActivity 在 Android 13+ 请求通知权限；
+- 新增 `tools/check_target.sh` 只读环境检查脚本；
+- 新 APK sha256：`512a6d25e7ba016b52411cb8cea9b88afd585c6af43413d5179e7d920ee8e4a8`（插件 zip 未变：`05ba4021...`）。
+
+**部署计划（等待用户批准，批准后按顺序执行）**：
+1. `adb install -r dist/WeChatAI-App-1.0.0-debug.apk`；
+2. `bash tools/install_on_target.sh`（把插件推到 WAuxiliary 插件目录）；
+3. 重启微信，等插件加载（LSPosed/插件日志出现 WeChatAI 加载记录）；
+4. 启动 App 后台服务，通过调试接口验证插件心跳/配置同步（不发送任何微信消息）；
+5. 再进行真实消息自动回复验收（需第二账号或群聊 @ 条件）。
+
 ## 5. 未完成 / 已知问题（按优先级）
 
 1. **【已修复】插件 real 模式联调挂起**：根因 = Harness 异常后非 daemon 线程使 JVM 不退出 + Windows 子进程 GBK 解码 UTF-8 输出；已加 `try/finally System.exit`、E2E `encoding="utf-8"`、real 模式断言分支。E2E 33/33（含联调）通过。
-2. **【P1】真实微信内插件端到端验证（在目标设备执行，当前最高优先级）**：目标设备已具备 **root + Zygisk**，可直接按 `docs/03-installation.md` 安装 LSPosed（Zygisk 版）+ WAuxiliary + 本插件，并按 `docs/06-testing.md §5` 验收。当前连接的 HONOR 测试机无 root，只用于 App 侧/协议联调，不作为目标环境参考。
-   - 注意目标设备的 Android 版本、微信版本、WAuxiliary 版本需记录；WAuxiliary 官方适配微信 8.0.44~8.0.65。
-   - 若目标设备使用 KernelSU/Magisk 的 Zygisk（Zygisk Next 等），LSPosed 需使用对应 Zygisk 变体。
+2. **【P1，当前最高优先级，待用户批准】目标设备部署 + 真实微信验收**：目标设备（OnePlus PJZ110 / Android 17 / KernelSU / Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7 已注入）环境检查全部通过；按 §4.1 部署计划执行，并按 `docs/06-testing.md §5` 验收真实消息收发、记忆、人格演化与重启恢复。
 3. **【已完成】targetSdk 恢复 34**：已改回 `targetSdk = 34` 并重跑单元测试/构建（以目标设备现代 Android 为准；31 只是本地排查荣耀启动拦截时的临时值）。
 4. **【P2】插件 mock 模式复跑**：修复断言后重跑 `bash test/plugin-harness/run.sh` 确认 22/22，并更新 `docs/06-testing.md`。
 5. **【P2】最终报告**：`docs/08-final-report.md` 未写（汇总成果、验证范围、限制、使用说明）。
@@ -154,7 +181,8 @@ D:/WeChatAI_Mobile/
 | Gradle 镜像 | `https://mirrors.cloud.tencent.com/gradle/` |
 | Android SDK 镜像 | `https://mirrors.cloud.tencent.com/AndroidSDK/` |
 | 目标设备（部署对象） | **有 root + Zygisk**（具体机型/Android 版本/微信版本未提供，部署时记录）；可安装 LSPosed + WAuxiliary |
-| 当前 adb 连接设备（仅开发联调） | HONOR EBG-AN10，Android 12，序列号 TTNDU20C10004618，微信 8.0.71，**无 root** → 不作为目标环境参考 |
+| 当前 adb 连接设备（目标设备） | OnePlus PJZ110，Android 17（SDK 37），序列号 8d70e509，KernelSU + Zygisk LSPosed，微信 8.0.65，WAuxiliary 1.2.7 |
+| 历史开发联调设备 | HONOR EBG-AN10（Android 12，无 root，已断开），仅用于 App/协议自动化验证 |
 
 **注意（MSYS/Git Bash）**：运行 adb 涉及设备绝对路径时加 `export MSYS_NO_PATHCONV=1`，否则 `/sdcard/...` 会被转换成 Windows 路径。
 
@@ -173,6 +201,8 @@ cd D:/WeChatAI_Mobile
 ./gradlew :app:testDebugUnitTest --no-daemon
 # 插件打包
 python tools/build_plugin.py
+# 目标设备只读环境检查（root+Zygisk）
+bash tools/check_target.sh
 # 插件 mock 仿真
 bash test/plugin-harness/run.sh
 # App 真机 E2E（需连接手机；首次需手动点开 App 一次）

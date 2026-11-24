@@ -5,7 +5,8 @@
 - **目标设备已具备 root + Zygisk**，可安装 LSPosed + WAuxiliary，插件即可注入微信进程。
 - 本项目联调阶段使用的临时设备（HONOR EBG-AN10，无 root）**仅用于 App 侧与协议验证，不作为目标环境参考**。
 - 已完成验证：App 真机安装运行、App 桥接与 LLM 链路、工具调用、记忆巩固、人格演化、插件 JVM 仿真（Mock WA API）、插件与真实 App 的协议联调。
-- **待目标设备执行**：在真实微信进程内由 WAuxiliary 加载插件并收发消息的端到端验证，步骤见 `docs/06-testing.md` §5「目标设备真机插件验收清单」。
+- **目标设备已接入并通过只读环境检查**（OnePlus PJZ110 / Android 17 / KernelSU / Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7 已注入）；**待部署 App 与插件后执行真实消息验收**（部署需用户批准），步骤见 `docs/06-testing.md` §5。
+- Android 14+ 已改用 `specialUse` 前台服务类型，规避 dataSync 的 6 小时限制；目标设备页大小 4KB，不存在 16KB native 库对齐问题（16KB 设备需重新打包 native 库）。
 
 ## 2. 微信/WAuxiliary 兼容性
 

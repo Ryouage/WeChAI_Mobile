@@ -152,6 +152,31 @@ App构建：targetSdk 34, versionName 1.0.0
 - Android 15+ 限制"从 BOOT_COMPLETED 启动 dataSync 类型前台服务"：本项目已在 `BootReceiver` 中捕获异常并发送"未自动启动，点按恢复"通知；如遇开机未自启，打开一次 App 即可恢复。
 - 目标设备的 Zygisk/LSPosed 版本需与 Android 版本匹配；升级系统后需重装 LSPosed/WAuxiliary。
 
+## 6.2 目标设备环境实测（2026-11-24，只读检查）
+
+使用 `bash tools/check_target.sh` 对已接入的目标设备做只读检查，结果 **PASS=10 / WARN=2 / FAIL=0**：
+
+| 检查项 | 结果 |
+|---|---|
+| 设备 | OnePlus **PJZ110**，**Android 17（SDK 37）** |
+| root | **KernelSU**，`su -c id` → `uid=0(root)`（`u:r:ksu:s0`） |
+| Zygisk / LSPosed | 模块 `zygisk_lsposed`、`zygisksu` 已安装 |
+| WAuxiliary | `io.github.wauxv.v1` **1.2.7.r1499**，LSPosed 日志确认已注入微信进程 |
+| 微信 | **8.0.65**（在 WAuxiliary 官方适配范围 8.0.44~8.0.65 内） |
+| 插件目录 | `/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin` 已存在（当前仅 demo） |
+| 页大小 / ABI | 4096（4KB）/ arm64-v8a（无 16KB 对齐问题） |
+| 待办 | WeChatAI App 未安装；WeChatAI 插件未部署 |
+
+> 该检查只读，不修改设备；部署与重启微信需用户批准后执行。
+
+## 6.3 Android 14+/15+/17 兼容加固（2026-11-24）
+
+- **前台服务类型**：API 34+ 改用 `specialUse`（避免 Android 15+ 对 dataSync 每 24 小时 6 小时的运行时长限制），API 29~33 继续用 `dataSync`；manifest 声明 `dataSync|specialUse` 并写入 `PROPERTY_SPECIAL_USE_FGS_SUBTYPE`。
+- **权限**：新增 `FOREGROUND_SERVICE_SPECIAL_USE`；MainActivity 在 Android 13+ 请求 `POST_NOTIFICATIONS`。
+- **开机限制兜底**：BootReceiver 捕获前台服务启动异常并发送"点按恢复"通知（Android 12+/15+ 限制）。
+- 验证：`aapt2 dump xmltree` 确认 `foregroundServiceType=0x40000001`、specialUse 属性与权限；单元测试 8+4+11 全通过；APK 构建成功（targetSdk 34）。
+- 待验证：目标设备安装后验证 specialUse 前台服务、通知权限、后台存活（部署步骤需批准）。
+
 ## 7. 检查点状态
 
 - 2026-11-23 23:58：`bash resume.sh` 已验证通过（构建/单测/插件打包/工作区干净）。
