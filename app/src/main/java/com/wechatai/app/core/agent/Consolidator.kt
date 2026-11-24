@@ -95,11 +95,12 @@ class Consolidator(
             errors.add("summary_failed")
         }
 
-        // 2) L1 情景记忆提取
-        val extractObj = chatJson(
+        // 2) L1 情景记忆提取（只从对方消息提取，避免把 AI 自己的话/自我介绍记成事实）
+        val peerMsgs = msgs.filter { !it.isSelf }
+        val extractObj = if (peerMsgs.isEmpty()) null else chatJson(
             settings.provider,
             "你是一个长期记忆提取器。你只输出 JSON，不输出其他内容。",
-            buildExtractPrompt(msgs, displayName),
+            buildExtractPrompt(peerMsgs, displayName),
         )
         if (extractObj != null) {
             val arr = extractObj.optJSONArray("memories")
@@ -131,7 +132,7 @@ class Consolidator(
                 }
             }
         } else {
-            errors.add("extract_failed")
+            errors.add(if (peerMsgs.isEmpty()) "extract_skipped_no_peer_message" else "extract_failed")
         }
 
         // 3) L3 态度更新（有界）
@@ -225,6 +226,7 @@ class Consolidator(
     private fun buildSummaryPrompt(previous: ContactSummary?, msgs: List<StoredMessage>, displayName: String): String {
         val sb = StringBuilder()
         sb.append("请把下面这段微信聊天记录压缩成一段关系摘要，供 AI 在之后聊天时回忆。\n")
+        sb.append("摘要只描述对方（用户）的信息、你们的关系与未完成话题；不要记录 AI 助手自己的自我介绍、客套话或自我描述。\n")
         if (previous != null && previous.summary.isNotBlank()) {
             sb.append("【之前的摘要】\n").append(previous.summary.take(800)).append("\n\n")
         }
@@ -237,7 +239,9 @@ class Consolidator(
     private fun buildExtractPrompt(msgs: List<StoredMessage>, displayName: String): String {
         val sb = StringBuilder()
         sb.append("从下面的微信聊天记录中提取值得长期记住的信息（事实、偏好、约定、重要事件、关系变化）。\n")
-        sb.append("只提取真正有长期价值的，每条独立、简短、具体，最多 8 条；不要提取寒暄和临时信息。\n")
+        sb.append("只提取对方（用户）本人的信息；绝对不要提取 AI 助手自己的话、AI 的自我介绍、寒暄客套、临时信息。\n")
+        sb.append("每条独立、简短、具体，最多 8 条；memory 的 text 用「对方」指代用户，不要写成 AI 的第一人称。\n")
+        sb.append("如果对方只是打招呼或闲聊、没有长期信息，返回 {\"memories\":[]}。\n")
         sb.append("对方：").append(displayName.ifBlank { "未知" }).append("\n")
         sb.append(transcript(msgs, 5000)).append("\n")
         sb.append("输出 JSON：{\"memories\":[{\"kind\":\"fact|preference|event|promise|relation\",\"text\":\"内容\",\"importance\":1-10,\"tags\":[\"标签\"]}]}")

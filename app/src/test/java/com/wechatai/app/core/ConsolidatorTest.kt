@@ -54,6 +54,26 @@ class ConsolidatorTest {
     }
 
     @Test
+    fun extractPromptOnlyUsesPeerMessages() {
+        val store = InMemoryAgentStore()
+        val transport = smartTransport()
+        val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, transport)
+        val ev = ChatEvent(
+            eventId = "e2", talker = "wxid_friend", sender = "wxid_friend", senderName = "张三",
+            text = "我家猫叫团团", createTime = 1_700_000_000_000L, loginWxid = "wxid_me",
+        )
+        engine.handleEvent(ev, settings())
+        val consolidator = Consolidator(store, Clock { 1_700_000_200_000L }, transport)
+        consolidator.consolidate("wxid_friend", "张三", settings())
+        val extractionBodies = transport.requests.filter { it.contains("长期记忆提取器") }
+        assertTrue("应调用长期记忆提取器", extractionBodies.isNotEmpty())
+        val body = extractionBodies.first()
+        assertTrue("提取提示应要求只提取对方信息", body.contains("只提取对方"))
+        assertTrue("提取提示不应包含 AI 自己的消息（我：）", !body.contains("我："))
+        assertTrue("提取提示应包含对方消息", body.contains("团团"))
+    }
+
+    @Test
     fun consolidateBuildsSummaryMemoriesAndAttitude() {
         val store = InMemoryAgentStore()
         val transport = smartTransport()

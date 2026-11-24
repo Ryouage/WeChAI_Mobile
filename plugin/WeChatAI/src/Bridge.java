@@ -297,8 +297,27 @@ String wcaiBuildEvent(String talker, String sender, String senderName, String co
     }
 }
 
+android.os.PowerManager.WakeLock wcaiAcquireReplyWakeLock() {
+    try {
+        android.os.PowerManager pm = (android.os.PowerManager) hostContext.getSystemService("power");
+        if (pm == null) return null;
+        android.os.PowerManager.WakeLock wl = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "WeChatAI:reply");
+        wl.acquire(180000L);
+        return wl;
+    } catch (Throwable t) {
+        log("WeChatAI 获取唤醒锁失败: " + t);
+        return null;
+    }
+}
+
+void wcaiReleaseReplyWakeLock(android.os.PowerManager.WakeLock wl) {
+    try { if (wl != null && wl.isHeld()) wl.release(); } catch (Throwable t) {}
+}
+
 void wcaiDispatchToApp(String talker, String sender, String senderName, String content,
                        boolean isGroup, boolean isAtMe, long msgId, long createTime) {
+    // 等 App 回复期间持有 PARTIAL_WAKE_LOCK，避免 ROM 在等待窗口把微信进程冻结导致回复延迟
+    android.os.PowerManager.WakeLock wcaiReplyLock = wcaiAcquireReplyWakeLock();
     try {
         if (!wcaiEnsureAppAwake()) {
             log("WeChatAI App 唤醒失败，消息未送达: " + content);
@@ -320,6 +339,8 @@ void wcaiDispatchToApp(String talker, String sender, String senderName, String c
         wcaiHandleAppResponse(talker, sender, isGroup, isAtMe, resp, cost);
     } catch (Throwable t) {
         log("WeChatAI 调度异常: " + t);
+    } finally {
+        wcaiReleaseReplyWakeLock(wcaiReplyLock);
     }
 }
 
