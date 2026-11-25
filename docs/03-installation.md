@@ -41,7 +41,7 @@ adb install -r dist/WeChatAI-App-1.1.1-debug.apk
 
 | 交付物 | sha256 |
 |---|---|
-| `dist/WeChatAI-App-1.1.1-debug.apk` | `5c589af650297b409509819b89db621050fb07272a2665896fe949728f42897f` |
+| `dist/WeChatAI-App-1.1.1-debug.apk` | `afe976f3e72b79ab28393c6da70cf9c12bfdb01c44ff19291569801a6bd7e7d8` |
 | `dist/WeChatAI-Plugin-1.1.2.zip` | `2a1eae3aa420c3bb2d0067afe7d52280857709134b691f0c954cfd51c4e785b6` |
 
 ```bash

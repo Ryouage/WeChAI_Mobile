@@ -160,7 +160,7 @@ App(com.wechatai.app, FGS 常驻)
 - App 包名：`com.wechatai.app`；**App 1.1.1（versionCode 4，targetSdk 34，minSdk 26，debug）**
 - 插件目录：`/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`；**插件 1.1.2**
 - 交付物与 sha256：
-  - `dist/WeChatAI-App-1.1.1-debug.apk` = `5c589af650297b409509819b89db621050fb07272a2665896fe949728f42897f`
+  - `dist/WeChatAI-App-1.1.1-debug.apk` = `afe976f3e72b79ab28393c6da70cf9c12bfdb01c44ff19291569801a6bd7e7d8`
   - `dist/WeChatAI-Plugin-1.1.2.zip` = `2a1eae3aa420c3bb2d0067afe7d52280857709134b691f0c954cfd51c4e785b6`
   - 历史产物保留：App 1.0.1 / App 1.1.0 / 插件 1.0.8（Phase A 验收见 `docs/06-testing.md` §10）
 
@@ -307,6 +307,10 @@ provider=DeepSeek model=deepseek-flash latency=1482ms（端到端 4.76s）
 ```
 
 Mock 视觉服务另验：视觉请求体含 `data:image/jpeg;base64,`（OpenAI image_url），主模型提示词含视觉描述；`/__stats.vision` 递增。失败降级（未配置/未同意/文件缺失/HTTP 错误/空描述）由单测覆盖。
+
+**真实微信图片验收（2026-11-25 22:06，第二账号 wxid_lj6mn43zqmhi29 发图）**：插件 `图片本地命中: …/image2/6b/be/th_6bbeaa… · b64Len=6560` → App `图片缓存成功: …/cache/media/img_9cb50d6a94922bff9fcdb04ba2117ea8.jpg · 4919B` → 视觉识别出「前景盛开的白色花枝 + 背景层叠深色山脉」，主模型回复「这张舒服，白花配着后面的山，虽然有点糊但很有那种山里的安静劲儿。是你爬山路上拍的？」（端到端 4.54s，无编造）；缓存文件与微信缩略图 sha256 一致（`f734efcc…`，4919B，68×120 JPEG）。
+
+**发现的坑（已修，重要）**：用户连发多图时，历史里累积的多条 `[图片]` 占位会让主模型误判「三张图没加载出来」并忽略视觉描述。修复：① 视觉识别结果同时附在当前 user 消息文本（`[图片]（图片内容：…）`）；② 提示词明确禁止说「看不到/没加载出来/显示空白」，并说明历史里的 `[图片]/[表情包]` 只是旧消息占位、与本条图片无关。修复后真机复测通过（见 docs/06 §11.2）。
 
 ### 5.3 回归
 
