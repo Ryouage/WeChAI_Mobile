@@ -27,6 +27,7 @@ public class MockHost {
     public volatile String replyMode = "reply";
     public volatile int bridgePort = 18777;
     public volatile int eventCount = 0;
+    public volatile int downloadImgCalls = 0;
     public volatile String lastEventBody = "";
     public volatile String loginWxid = "wxid_self";
     public volatile String hostVer = "8.0.71";
@@ -175,6 +176,12 @@ public class MockHost {
 
     public void insertSystemMsg(String talker, String content) {
         systemMsgs.add(talker + ": " + content);
+    }
+
+    /** 护栏：插件若调用 WA downloadImg 会被记录（B1 断言必须为 0） */
+    public void downloadImgCalled() {
+        downloadImgCalls++;
+        logs.add("DOWNLOAD_IMG_CALLED");
     }
 
     public List<MockMsg> queryHistory(String talker, long start, boolean asc, int count) {

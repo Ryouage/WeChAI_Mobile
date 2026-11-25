@@ -22,7 +22,7 @@ void wcaiInitRuntime() {
 void wcaiOnLoad() {
     wcaiLoadConfig();
     wcaiInitRuntime();
-    log(pluginName + " v" + pluginVersion + " 已加载 · 构建 media-b · 桥接 " + wcaiBridgeAddress() + " · 登录 " + wcaiSafeLoginWxid());
+    log(pluginName + " v" + pluginVersion + " 已加载 · 构建 image-b1c · 桥接 " + wcaiBridgeAddress() + " · 登录 " + wcaiSafeLoginWxid());
     if (!wcaiEnabled) log("WeChatAI 当前为停用状态（/ai on 或在设置中开启）");
     // 所有脚本调用都集中到 worker 单线程（BeanShell 解释器锁不可重入跨线程，独立定时线程会阻塞 worker）
     wcaiWorkerThread = new Thread(new Runnable() {
@@ -233,6 +233,35 @@ void wcaiOnHandleMsg(Object m) {
         }
         long createTime = 0L;
         try { createTime = m.getCreateTime(); } catch (Throwable t) {}
+        // B1：图片消息只提取字符串字段（md5 / bigImgUrl→midImgUrl / key），不下载图片、不调用 WA downloadImg
+        String imageMd5 = "";
+        String imageUrl = "";
+        String imageKey = "";
+        String imageLocalPath = "";
+        if (isImage) {
+            try {
+                Object img = m.getImageMsg();
+                if (img != null) {
+                    try { imageMd5 = img.getMd5(); } catch (Throwable t) {}
+                    try { imageUrl = img.getBigImgUrl(); } catch (Throwable t) {}
+                    String midImageUrl = null;
+                    try { midImageUrl = img.getMidImgUrl(); } catch (Throwable t) {}
+                    if ((imageUrl == null || imageUrl.length() == 0) && midImageUrl != null) imageUrl = midImageUrl;
+                    try { imageKey = img.getKey(); } catch (Throwable t) {}
+                }
+            } catch (Throwable t) {
+                wcaiTrace("getImageMsg failed: " + t);
+            }
+            if (imageMd5 == null) imageMd5 = "";
+            if (imageUrl == null) imageUrl = "";
+            if (imageKey == null) imageKey = "";
+            // 微信本地缓存路径（THUMBNAIL_DIRPATH:// 虚拟路径由 worker 解析成真实文件后读 base64）
+            try { imageLocalPath = m.getImgPath(); } catch (Throwable t) {}
+            if (imageLocalPath == null) imageLocalPath = "";
+            // 诊断信息走 trace（默认关闭），避免污染 plugin.log
+            wcaiTrace("[IMG] md5=" + imageMd5 + " urlLen=" + imageUrl.length()
+                + " keyLen=" + imageKey.length() + " imgPath=" + imageLocalPath);
+        }
         JSONObject job = new JSONObject();
         job.put("kind", "event");
         job.put("talker", talker);
@@ -240,6 +269,10 @@ void wcaiOnHandleMsg(Object m) {
         job.put("sender_name", wcaiDisplayName(sender, talker));
         job.put("content", content);
         job.put("msg_type", msgType);
+        if (imageMd5.length() > 0) job.put("image_md5", imageMd5);
+        if (imageUrl.length() > 0) job.put("image_url", imageUrl);
+        if (imageKey.length() > 0) job.put("image_key", imageKey);
+        if (imageLocalPath.length() > 0) job.put("image_local_path", imageLocalPath);
         job.put("is_group", isGroup);
         job.put("is_at_me", isGroup && wcaiSafeIsAtMe(m));
         job.put("msg_id", msgId);
@@ -261,9 +294,30 @@ boolean wcaiSafeIsAtMe(Object m) {
 void wcaiWorker(JSONObject job) {
     try {
         String msgType = job.optString("msg_type", "text");
-        // Phase A 安全策略：不在消息链路下载图片（WA downloadImg 在 BeanShell 多线程下会阻塞/死锁），
-        // 只上报 msg_type 与占位文本；media_path 留给 Phase B 的图片传输方案。
+        // B1：插件只上报图片字符串字段（md5/url/key），由 App 下载 + 解密；
+        // 仍不在消息链路下载图片（WA downloadImg 在 BeanShell 多线程下会阻塞/死锁）。
         String mediaPath = "";
+        // B1 图片通道：从微信进程内读取已解密的本地缩略图 JPEG（不联网、不调用 downloadImg），
+        // 压缩成 base64 随事件上报，由 App 写入私有缓存并生成 media_path。
+        String imageB64 = "";
+        String imageMime = "";
+        if ("image".equals(msgType)) {
+            String localPath = job.optString("image_local_path", "");
+            String imageMd5 = job.optString("image_md5", "");
+            String resolved = wcaiResolveImageFile(localPath, imageMd5);
+            if (resolved.length() > 0) {
+                String encoded = wcaiReadImageBase64(resolved);
+                if (encoded.length() > 0) {
+                    imageB64 = encoded;
+                    imageMime = "image/jpeg";
+                    log("WeChatAI 图片本地命中: " + resolved + " · b64Len=" + encoded.length());
+                } else {
+                    wcaiTrace("图片读取/base64 失败: " + resolved);
+                }
+            } else {
+                wcaiTrace("图片本地文件未找到: imgPath=" + localPath + " md5=" + imageMd5);
+            }
+        }
         wcaiDispatchToApp(
             job.optString("talker", ""),
             job.optString("sender", ""),
@@ -274,10 +328,122 @@ void wcaiWorker(JSONObject job) {
             job.optLong("msg_id", 0L),
             job.optLong("create_time", 0L),
             msgType,
-            mediaPath
+            mediaPath,
+            job.optString("image_md5", ""),
+            job.optString("image_url", ""),
+            job.optString("image_key", ""),
+            imageB64,
+            imageMime
         );
         wcaiReplyCount++;
     } catch (Throwable t) {
         log("WeChatAI worker 异常: " + t);
     }
+}
+
+// ===== B1 图片本地缓存读取（微信进程内文件，不联网、不调用 downloadImg） =====
+/** 把 getImgPath() 的虚拟路径/直接路径解析为真实图片文件（找不到返回空串，带短重试） */
+String wcaiResolveImageFile(String localPath, String md5) {
+    try {
+        int attempts = (localPath != null && localPath.length() > 0) ? 6 : 1;
+        for (int i = 0; i < attempts; i++) {
+            String p = wcaiResolveImageFileOnce(localPath);
+            if (p.length() > 0) return p;
+            // 兜底：按 md5 找原图（wxgf 原图会被魔数校验拒绝，仅普通 JPEG 原图可用）
+            if (md5 != null && md5.length() == 32) {
+                String p2 = wcaiResolveOriginalByMd5(md5);
+                if (p2.length() > 0) return p2;
+            }
+            if (i < attempts - 1) Thread.sleep(250L);
+        }
+    } catch (Throwable t) {}
+    return "";
+}
+
+String wcaiResolveOriginalByMd5(String md5) {
+    try {
+        java.io.File mm = new java.io.File("/data/data/com.tencent.mm/MicroMsg");
+        java.io.File[] dirs = mm.listFiles();
+        if (dirs == null) return "";
+        for (int i = 0; i < dirs.length; i++) {
+            java.io.File image2 = new java.io.File(dirs[i], "image2");
+            if (!image2.isDirectory()) continue;
+            java.io.File d1 = new java.io.File(image2, md5.substring(0, 2));
+            java.io.File d2 = new java.io.File(d1, md5.substring(2, 4));
+            java.io.File f = new java.io.File(d2, md5 + ".jpg");
+            if (f.isFile() && f.length() > 0) return f.getAbsolutePath();
+        }
+    } catch (Throwable t) {}
+    return "";
+}
+
+String wcaiResolveImageFileOnce(String localPath) {
+    try {
+        if (localPath == null || localPath.length() == 0) return "";
+        // 1) 直接绝对路径（设备为 / 开头；JVM 仿真为盘符路径）
+        boolean absolute = localPath.charAt(0) == '/' || (localPath.length() > 2 && localPath.charAt(1) == ':');
+        if (absolute) {
+            java.io.File f = new java.io.File(localPath);
+            if (f.isFile() && f.length() > 0) return f.getAbsolutePath();
+        }
+        // 2) THUMBNAIL_DIRPATH://th_<hash> / 3) <md5>.jpg 原图
+        String name = "";
+        String hash = "";
+        String md5File = "";
+        if (localPath.startsWith("THUMBNAIL_DIRPATH://")) {
+            name = localPath.substring("THUMBNAIL_DIRPATH://".length());
+            hash = name.startsWith("th_") ? name.substring(3) : name;
+        } else {
+            return "";
+        }
+        java.io.File mm = new java.io.File("/data/data/com.tencent.mm/MicroMsg");
+        java.io.File[] dirs = mm.listFiles();
+        if (dirs == null) return "";
+        for (int i = 0; i < dirs.length; i++) {
+            java.io.File image2 = new java.io.File(dirs[i], "image2");
+            if (!image2.isDirectory()) continue;
+            if (hash.length() >= 4) {
+                java.io.File d1 = new java.io.File(image2, hash.substring(0, 2));
+                java.io.File d2 = new java.io.File(d1, hash.substring(2, 4));
+                java.io.File f = new java.io.File(d2, name);
+                if (f.isFile() && f.length() > 0) return f.getAbsolutePath();
+            }
+        }
+    } catch (Throwable t) {}
+    return "";
+}
+
+/** 读取本地图片转 base64（仅 JPEG/PNG/GIF，上限 900KB；失败返回空串） */
+String wcaiReadImageBase64(String path) {
+    try {
+        java.io.File f = new java.io.File(path);
+        long len = f.length();
+        if (len <= 0L || len > 900000L) return "";
+        java.io.FileInputStream in = new java.io.FileInputStream(f);
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        try {
+            int n = in.read(buf);
+            while (n > 0) {
+                bos.write(buf, 0, n);
+                n = in.read(buf);
+            }
+        } finally {
+            try { in.close(); } catch (Throwable t2) {}
+        }
+        byte[] data = bos.toByteArray();
+        if (data == null || data.length < 4) return "";
+        int b0 = data[0] & 0xFF;
+        int b1 = data[1] & 0xFF;
+        int b2 = data[2] & 0xFF;
+        int b3 = data[3] & 0xFF;
+        boolean jpeg = (b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF);
+        boolean png = (b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47);
+        boolean gif = (b0 == 0x47 && b1 == 0x49 && b2 == 0x46);
+        if (!jpeg && !png && !gif) return "";
+        return android.util.Base64.encodeToString(data, android.util.Base64.NO_WRAP);
+    } catch (Throwable t) {
+        wcaiTrace("read image base64 failed: " + t);
+    }
+    return "";
 }

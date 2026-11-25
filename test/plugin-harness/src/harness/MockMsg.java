@@ -16,6 +16,8 @@ public class MockMsg {
     public String midImgUrl = "https://example.invalid/mid.jpg";
     public String imgKey = "mock_img_key";
     public boolean imageMsgNull = false;
+    /** 模拟微信本地图片缓存路径（getImgPath），默认 null */
+    public String imgPath = null;
 
     public MockMsg(long msgId, String talker, String sendTalker, boolean send, String content, long createTime) {
         this.msgId = msgId;
@@ -47,6 +49,9 @@ public class MockMsg {
         if (imageMsgNull) return null;
         return new ImageMsg(md5, bigImgUrl, midImgUrl, imgKey);
     }
+
+    /** 模拟微信本地已解密图片路径（非官方文档字段，用于 B1 探针/预案验证） */
+    public String getImgPath() { return imgPath; }
 
     public static class ImageMsg {
         public final String md5;

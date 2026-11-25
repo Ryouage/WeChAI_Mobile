@@ -274,7 +274,9 @@ JSONArray wcaiHistoryArray(String talker, long currentMsgId) {
 
 String wcaiBuildEvent(String talker, String sender, String senderName, String content,
                       boolean isGroup, boolean isAtMe, long msgId, long createTime,
-                      String msgType, String mediaPath) {
+                      String msgType, String mediaPath,
+                      String imageMd5, String imageUrl, String imageKey,
+                      String imageB64, String imageMime) {
     try {
         JSONObject root = new JSONObject();
         root.put("protocol", 1);
@@ -295,6 +297,12 @@ String wcaiBuildEvent(String talker, String sender, String senderName, String co
         message.put("is_at_me", isAtMe);
         message.put("text", content == null ? "" : content);
         message.put("msg_type", (msgType == null || msgType.length() == 0) ? "text" : msgType);
+        // B1 可选字段：图片 md5 / CDN 地址 / AES 密钥（App 侧下载+解密；旧 App 忽略未知字段）
+        if (imageMd5 != null && imageMd5.length() > 0) message.put("image_md5", imageMd5);
+        if (imageUrl != null && imageUrl.length() > 0) message.put("image_url", imageUrl);
+        if (imageKey != null && imageKey.length() > 0) message.put("image_key", imageKey);
+        if (imageB64 != null && imageB64.length() > 0) message.put("image_b64", imageB64);
+        if (imageMime != null && imageMime.length() > 0) message.put("image_mime", imageMime);
         if (mediaPath != null && mediaPath.length() > 0) message.put("media_path", mediaPath);
         message.put("create_time", createTime);
         root.put("message", message);
@@ -331,7 +339,9 @@ void wcaiReleaseReplyWakeLock(android.os.PowerManager.WakeLock wl) {
 
 void wcaiDispatchToApp(String talker, String sender, String senderName, String content,
                        boolean isGroup, boolean isAtMe, long msgId, long createTime,
-                       String msgType, String mediaPath) {
+                       String msgType, String mediaPath,
+                       String imageMd5, String imageUrl, String imageKey,
+                       String imageB64, String imageMime) {
     // 等 App 回复期间持有 PARTIAL_WAKE_LOCK，避免 ROM 在等待窗口把微信进程冻结导致回复延迟
     android.os.PowerManager.WakeLock wcaiReplyLock = wcaiAcquireReplyWakeLock();
     try {
@@ -340,7 +350,7 @@ void wcaiDispatchToApp(String talker, String sender, String senderName, String c
             wcaiNotifyErrorThrottled("WeChatAI App 未运行或被系统冻结，暂时无法回复");
             return;
         }
-        String eventJson = wcaiBuildEvent(talker, sender, senderName, content, isGroup, isAtMe, msgId, createTime, msgType, mediaPath);
+        String eventJson = wcaiBuildEvent(talker, sender, senderName, content, isGroup, isAtMe, msgId, createTime, msgType, mediaPath, imageMd5, imageUrl, imageKey, imageB64, imageMime);
         if (eventJson == null) return;
         long t0 = System.currentTimeMillis();
         String resp = wcaiHttpPost("/v1/event", eventJson, 180000);

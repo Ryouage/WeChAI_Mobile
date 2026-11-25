@@ -1,4 +1,4 @@
-// build 20261125e (single-threaded worker; no scheduler thread; placeholder-only media)
+// build 20261125h (B1 final: local WeChat thumb JPEG -> image_b64; no downloadImg; no probe log)
 // WeChatAI - WAuxiliary 插件入口
 // 只保留模块加载与宿主回调；业务逻辑在 src/ 下的模块中。
 

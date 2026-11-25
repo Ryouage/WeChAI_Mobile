@@ -177,45 +177,123 @@ public class Harness {
         Thread.sleep(1500);
         check("重复消息去重", host.sent.size() == before);
 
-        // 12. Phase A：图片/表情包消息（msg_type 可选字段；Phase A 不下载图片，无 media_path）
+        // 12. Phase A/B1：图片/表情包消息（msg_type 可选字段 + B1 图片字符串字段）
         // 历史里的图片消息应归一化为 [图片]，不能把微信原始 XML 喂给模型
         MockMsg histImage = new MockMsg(1100L, "wxid_friend", "wxid_friend", false, "<msg><img cdnbigimgurl=\"x\"/></msg>", System.currentTimeMillis() - 9000L);
         histImage.msgType = "image";
         host.history.add(histImage);
 
+        // B1：真实本地 JPEG 夹具（模拟微信已解密的缩略图文件）
+        Path fakeJpeg = Files.createTempFile("wcai-img-", ".jpg");
+        Files.write(fakeJpeg, new byte[]{ (byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0,
+            0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00,
+            0x00, 0x01, 0x00, 0x01, 0x00, 0x00, (byte) 0xFF, (byte) 0xD9 });
+        String fakeJpegPath = fakeJpeg.toAbsolutePath().toString();
+
         host.sent.clear();
+        host.lastEventBody = "";
         deliver(mediaMsg("wxid_friend", "wxid_friend", false, false, "image", false));
         boolean imageReplied = waitUntil(() -> host.sent.size() >= 1, 8000);
         check("图片消息触发自动回复", imageReplied);
         if (imageReplied) {
-            JSONObject ev = new JSONObject(host.lastEventBody);
-            JSONObject mm = ev.getJSONObject("message");
-            check("图片事件 msg_type=image", "image".equals(mm.optString("msg_type")));
-            check("图片事件文本占位为[图片]", "[图片]".equals(mm.optString("text")));
-            check("图片事件带占位文本且不带 media_path（Phase A 不下载）",
-                mm.optString("media_path", "").length() == 0);
-            boolean histHasImage = false;
-            JSONArray hist = ev.optJSONArray("history");
-            if (hist != null) {
-                for (int i = 0; i < hist.length(); i++) {
-                    JSONObject h = hist.optJSONObject(i);
-                    if (h != null && "[图片]".equals(h.optString("text"))) histHasImage = true;
-                }
-            }
-            check("历史消息中的图片归一化为[图片]", histHasImage);
             check("图片回复发往正确会话", "wxid_friend".equals(host.sent.get(0).talker));
+            check("B1 插件不调用 WA downloadImg", host.downloadImgCalls == 0);
+            check("B1 图片消息不打印探针到 plugin.log", host.logs.stream().noneMatch(l -> l.contains("[IMG-PROBE]")));
+            if (!realMode) {
+                JSONObject ev = new JSONObject(host.lastEventBody);
+                JSONObject mm = ev.getJSONObject("message");
+                check("图片事件 msg_type=image", "image".equals(mm.optString("msg_type")));
+                check("图片事件文本占位为[图片]", "[图片]".equals(mm.optString("text")));
+                check("图片事件不带 media_path（插件不下载）", mm.optString("media_path", "").length() == 0);
+                check("图片事件上报 image_md5", "mock_md5_001".equals(mm.optString("image_md5")));
+                check("图片事件上报 image_url（big 优先）", "https://example.invalid/big.jpg".equals(mm.optString("image_url")));
+                check("图片事件上报 image_key", "mock_img_key".equals(mm.optString("image_key")));
+                boolean histHasImage = false;
+                JSONArray hist = ev.optJSONArray("history");
+                if (hist != null) {
+                    for (int i = 0; i < hist.length(); i++) {
+                        JSONObject h = hist.optJSONObject(i);
+                        if (h != null && "[图片]".equals(h.optString("text"))) histHasImage = true;
+                    }
+                }
+                check("历史消息中的图片归一化为[图片]", histHasImage);
+            }
         }
 
-        // 表情包：WA 无读取表情内容接口，只打标占位
+        // bigImgUrl 为空时用 midImgUrl 兜底
+        host.sent.clear();
+        MockMsg midOnly = mediaMsg("wxid_friend", "wxid_friend", false, false, "image", false);
+        midOnly.bigImgUrl = "";
+        deliver(midOnly);
+        boolean midOnlyReplied = waitUntil(() -> host.sent.size() >= 1, 8000);
+        check("bigImgUrl 为空时图片仍触发回复", midOnlyReplied);
+        if (midOnlyReplied && !realMode) {
+            JSONObject mm = new JSONObject(host.lastEventBody).getJSONObject("message");
+            check("图片事件 image_url 用 midImgUrl 兜底", "https://example.invalid/mid.jpg".equals(mm.optString("image_url")));
+        }
+
+        // B1 本地缩略图通道：imgPath 指向真实 JPEG → 事件上报 image_b64/image_mime
+        host.sent.clear();
+        MockMsg thumbMsg = mediaMsg("wxid_friend", "wxid_friend", false, false, "image", false);
+        thumbMsg.imgPath = fakeJpegPath;
+        deliver(thumbMsg);
+        boolean thumbReplied = waitUntil(() -> host.sent.size() >= 1, 8000);
+        check("本地缩略图存在时图片仍触发回复", thumbReplied);
+        if (thumbReplied && !realMode) {
+            JSONObject mm = new JSONObject(host.lastEventBody).getJSONObject("message");
+            String b64 = mm.optString("image_b64", "");
+            check("图片事件上报 image_b64", b64.length() > 0);
+            check("图片事件上报 image_mime=image/jpeg", "image/jpeg".equals(mm.optString("image_mime")));
+            boolean magicOk = false;
+            try {
+                byte[] d = java.util.Base64.getDecoder().decode(b64);
+                magicOk = d.length > 3 && (d[0] & 0xFF) == 0xFF && (d[1] & 0xFF) == 0xD8 && (d[2] & 0xFF) == 0xFF;
+            } catch (Throwable t) {}
+            check("image_b64 解码后是 JPEG", magicOk);
+            check("本地缩略图通道未调用 downloadImg", host.downloadImgCalls == 0);
+        }
+
+        // THUMBNAIL_DIRPATH:// 虚拟路径无法解析时优雅降级（无 b64、仍回复）
+        host.sent.clear();
+        MockMsg virtualMsg = mediaMsg("wxid_friend", "wxid_friend", false, false, "image", false);
+        virtualMsg.imgPath = "THUMBNAIL_DIRPATH://th_0123456789abcdef0123456789abcdef";
+        deliver(virtualMsg);
+        boolean virtualReplied = waitUntil(() -> host.sent.size() >= 1, 8000);
+        check("虚拟路径无法解析时图片仍触发回复", virtualReplied);
+        if (virtualReplied && !realMode) {
+            JSONObject mm = new JSONObject(host.lastEventBody).getJSONObject("message");
+            check("虚拟路径无法解析时不上报 image_b64", mm.optString("image_b64", "").length() == 0);
+        }
+
+        // getImageMsg() 返回 null 时优雅降级：仍回复、不带图片字段、不崩溃
+        host.sent.clear();
+        MockMsg nullImg = mediaMsg("wxid_friend", "wxid_friend", false, false, "image", false);
+        nullImg.imageMsgNull = true;
+        deliver(nullImg);
+        boolean nullImgReplied = waitUntil(() -> host.sent.size() >= 1, 8000);
+        check("ImageMsg 为 null 时仍触发回复", nullImgReplied);
+        if (nullImgReplied && !realMode) {
+            JSONObject mm = new JSONObject(host.lastEventBody).getJSONObject("message");
+            check("ImageMsg 为 null 时不上报图片字段",
+                mm.optString("image_md5", "").length() == 0
+                    && mm.optString("image_url", "").length() == 0
+                    && mm.optString("image_key", "").length() == 0);
+        }
+
+        // 表情包：WA 无读取表情内容接口，只打标占位（B1 不上报图片字段）
         host.sent.clear();
         deliver(mediaMsg("wxid_friend", "wxid_friend", false, false, "emoji", false));
         boolean emojiReplied = waitUntil(() -> host.sent.size() >= 1, 8000);
         check("表情包消息触发自动回复", emojiReplied);
-        if (emojiReplied) {
+        if (emojiReplied && !realMode) {
             JSONObject mm = new JSONObject(host.lastEventBody).getJSONObject("message");
             check("表情包事件 msg_type=emoji", "emoji".equals(mm.optString("msg_type")));
             check("表情包事件文本占位为[表情包]", "[表情包]".equals(mm.optString("text")));
             check("表情包事件不带 media_path", mm.optString("media_path", "").length() == 0);
+            check("表情包事件不带图片字段",
+                mm.optString("image_md5", "").length() == 0
+                    && mm.optString("image_url", "").length() == 0
+                    && mm.optString("image_key", "").length() == 0);
         }
 
         // 群聊图片：未 @ 不触发，@ 才触发
