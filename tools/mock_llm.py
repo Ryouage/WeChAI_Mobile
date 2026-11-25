@@ -12,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 19090
 LOG_FILE = "tools/mock_llm_requests.log"
 lock = threading.Lock()
-stats = {"requests": 0, "tool_calls": 0, "consolidations": 0, "reflections": 0}
+stats = {"requests": 0, "tool_calls": 0, "consolidations": 0, "reflections": 0, "vision": 0}
 req_log = []
 
 
@@ -25,9 +25,47 @@ def system_text(req_body: dict) -> str:
 
 def last_user_text(req_body: dict) -> str:
     for m in reversed(req_body.get("messages", [])):
-        if m.get("role") == "user":
-            return m.get("content", "")
+        c = m.get("content", "")
+        if isinstance(c, list):
+            texts = [p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text"]
+            if texts:
+                return " ".join(texts)
+        elif isinstance(c, str):
+            return c
     return ""
+
+
+def has_image_request(req_body: dict) -> bool:
+    """检测请求里是否带图片（OpenAI image_url / Anthropic image / Gemini inline_data）。"""
+    for m in req_body.get("messages", []):
+        c = m.get("content")
+        if isinstance(c, list):
+            for p in c:
+                if isinstance(p, dict) and p.get("type") in ("image_url", "image", "input_image"):
+                    return True
+    for c in req_body.get("contents", []) or []:
+        if isinstance(c, dict):
+            for p in c.get("parts", []) or []:
+                if isinstance(p, dict) and "inline_data" in p:
+                    return True
+    return False
+
+
+MOCK_VISION_TEXT = (
+    "画面主体是一位蓝色长发、带猫耳的动漫少女角色，穿着黑白女仆装、白色围裙，正抬手做敬礼姿势；"
+    "整体为 Q 版二次元插画风格，背景为纯白色。"
+)
+
+
+def shrink(obj, max_len=2000):
+    """日志里截断超长字符串（base64），避免请求日志过大。"""
+    if isinstance(obj, str):
+        return obj if len(obj) <= max_len else (obj[:80] + "...(%d chars)" % len(obj))
+    if isinstance(obj, list):
+        return [shrink(x, max_len) for x in obj]
+    if isinstance(obj, dict):
+        return {k: shrink(v, max_len) for k, v in obj.items()}
+    return obj
 
 
 def detect_facts(text: str):
@@ -68,6 +106,9 @@ def detect_facts(text: str):
 
 
 def make_content(req_body: dict) -> str:
+    if has_image_request(req_body):
+        stats["vision"] += 1
+        return MOCK_VISION_TEXT
     sys_text = system_text(req_body)
     user_text = last_user_text(req_body)
     if "聊天记忆管理器" in sys_text:
@@ -141,7 +182,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(req_log) > 200:
                 del req_log[:100]
             with open(LOG_FILE, "a", encoding="utf-8") as f:
-                f.write(json.dumps({"path": self.path, "req": body, "resp_content": content}, ensure_ascii=False) + "\n")
+                f.write(json.dumps({"path": self.path, "req": shrink(body), "resp_content": content, "vision": has_image_request(body)}, ensure_ascii=False) + "\n")
         if self.path.endswith("/chat/completions") or "/chat/completions" in self.path:
             resp = {
                 "id": "mock-chat",

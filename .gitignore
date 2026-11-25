@@ -47,3 +47,4 @@ Thumbs.db
 .ui.xml
 .pkgdump.txt
 .pmdump.txt
+__pycache__/

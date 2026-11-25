@@ -10,21 +10,14 @@
 - 表：`messages`，保留每个会话最近 120 条，同时只取最近 N 条进入提示词（默认 16）。
 - 每条消息记录：talker、sender、是否自己、文本、时间、事件 ID。
 - 入站消息写 L0；AI 回复也写 L0（多段回复各记一条），保证上下文连续。
-- 图片/表情包消息以占位文本（`[图片]` / `[表情包]`）写入 L0，`media_path` 不落库（schema v1 不变）；模型只能看到占位标记，看不到画面。
+- 图片/表情包消息仍以占位文本（`[图片]` / `[表情包]`）写入 L0；App 成功缓存图片时得到的 `media_path` 只存在于**当轮** `ChatEvent`/提示词流程，**不落库**（DB schema 仍为 v1）。视觉模型生成的画面描述也只注入当轮系统提示词，不写入 L0 的 `text`，避免把模型描述当成"用户说过的话"污染历史。
+- 因此：当前轮图片若视觉识别成功，模型"看得到"画面；历史记录、重启后再提问历史图片，仍只有占位标记。
 
 ### L1 情景记忆（Episodic Memory）
 - 表：`memories`，字段：contact_id、kind（fact/preference/event/promise/relation/other）、text、importance(1-10)、tags、source、confidence、created_at、last_access_at、access_count。
 - 由"巩固任务"从对话中抽取；也允许 AI 在聊天中通过 `memory_save` 主动写入。
 - 纯占位消息（文本只有 `[图片]` / `[表情包]` 等）**不参与 L1 记忆提取**，避免把占位或编造的画面当成长期事实；它们仍进入对话上下文。
-- 检索打分：
-  ```
-  score = 0.45 * 关键词相关(中文单字+二元组/英文单词 Jaccard)
-        + 0.25 * 时间衰减(半衰期 30 天)
-        + 0.20 * 重要性
-        + 0.10 * 关系相关(本联系人记忆 > 全局记忆)
-  ```
-- 取 top-K（默认 8，受提示词字符预算约束）加入系统提示词，并更新访问计数。
-- 相似记忆（Jaccard ≥ 0.62）自动合并，避免重复。
+- 视觉描述目前只用于当轮提示词，不参与 L1 提取（避免模型描述被固化成"事实"）；后续如需可改为受控写入。
 
 ### L2 摘要记忆（Semantic Summary）
 - 表：`summaries`（每个联系人一条）：关系摘要、常聊话题、消息计数、更新时间。
@@ -101,11 +94,14 @@
 5. 关系摘要（L2）
 6. 相关记忆（L1，带日期/类型）
 7. 工具列表与输出协议
-8. **本条消息的媒体说明**（仅当本条是图片/表情包：系统只有占位标记、看不到画面、禁止编造细节）
+8. **本条消息的媒体说明**（仅当本条是图片/表情包；Phase B 三态）：
+   - 图片且视觉识别成功：附视觉模型的客观描述，并约束"只能依据识别结果，不要编造识别结果之外的细节，看不清就坦率说看不清"；
+   - 图片且无描述（视觉未配置/未同意/图片未缓存/识别失败）：只有占位标记、看不到画面、禁止编造画面细节，可自然回应或请对方用文字说说；
+   - 表情包：只有占位标记，无法读取表情包的画面与含义，禁止编造。
 9. 回复风格要求（简短、口语化、不暴露 AI、拒绝越界请求）
 10. 当前时间
 
-历史消息作为对话消息传入（群聊带发送者昵称），再附当前消息；历史中的图片/表情包同样以占位文本出现。
+历史消息作为对话消息传入（群聊带发送者昵称），再附当前消息；历史中的图片/表情包同样以占位文本出现。当前图片的二进制/Base64 **不会**直接放进主模型请求（主模型只接收视觉模型产出的文字描述），只有配置了视觉模型时才会发起单独的一次视觉请求。
 
 ## 6. 数据管理
 
@@ -116,12 +112,25 @@
   ```bash
   adb shell run-as com.wechatai.app cat databases/wechatai.db > wechatai.db
   ```
+- **媒体缓存目录**：`cache/media/`（App 私有缓存，不入库、不备份）：
+  - 文件命名 `img_<md5或eventId>.<jpg|png|gif|webp>`（先写 `.part` 再原子 rename）；
+  - 自动清理：超过 **40 个文件**或总量超过 **32MB** 时，按修改时间从旧到新删除；
+  - 系统"清除缓存"、卸载 App、内存不足时系统回收都会删除该目录，属正常现象（图片消息会回落占位）；
+  - 手动清理：`adb shell run-as com.wechatai.app rm -rf cache/media`（不影响 SQLite 中的聊天/记忆文本）；
+  - 媒体不进数据库，因此清空数据库≠清空媒体缓存，两者独立。
 
-## 7. 多模态（Phase B，未实现）
+## 7. 多模态（Phase B，已实现）
 
-Phase A 只把图片/表情包标记成占位文本，模型看不到画面，也**不下载图片**（WA `downloadImg` 与 BeanShell 多线程不兼容）。Phase B 计划：
-1. 插件只上报图片的 md5/bigImgUrl/key 等字符串（不调用 WA 下载 API）；
-2. App 侧用这些信息自行下载图片并做 AES 解密，得到可用的图片字节；
-3. 把图片交给**用户提供的视觉模型**（OpenAI 兼容 `image_url` / Anthropic / Gemini），扩展 `LlmMessage` 为多模态内容，`ProviderConfig` 增加视觉 Provider 或独立视觉模型配置。
+Phase B 已实现"图片消息 + 视觉模型"两段式：
 
-DeepSeek `deepseek-chat` 不支持图片。Phase B 需要用户明确提供视觉 API 并同意图片上传，未实现前不会上传任何图片到第三方。
+1. **图片落地（B1，不依赖视觉 API）**：插件在图片消息时读取微信本地已解密的缩略图（`THUMBNAIL_DIRPATH://th_<hash>`），以 Base64 `image_b64` 上报；App 校验魔数/大小后写入私有缓存 `cache/media/`，得到当轮 `media_path`。插件不调用 WA `downloadImg`、不联网、不新增线程。
+2. **视觉描述（B2）**：若视觉模型已配置（`VisionConfig.enabled && consent && provider.isConfigured()`，**双开关**：启用 + 同意上传图片，隐私同意必须显式打开），App 读取本地图片并调用视觉 API（OpenAI 兼容 `image_url` data URL / Anthropic image block / Gemini inline_data），提示词要求"只描述确实看到的，不确定就说不确定"；返回的文字描述注入主模型系统提示词。
+3. **主模型回复**：主模型仍使用 App「模型」页配置的原 provider 与人格/记忆/工具链路，只多了"系统已经看到画面"的媒体说明；模型不能直接看到图片字节。
+4. **失败降级**：视觉未配置/未同意/图片缺失/HTTP 错误/空描述，任何一步失败都回落 Phase A 占位提示词（"看不到画面、不要编造"文案不变），不阻塞回复、不报错。表情包没有图片通道，始终占位。
+
+配置与费用：
+
+- App「模型」页 →「视觉模型（图片理解）」区：启用、同意上传图片、接口类型、Base URL、API Key、模型名、最大 Tokens（默认 900）、「复用上方配置」、「DeepSeek Flash 预设」、「测试视觉连接」（用内联 PNG 验证请求格式）。
+- **DeepSeek `deepseek-chat` 不支持图片**；视觉模型建议 `deepseek-flash`（支持 text+image，有 reasoning，`maxTokens` 建议 ≥900，否则 content 可能为空）/ Qwen-VL / GPT-4o-mini / Gemini Flash。
+- **隐私**：图片会上传到你填写的视觉 API，费用与第三方隐私政策由用户承担；API Key 只保存在设备 shared_prefs，不进仓库/文档/日志；debug 接口 `/v1/debug/state` 对 `provider.apiKey`、`bridge.token`、`vision.provider.apiKey` 做掩码。
+- 当前限制：只使用微信缩略图（约 120~180px），大图/文字截图识别质量受限；微信原图 `<md5>.jpg` 是 wxgf 私有 HEVC 格式，本阶段不解码；`image_url` 是 CDN key 不是 URL，未做下载/AES 解密。详见 `docs/07-limitations.md` §4.1。
