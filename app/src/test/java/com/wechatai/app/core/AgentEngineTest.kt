@@ -226,6 +226,7 @@ class AgentEngineTest {
         val request = transport.requests.last()
         assertTrue("视觉识别结果应进入提示词", request.contains("一只橘猫趴在窗台上"))
         assertTrue("提示词应说明视觉模型", request.contains("视觉模型"))
+        assertTrue("视觉识别结果应附带在当前消息文本里", request.contains("（图片内容：一只橘猫趴在窗台上）"))
     }
 
     @Test

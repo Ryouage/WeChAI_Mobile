@@ -113,9 +113,11 @@ object PromptBuilder {
             val hasVisionDesc = ctx.msgType == "image" && !ctx.imageDescription.isNullOrBlank()
             when {
                 hasVisionDesc -> {
-                    sb.append("对方刚发来一张图片，你通过视觉模型看到了画面内容：\n")
+                    sb.append("对方刚发来一张图片。你已经通过视觉模型看到了画面内容（识别结果如下，本条消息文本里也附带了同一份结果）：\n")
                     sb.append(ctx.imageDescription!!.trim().take(MAX_IMAGE_DESC)).append('\n')
-                    sb.append("- 你可以自然回应画面里的内容，但只能依据上面的识别结果，不要编造识别结果之外的细节。\n")
+                    sb.append("- 你确实已经看到了这张图片的内容，可以自然回应用户发来的画面；但只能依据上面的识别结果，不要编造识别结果之外的细节。\n")
+                    sb.append("- 绝对不要说「看不到」「没加载出来」「显示空白」「图片是空的」，也不要让对方重新发图或描述图片内容。\n")
+                    sb.append("- 历史消息里的 [图片]/[表情包] 只是旧消息的占位标记，与当前这张图无关，不要把它们和本条图片混在一起谈论。\n")
                     sb.append("- 识别结果可能不完整或不确定；看不清的就坦率说看不清，不要假装看到了。\n\n")
                 }
                 ctx.msgType == "image" -> sb.append("对方刚发来的是一条图片消息。系统只给你占位标记「[图片]」，你并没有拿到图片本身，看不到画面、人物、文字或任何细节。\n")

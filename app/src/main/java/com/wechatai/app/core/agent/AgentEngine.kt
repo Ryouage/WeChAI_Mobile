@@ -132,7 +132,13 @@ class AgentEngine(
             val content = if (event.isGroup && !h.isSelf) h.senderName.ifBlank { h.sender } + "：" + h.text else h.text
             messages.add(LlmMessage(if (h.isSelf) LlmMessage.ASSISTANT else LlmMessage.USER, content))
         }
-        val currentLabel = if (event.isGroup) displayName + "：" + event.text else event.text
+        // 当前消息文本附带视觉识别结果，避免主模型把历史里的 [图片] 占位误当成「图没加载出来」
+        val currentText = if (!imageDescription.isNullOrBlank()) {
+            event.text + "（图片内容：" + imageDescription.trim().take(800) + "）"
+        } else {
+            event.text
+        }
+        val currentLabel = if (event.isGroup) displayName + "：" + currentText else currentText
         messages.add(LlmMessage(LlmMessage.USER, currentLabel))
 
         val client = clientFor(settings)
