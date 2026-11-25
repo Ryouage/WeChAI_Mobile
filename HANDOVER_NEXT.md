@@ -1,8 +1,9 @@
 # WeChatAI 项目交接文档（下一阶段：Phase B 视觉 / 图片传输）
 
-> 版本：2026-11-25 18:35（Phase A 图片/表情包支持已完成并真机验收）
+> 版本：2026-11-25 18:50（Phase A 图片/表情包支持已完成并真机验收；工作区已清理，准备 Phase B）
 > 用途：新会话开发者 + 代码审查 agent 的**唯一入口文档**。先读完本文，再按第 1.2 节“必读文件”清单定点阅读；**不要遍历整个仓库**。
-> 本文之外不需要读的材料：`app/build/`、`toolchain/`、`reports/`、`docs/01~07`（可选）、工作区根目录任何点文件。
+> 下一阶段开发提示词：**`docs/prompts/phase-b-dev.md`**（直接整段复制到新对话）。
+> 本文之外不需要读的材料：`app/build/`（已清理）、`toolchain/`、`reports/`、`docs/01~07`（可选）、工作区根目录任何点文件。
 
 ---
 
@@ -146,6 +147,7 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
 python tools/build_plugin.py          # 生成 dist/WeChatAI-Plugin-<version>.zip
 ```
+> 工作区已清理（2026-11-25）：`app/build/`、`.gradle/`、`.kotlin/`、`app/src/main/assets/`（preBuild 会重新生成插件 assets）、`test/plugin-harness/out/`、旧 `*.log` 均已删除。**第一次构建会重新生成这些目录，属正常现象**；`dist/`、`toolchain/`、`reports/`、`research/`、`local.properties` 保留。
 
 插件仿真测试（改插件必跑，当前 **37/37**）：
 ```bash
@@ -172,7 +174,7 @@ MSYS_NO_PATHCONV=1 adb shell run-as com.wechatai.app cat /data/data/com.wechatai
 curl -H "X-WCAI-Token: <TOKEN>" http://127.0.0.1:18765/v1/ping
 curl -H "X-WCAI-Token: <TOKEN>" http://127.0.0.1:18765/v1/debug/state
 ```
-外部 Mock LLM（PC 上，当前正在运行）：
+外部 Mock LLM（PC 上；**清理后已停止，需要时按下面命令启动**）：
 ```bash
 python tools/mock_llm.py 19090        # OpenAI 兼容 mock，含工具/巩固/反思响应
 adb reverse tcp:19090 tcp:19090
@@ -267,12 +269,12 @@ python tools/e2e_test.py     # 33 项检查（含插件↔App 集成）
 
 ---
 
-## 7. 当前交付状态（2026-11-25 18:35 Phase A 收尾后）
+## 7. 当前交付状态（2026-11-25 18:50 Phase A 收尾 + 工作区清理后）
 
 **设备保持「可继续开发」状态（按用户要求）**：
 
 - App 1.0.1（debug）已安装并运行：前台服务运行中、桥接 18765 监听、`/v1/ping` → `engine=ready`、`paused=false`。
-- 大模型配置：**Mock LLM**（`http://127.0.0.1:19090/v1`，任意占位 apiKey）；PC 上 `tools/mock_llm.py 19090` 正在运行，`adb reverse tcp:19090 tcp:19090` 已建立。**PC mock 进程结束后** App 的 LLM 调用会报错，需要重新启动 mock 或在 App 里填用户真实 Key。
+- 大模型配置：**Mock LLM**（`http://127.0.0.1:19090/v1`，任意占位 apiKey）。**上一会话结束时 PC 上的 `tools/mock_llm.py 19090` 已停止**（清理时关闭），`adb reverse tcp:19090` 映射仍在；下次测试前需重新启动 mock（见 §7.1 第 2 步）或在 App 里填用户真实 Key，否则 AI 回复会报错。
 - 触发器：`triggers.enabled=true`、whitelist、仅 `wxid_lj6mn43zqmhi29`、group at_me、rate_limit=20；`paused=false`、`autoStart=true`。
 - 插件 v1.0.8 已部署并加载（plugin.log 18:31:19 已加载、18:31:21 同步配置）；`wcai_enabled` 从 App 同步为 true。
 - 设备设置：屏幕/电池设置未改动；ColorOS 电池白名单保留；`adb forward tcp:18765` 与 `adb reverse tcp:19090` 保留（换 USB/重启设备后需重建）。
@@ -296,7 +298,18 @@ python tools/e2e_test.py     # 33 项检查（含插件↔App 集成）
 3. 打开 App（如已被杀）；不需要手动点「启动后台服务」（autoStart=true）；`GET /v1/ping` 确认 `engine=ready`。
 4. 如需真实模型：App「模型」页填用户新提供的 Key（或 `POST /v1/debug/settings`）；不要把 Key 写进仓库。
 5. 改插件后按 §3 的缓存流程（升 version + 改 main.java + 整目录重推 + 重启微信），确认 plugin.log 新版本号 + 同步配置。
-6. 开始 Phase B：先做「插件上报 md5/url/key → App 下载解密」的传输方案，再接视觉模型；改插件前先跑 `bash test/plugin-harness/run.sh mock` 基线（应 37/37）。
+6. 开始 Phase B：先做「插件上报 md5/url/key → App 下载解密」的传输方案，再接视觉模型；改插件前先跑 `bash test/plugin-harness/run.sh mock` 基线（应 37/37）。**新会话直接使用 `docs/prompts/phase-b-dev.md` 的提示词。**
+
+### 7.2 本次交付提交 / 清理清单 / 下一阶段入口（2026-11-25）
+
+- **git 提交（Phase A + 清理）**：
+  - `712b9e1` feat(plugin): Phase A image/emoji placeholders + single-thread worker (v1.0.8)
+  - `d97d10e` feat(app): optional msg_type/media_path + media prompt & L1 filter (1.0.1)
+  - `cdaa0ee` docs: Phase A image/emoji acceptance, protocol fields and limitations
+  - 本次清理/交接提交见 `git log -1`（清理缓存、删除根目录旧的 `plugin_zzdiag_*` 调试文件、新增 Phase B 提示词、更新本文）。
+- **工作区清理**：删除 `app/build/`（~74MB）、`.gradle/`（~2MB）、`.kotlin/`、`app/src/main/assets/`（preBuild 自动重建）、`test/plugin-harness/out/`、`test/plugin-harness/harness_*.log`、`tools/mock_llm_requests.log`、`tools/e2e_out.log`、根目录 `resume_check*.log`，以及已无引用的根目录调试插件文件 `plugin_zzdiag_info.prop` / `plugin_zzdiag_main.java`。保留：`dist/`（交付物）、`toolchain/`（SDK）、`reports/`（历史验收证据，gitignored）、`research/`（资料，gitignored）、`local.properties`（本机构建配置，gitignored）。
+- **下一阶段唯一入口**：读本文 + `docs/prompts/phase-b-dev.md`；Phase B 第一步 = 插件只上报 `image_md5/image_url/image_key` 字符串 → App 下载 + AES 解密 → `media_path`；第二步 = 用户提供视觉 API 后接多模态。
+- **不要重新发明**：Phase A 的占位链路、单 worker 线程、版本缓存流程、WA `downloadImg` 禁忌都已验证/固化在本文 §4。
 
 ---
 
