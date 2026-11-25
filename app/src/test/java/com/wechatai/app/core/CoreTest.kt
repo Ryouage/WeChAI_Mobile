@@ -3,6 +3,7 @@ package com.wechatai.app.core
 import com.wechatai.app.core.agent.ReplySanitizer
 import com.wechatai.app.core.agent.ToolProtocol
 import com.wechatai.app.core.agent.ParsedOutput
+import com.wechatai.app.core.bridge.BridgeJson
 import com.wechatai.app.core.memory.InMemoryAgentStore
 import com.wechatai.app.core.memory.MemoryRetrieval
 import com.wechatai.app.core.model.MemoryItem
@@ -114,5 +115,65 @@ class CoreTest {
         val t = TraitVector(mapOf("warmth" to 0.97))
         val next = t.withDelta(mapOf("warmth" to 1.0), maxAbs = 0.5)
         assertEquals(0.98, next.get("warmth"), 1e-9)
+    }
+
+    // ---------- 桥接协议 v1 可选字段（Phase A：图片/表情包消息） ----------
+
+    private fun mediaEvent(messageExtras: JSONObject.() -> Unit): com.wechatai.app.core.model.ChatEvent {
+        val message = JSONObject()
+            .put("msg_id", 101)
+            .put("talker", "wxid_friend")
+            .put("sender", "wxid_friend")
+            .put("sender_name", "张三")
+            .put("is_group", false)
+            .put("is_at_me", false)
+            .put("create_time", 1_700_000_000_000L)
+        message.messageExtras()
+        val root = JSONObject()
+            .put("protocol", 1)
+            .put("event_id", "evt-1")
+            .put("plugin_version", "1.0.5")
+            .put("message", message)
+        return BridgeJson.parseEvent(root.toString())
+    }
+
+    @Test
+    fun parseLegacyTextEventWithoutMediaFields() {
+        val ev = mediaEvent { put("text", "在吗") }
+        assertEquals("text", ev.msgType)
+        assertEquals(null, ev.mediaPath)
+        assertEquals("在吗", ev.text)
+        assertTrue(!ev.isMediaMessage)
+    }
+
+    @Test
+    fun parseImageEventWithOptionalFields() {
+        val ev = mediaEvent {
+            put("text", "[图片]")
+            put("msg_type", "image")
+            put("media_path", "/data/x/wcai_img_a.jpg")
+        }
+        assertEquals("image", ev.msgType)
+        assertEquals("/data/x/wcai_img_a.jpg", ev.mediaPath)
+        assertEquals("[图片]", ev.text)
+        assertTrue(ev.isMediaMessage)
+    }
+
+    @Test
+    fun parseEmojiEventAndBlankTextFallback() {
+        val ev = mediaEvent { put("msg_type", "emoji") }
+        assertEquals("emoji", ev.msgType)
+        assertEquals("[表情包]", ev.text)
+        assertEquals(null, ev.mediaPath)
+    }
+
+    @Test
+    fun parseUnknownMsgTypeFallsBackToText() {
+        val ev = mediaEvent {
+            put("text", "你好")
+            put("msg_type", "video")
+        }
+        assertEquals("text", ev.msgType)
+        assertEquals("你好", ev.text)
     }
 }

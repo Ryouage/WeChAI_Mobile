@@ -74,6 +74,35 @@ class ConsolidatorTest {
     }
 
     @Test
+    fun extractPromptSkipsMediaPlaceholders() {
+        val store = InMemoryAgentStore()
+        val transport = smartTransport()
+        val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, transport)
+        engine.handleEvent(
+            ChatEvent(
+                eventId = "e-img", talker = "wxid_friend", sender = "wxid_friend", senderName = "张三",
+                text = "[图片]", msgType = ChatEvent.MSG_TYPE_IMAGE, mediaPath = "/tmp/wcai_img_a.jpg",
+                createTime = 1_700_000_000_000L, loginWxid = "wxid_me",
+            ),
+            settings()
+        )
+        engine.handleEvent(
+            ChatEvent(
+                eventId = "e-txt", talker = "wxid_friend", sender = "wxid_friend", senderName = "张三",
+                text = "我家猫叫团团", createTime = 1_700_000_000_500L, loginWxid = "wxid_me",
+            ),
+            settings()
+        )
+        val consolidator = Consolidator(store, Clock { 1_700_000_200_000L }, transport)
+        consolidator.consolidate("wxid_friend", "张三", settings())
+        val extractionBodies = transport.requests.filter { it.contains("长期记忆提取器") }
+        assertTrue("应调用长期记忆提取器", extractionBodies.isNotEmpty())
+        val body = extractionBodies.first()
+        assertTrue("提取提示应包含真实文本消息", body.contains("团团"))
+        assertTrue("提取提示不应包含纯占位消息", !body.contains("[图片]"))
+    }
+
+    @Test
     fun consolidateBuildsSummaryMemoriesAndAttitude() {
         val store = InMemoryAgentStore()
         val transport = smartTransport()

@@ -156,6 +156,43 @@ class AgentEngineTest {
         assertEquals("duplicate", second.reason)
     }
 
+    private fun imageEvent(): ChatEvent = ChatEvent(
+        eventId = "evt-img-" + System.nanoTime(),
+        msgId = 2002,
+        talker = "wxid_friend",
+        sender = "wxid_friend",
+        senderName = "张三",
+        isGroup = false,
+        isAtMe = false,
+        text = "[图片]",
+        createTime = 1_700_000_000_000L,
+        msgType = ChatEvent.MSG_TYPE_IMAGE,
+        mediaPath = "/data/local/tmp/wcai_img_test.jpg",
+        loginWxid = "wxid_me",
+    )
+
+    @Test
+    fun imageEventUsesPlaceholderAndAntiFabricationPrompt() {
+        val store = InMemoryAgentStore()
+        val transport = ScriptedTransport()
+        transport.responder = ScriptedTransport.Responder { _, _ ->
+            ScriptedTransport.openAiText("{\"type\":\"reply\",\"text\":\"图片收到啦\"}")
+        }
+        val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, transport)
+        val reply = engine.handleEvent(imageEvent(), settings())
+        assertEquals("reply", reply.action)
+        assertEquals("图片收到啦", reply.parts.joinToString(""))
+        val msgs = store.recentMessages("wxid_friend", 10)
+        assertEquals(2, msgs.size)
+        assertEquals("[图片]", msgs[0].text)
+        val prompt = engine.buildDebugPrompt(imageEvent(), settings())
+        assertTrue("prompt 应包含占位标记", prompt.contains("[图片]"))
+        assertTrue("prompt 应禁止编造图片细节", prompt.contains("不要编造"))
+        val lastRequest = transport.requests.last()
+        assertTrue(lastRequest.contains("[图片]"))
+        assertTrue(lastRequest.contains("不要编造"))
+    }
+
     @Test
     fun debugPromptContainsMemoryAndPersona() {
         val store = InMemoryAgentStore()

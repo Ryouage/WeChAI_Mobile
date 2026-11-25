@@ -24,10 +24,22 @@ data class ChatEvent(
     val groupName: String? = null,
     val memberCount: Int? = null,
     val loginWxid: String? = null,
+    /** 消息类型：text | image | emoji（协议 v1 可选字段，旧插件缺省为 text） */
+    val msgType: String = MSG_TYPE_TEXT,
+    /** 图片在插件侧缓存目录的绝对路径（仅 image 且下载成功时存在；Phase A 不落库） */
+    val mediaPath: String? = null,
 ) {
     /** 参与对话的对象（私聊=对方，群聊=群） */
     val conversationId: String get() = talker
     val isPrivate: Boolean get() = !isGroup
+    /** 是否为非文本消息（图片/表情包等只看得到占位标记） */
+    val isMediaMessage: Boolean get() = msgType != MSG_TYPE_TEXT
+
+    companion object {
+        const val MSG_TYPE_TEXT = "text"
+        const val MSG_TYPE_IMAGE = "image"
+        const val MSG_TYPE_EMOJI = "emoji"
+    }
 }
 
 /** 本地存储的对话消息（L0） */

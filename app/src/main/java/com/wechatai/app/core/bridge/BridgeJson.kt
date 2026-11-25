@@ -13,6 +13,18 @@ object BridgeJson {
 
     class BadRequest(message: String) : Exception(message)
 
+    private val KNOWN_MSG_TYPES = setOf(
+        ChatEvent.MSG_TYPE_TEXT,
+        ChatEvent.MSG_TYPE_IMAGE,
+        ChatEvent.MSG_TYPE_EMOJI,
+    )
+
+    /** Phase A 兼容：未知/缺失 msg_type 一律按 text 处理 */
+    private fun normalizeMsgType(raw: String?): String {
+        val t = raw?.trim()?.lowercase() ?: ""
+        return if (t in KNOWN_MSG_TYPES) t else ChatEvent.MSG_TYPE_TEXT
+    }
+
     fun parseEvent(body: String): ChatEvent {
         val root = Json.obj(body) ?: throw BadRequest("invalid json")
         val protocol = root.optInt("protocol", 1)
@@ -22,8 +34,14 @@ object BridgeJson {
         val message = root.optJSONObject("message") ?: throw BadRequest("message required")
         val talker = message.optString("talker", "").trim()
         if (talker.isEmpty()) throw BadRequest("talker required")
-        val text = message.optString("text", "")
+        val msgType = normalizeMsgType(message.optString("msg_type", ChatEvent.MSG_TYPE_TEXT))
+        var text = message.optString("text", "")
+        if (text.isBlank() && msgType != ChatEvent.MSG_TYPE_TEXT) {
+            // 新插件总带占位文本；这里兜底旧/异常插件只带类型不带文本的情况
+            text = if (msgType == ChatEvent.MSG_TYPE_EMOJI) "[表情包]" else "[图片]"
+        }
         if (text.isBlank()) throw BadRequest("text required")
+        val mediaPath = message.optString("media_path", "").trim().ifEmpty { null }
         val historyArr = root.optJSONArray("history")
         val history = ArrayList<HistoryItem>()
         if (historyArr != null) {
@@ -58,6 +76,8 @@ object BridgeJson {
             groupName = if (extra != null && extra.has("group_name")) extra.optString("group_name") else null,
             memberCount = extra?.optInt("member_count", 0) ?: 0,
             loginWxid = if (host != null && host.has("login_wxid")) host.optString("login_wxid") else null,
+            msgType = msgType,
+            mediaPath = mediaPath,
         )
     }
 

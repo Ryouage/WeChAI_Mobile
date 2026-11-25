@@ -52,7 +52,7 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
             .put("last_event_at", stats.lastEventAt)
             .put("plugin_last_seen_at", stats.pluginLastSeenAt)
         return BridgeJson.pingResponse(
-            version = "1.0.0",
+            version = BuildConfig.VERSION_NAME,
             engineState = engineState,
             paused = cfg.paused || !cfg.agent.autoReplyEnabled,
             tokenRequired = cfg.bridge.authEnabled && cfg.bridge.token.isNotBlank(),

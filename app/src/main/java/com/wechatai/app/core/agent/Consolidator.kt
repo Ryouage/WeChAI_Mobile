@@ -96,7 +96,8 @@ class Consolidator(
         }
 
         // 2) L1 情景记忆提取（只从对方消息提取，避免把 AI 自己的话/自我介绍记成事实）
-        val peerMsgs = msgs.filter { !it.isSelf }
+        //    图片/表情包只有占位标记，不参与长期记忆提取，避免把「[图片]」或编造的画面记忆当事实
+        val peerMsgs = msgs.filter { !it.isSelf && !isMediaPlaceholderOnly(it.text) }
         val extractObj = if (peerMsgs.isEmpty()) null else chatJson(
             settings.provider,
             "你是一个长期记忆提取器。你只输出 JSON，不输出其他内容。",
@@ -234,6 +235,11 @@ class Consolidator(
         sb.append(transcript(msgs, 6000))
         sb.append("\n输出 JSON：{\"summary\":\"更新后的关系摘要（不超过300字，包含关系氛围、重要事实、约定与未完成话题）\",\"topics\":[\"话题1\",\"话题2\"]}")
         return sb.toString()
+    }
+
+    private fun isMediaPlaceholderOnly(text: String): Boolean {
+        val t = text.trim()
+        return t == "[图片]" || t == "[表情包]" || t == "[语音]" || t == "[文件]"
     }
 
     private fun buildExtractPrompt(msgs: List<StoredMessage>, displayName: String): String {

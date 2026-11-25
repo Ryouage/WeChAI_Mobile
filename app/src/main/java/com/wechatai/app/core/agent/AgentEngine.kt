@@ -114,6 +114,8 @@ class AgentEngine(
                 groupName = event.groupName,
                 memberCount = event.memberCount,
                 loginWxid = event.loginWxid,
+                msgType = event.msgType,
+                mediaPath = event.mediaPath,
             ),
             maxToolRounds = settings.agent.maxToolRounds,
         )
@@ -271,7 +273,10 @@ class AgentEngine(
             memories,
             toolRegistry.toolDocs(settings.tools, false),
             clock.now(),
-            PromptContext(event.senderName, event.isGroup, event.groupName, event.memberCount, event.loginWxid),
+            PromptContext(
+                event.senderName, event.isGroup, event.groupName, event.memberCount, event.loginWxid,
+                event.msgType, event.mediaPath,
+            ),
             settings.agent.maxToolRounds,
         )
     }
