@@ -26,11 +26,12 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 
 结果：**BUILD SUCCESSFUL**。覆盖：
 
-- `CoreTest`：工具协议解析（reply/tool/code fence/纯文本）、回复消毒与分段/长度限制、记忆检索排序、人格有界演化与证据门槛、态度有界更新、JSON 容错、trait 裁剪。
-- `AgentEngineTest`：正常回复、纯文本兜底、工具调用与审计、未授权工具拒绝、LLM HTTP 错误 → error action、暂停 skip、重复事件 skip、提示词包含记忆/人格。
-- `ConsolidatorTest`：摘要/记忆/态度巩固、人格反思有界演化与历史记录、LLM 失败降级、巩固阈值。
+- `CoreTest`：工具协议解析（reply/tool/code fence/纯文本）、回复消毒与分段/长度限制、记忆检索排序、人格有界演化与证据门槛、态度有界更新、JSON 容错、trait 裁剪；**Phase A 新增**：桥接协议可选字段（旧文本事件缺省 text、图片事件 msg_type/media_path、表情包空文本占位兜底、未知 msg_type 回落 text）。
+- `AgentEngineTest`：正常回复、纯文本兜底、工具调用与审计、未授权工具拒绝、LLM HTTP 错误 → error action、暂停 skip、重复事件 skip、提示词包含记忆/人格；**Phase A 新增**：图片占位事件正常回复、L0 存占位文本、提示词含占位标记与"不要编造"。
+- `ConsolidatorTest`：摘要/记忆/态度巩固、人格反思有界演化与历史记录、LLM 失败降级、巩固阈值；**Phase A 新增**：L1 提取跳过纯占位消息。
+- `PromptBuilderTest`（Phase A 新增）：图片/表情包提示词包含占位说明与反编造约束，文本消息不受影响。
 
-## 3. 插件 JVM 仿真测试（22/22 通过）
+## 3. 插件 JVM 仿真测试（37/37 通过）
 
 命令：
 ```bash
@@ -40,8 +41,10 @@ bash test/plugin-harness/run.sh real 18765 <token>   # 真实 App 桥接
 
 实现方式：BeanShell 2.0b5 + MockHost（模拟 WA 全局函数：sendText/queryHistoryMsg/getFriendList/getGroupList/配置读写/日志/通知等），加载真实插件脚本 `plugin/WeChatAI/main.java` 与 `src/*.java`，驱动 `onHandleMsg` 并断言发出的消息。
 
-mock 模式结果（2026-11-24 复跑）：**通过 22 / 失败 0，全部通过 ✓**。
+mock 模式结果（2026-11-25 Phase A 复跑）：**通过 37 / 失败 0，全部通过 ✓**。
 real 模式（插件连接真实 App 桥接）已纳入 §4 的 E2E 第 14 步，**通过**。
+
+> 基线修复：插件 v1.0.4 的回复唤醒锁在脚本方法签名中用到 `android.os.PowerManager.WakeLock`，而 harness 缺该 stub 导致 `loadJava` 失败、harness 曾一度不可用。Phase A 已新增 `test/plugin-harness/src/android/os/PowerManager.java`（含 `newWakeLock` 与 `WakeLock`），基线恢复 22/22 后才扩展媒体用例。
 
 覆盖场景：
 - onLoad 自动从 App 同步配置、上报心跳
@@ -53,6 +56,8 @@ real 模式（插件连接真实 App 桥接）已纳入 §4 的 E2E 第 14 步�
 - 多段回复分条发送、回复前缀生效
 - 同一 msgId 重复投递去重
 - onUnload 清理
+- **Phase A 新增（15 项）**：图片私聊触发回复、事件 `msg_type=image`、文本占位 `[图片]`、事件不带 `media_path`（Phase A 不下载）、历史图片归一化为 `[图片]`、图片回复发往正确会话；表情包 `msg_type=emoji`、占位 `[表情包]`、无 `media_path`；群图片未 @ 不回复、@ 时回复；图片重复投递去重；自己发出的图片不触发命令/回复；媒体用例后文本链路回归。
+- Phase A 实测发现 **WA `downloadImg` 与 BeanShell 多线程不兼容**（后台线程卡在解释器锁、worker 被拖死、触发 ANR），因此最终实现改为「只占位、不下载」，`media_path` 预留 Phase B；相关断言随之收敛为 37 项。
 
 ### 已修复：`real` 模式联调挂起
 
@@ -123,6 +128,12 @@ python tools/e2e_test.py
 7. **人格/态度**：多轮互动后手动「立即反思」或等待阈值 → 人格版本 +1、演化历史有记录、单次变化有界；联系人档案态度值变化合理；
 8. **稳定性**：杀微信/杀 App/重启手机后，后台服务与插件能恢复连接；
 9. **兼容性**：记录 WAuxiliary 日志中是否有 Hook/API 异常；若微信版本超出 WAuxiliary 适配范围，说明风险。
+10. **图片消息（Phase A）**：第二账号在私聊发一张图片 → 插件日志出现 `收到图片消息，已入队` 与 `已回复 渚 · 1 段 · Xms` → App 事件 `msg_type=image`、`text=[图片]`（Phase A 无 `media_path`）→ 微信收到 AI 文字回复，且回复不描述图片画面细节；
+11. **表情包消息（Phase A）**：第二账号发表情包 → App 收到 `msg_type=emoji`、`text=[表情包]`、无 `media_path` → 微信收到 AI 文字回复；
+12. **文本回归**：媒体验收后再发普通文本，回复链路正常；`/ai status` 等命令仍只对文本生效；
+13. **群聊媒体**：群内发图片（未 @）→ 不回复（图文消息无法携带 @，属预期限制）。
+
+> Phase A 真机验收可先用 `tools/mock_llm.py`（见 HANDOVER_NEXT.md §3），无需真实 API Key；回复内容为 mock。
 
 ### 5.3 验收记录模板
 
@@ -130,7 +141,7 @@ python tools/e2e_test.py
 日期/执行人：
 目标设备：机型 / Android / root方案+Zygisk / LSPosed版本
 微信版本： / WAuxiliary版本：
-App构建：targetSdk 34, versionName 1.0.0
+App构建：targetSdk 34, versionName 1.0.1 (versionCode 2) / 插件 1.0.8
 结果：通过 X / 失败 Y
 失败项与日志（App 运行日志 / WAuxiliary 日志 / logcat）：
 备注：
@@ -226,3 +237,31 @@ App构建：targetSdk 34, versionName 1.0.0
   - 摘要干净，包含杭州出差与糯米照看话题；
   - DeepSeek 在后续回复中自然引用"糯米"（"糯米怎么办，找人帮忙照看吗？"），证明真实记忆被使用；
   - 小问题：杭州出差未写入 L1 记忆（摘要已包含），后续可调提取阈值/提示。
+
+## 10. Phase A 图片/表情包真机验收记录（2026-11-25）
+
+**环境**：OnePlus PJZ110 / Android 17（SDK 37）/ KernelSU + Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7.r1499.4dcd678；App **1.0.1**（versionCode 2，debug）；插件 **1.0.8**；Mock LLM（`tools/mock_llm.py 19090`，adb reverse）。
+
+**步骤与结果**：
+
+1. 插件加载（plugin.log）：`WeChatAI 微信智能体 v1.0.8 已加载 · 构建 media-b · 桥接 127.0.0.1:18765 · 登录 wxid_43xuohs6jj0t22`，随后 `WeChatAI 已从 App 同步配置`；
+2. 第二账号（wxid_lj6mn43zqmhi29）私聊依次发送图片 / 表情包 / 文本，插件日志：
+
+```
+18:33:15 WeChatAI 收到图片消息，已入队: wxid_lj6mn43zqmhi29 · msgId=10149792
+18:33:17 WeChatAI 已回复 渚 · 1 段 · 633ms
+18:33:23 WeChatAI 收到表情包消息，已入队: wxid_lj6mn43zqmhi29 · msgId=10149794
+18:33:25 WeChatAI 已回复 渚 · 1 段 · 595ms
+18:33:32 WeChatAI 已回复 渚 · 1 段 · 605ms   ← 文本消息
+```
+
+3. App 侧（`/v1/ping` + SQLite）：`replies_today=4`、`messages=8`；messages 表包含 `[图片]` → AI 回复、`[表情包]` → AI 回复、`文本回归测试` → AI 回复；
+4. 微信聊天窗口实际收到对应文字回复（用户确认）。
+
+**结论**：Phase A 通过。图片/表情包以占位标记走完整链路并正常文字回复；文本链路不回归；群聊未 @ 的媒体不触发（设计如此）。
+
+**本轮发现并修复的问题**：
+
+- WAuxiliary 会**按插件 version 缓存已编译脚本**：只改 `main.java`/`src` 不升 version，微信重启后仍运行旧代码（两轮现象完全一致，v1.0.5→1.0.6 升版后强制重编译才验证通过，后续 1.0.7/1.0.8 同理）；
+- WA `downloadImg` 与 BeanShell 多线程不兼容：后台线程调用会卡在解释器锁（ANR trace：`Thread-6 Blocked waiting to lock held by Thread-5`），worker 被拖死 → 最终改为「只占位、不下载」，`media_path` 预留 Phase B；
+- v1.0.4 起存在的 scheduler 线程与 worker 争抢 BeanShell 解释器锁问题：scheduler 在 `Thread.sleep(60000)` 期间持锁，worker 随机被阻塞（实测表情包/文本延迟超过 1 分钟）。v1.0.8 改为**单线程 worker + 队列 poll(60s) 空闲 tick** 后，本次实测三条消息均在 700ms 内回复。

@@ -10,10 +10,12 @@
 - 表：`messages`，保留每个会话最近 120 条，同时只取最近 N 条进入提示词（默认 16）。
 - 每条消息记录：talker、sender、是否自己、文本、时间、事件 ID。
 - 入站消息写 L0；AI 回复也写 L0（多段回复各记一条），保证上下文连续。
+- 图片/表情包消息以占位文本（`[图片]` / `[表情包]`）写入 L0，`media_path` 不落库（schema v1 不变）；模型只能看到占位标记，看不到画面。
 
 ### L1 情景记忆（Episodic Memory）
 - 表：`memories`，字段：contact_id、kind（fact/preference/event/promise/relation/other）、text、importance(1-10)、tags、source、confidence、created_at、last_access_at、access_count。
 - 由"巩固任务"从对话中抽取；也允许 AI 在聊天中通过 `memory_save` 主动写入。
+- 纯占位消息（文本只有 `[图片]` / `[表情包]` 等）**不参与 L1 记忆提取**，避免把占位或编造的画面当成长期事实；它们仍进入对话上下文。
 - 检索打分：
   ```
   score = 0.45 * 关键词相关(中文单字+二元组/英文单词 Jaccard)
@@ -99,10 +101,11 @@
 5. 关系摘要（L2）
 6. 相关记忆（L1，带日期/类型）
 7. 工具列表与输出协议
-8. 回复风格要求（简短、口语化、不暴露 AI、拒绝越界请求）
-9. 当前时间
+8. **本条消息的媒体说明**（仅当本条是图片/表情包：系统只有占位标记、看不到画面、禁止编造细节）
+9. 回复风格要求（简短、口语化、不暴露 AI、拒绝越界请求）
+10. 当前时间
 
-历史消息作为对话消息传入（群聊带发送者昵称），再附当前消息。
+历史消息作为对话消息传入（群聊带发送者昵称），再附当前消息；历史中的图片/表情包同样以占位文本出现。
 
 ## 6. 数据管理
 
@@ -113,3 +116,12 @@
   ```bash
   adb shell run-as com.wechatai.app cat databases/wechatai.db > wechatai.db
   ```
+
+## 7. 多模态（Phase B，未实现）
+
+Phase A 只把图片/表情包标记成占位文本，模型看不到画面，也**不下载图片**（WA `downloadImg` 与 BeanShell 多线程不兼容）。Phase B 计划：
+1. 插件只上报图片的 md5/bigImgUrl/key 等字符串（不调用 WA 下载 API）；
+2. App 侧用这些信息自行下载图片并做 AES 解密，得到可用的图片字节；
+3. 把图片交给**用户提供的视觉模型**（OpenAI 兼容 `image_url` / Anthropic / Gemini），扩展 `LlmMessage` 为多模态内容，`ProviderConfig` 增加视觉 Provider 或独立视觉模型配置。
+
+DeepSeek `deepseek-chat` 不支持图片。Phase B 需要用户明确提供视觉 API 并同意图片上传，未实现前不会上传任何图片到第三方。

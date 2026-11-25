@@ -14,7 +14,7 @@
 {
   "ok": true,
   "name": "WeChatAI",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "protocol": 1,
   "engine": "ready",
   "paused": false,
@@ -67,7 +67,7 @@
 {
   "protocol": 1,
   "event_id": "evt-1763900000123-8891",
-  "plugin_version": "1.0.0",
+  "plugin_version": "1.0.8",
   "host": {
     "ver_name": "8.0.71",
     "ver_code": 3080,
@@ -91,6 +91,43 @@
   "extra": {"group_name": "产品群", "member_count": 42}
 }
 ```
+
+### 3.1 图片 / 表情包消息（可选字段，向后兼容）
+
+插件 **v1.0.8** 起，图片与表情包也会作为事件上报。`message` 增加两个**可选**字段（Phase A 当前只发送 `msg_type`，`media_path` 暂不产生，见下）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `msg_type` | string | `text`（默认，缺省视为文本）| `image` | `emoji`；未知值 App 一律按 `text` 处理 |
+| `media_path` | string | 预留给以后的图片传输（Phase B）；**Phase A 插件不下载图片，因此暂不会出现该字段**，App 解析为可选 |
+
+图片消息示例：
+
+```json
+{
+  "message": {
+    "msg_id": 8892,
+    "talker": "wxid_friend",
+    "sender": "wxid_friend",
+    "sender_name": "张三",
+    "is_group": false,
+    "is_at_me": false,
+    "text": "[图片]",
+    "msg_type": "image",
+    "media_path": "/data/user/0/com.tencent.mm/cache/wcai_img_<md5>.jpg",
+    "create_time": 1763900000000
+  }
+}
+```
+
+规则与兼容性：
+
+- `text` 仍是必填字段：图片固定为 `[图片]`、表情包固定为 `[表情包]`，App 把它当作普通消息文本走完整链路（L0/记忆/人格/提示词）。
+- 表情包没有可读取画面内容的接口，事件里**只有占位标记**，不伪造内容。
+- **Phase A 不下载图片**：WA 的 `downloadImg` 在 BeanShell 多线程环境下会永久阻塞（后台线程会卡在解释器锁上，worker 被拖死，甚至触发 ANR），因此 v1.0.8 只上报类型/占位；Phase B 将改用「插件上报 md5/bigImgUrl/key 字符串 → App 侧下载 + AES 解密」等不经过 WA 下载 API 的方案。
+- `history` 中的图片/表情包同样归一化为 `[图片]` / `[表情包]`，不会出现微信原始 XML；语音/文件等历史直接跳过。
+- 旧 App 会忽略 `msg_type`/`media_path`，且占位文本天然满足 `text required` 校验；旧插件不带 `msg_type` 时新 App 按 `text` 处理；`protocol` 仍为 **1**。
+- Phase A 不传图片二进制、不做多模态；Phase B（视觉模型）再扩展 `LlmMessage` 与 `ProviderConfig`。
 
 成功响应：
 
@@ -133,7 +170,7 @@
 
 ## 4. POST /v1/heartbeat（可选）
 
-插件每 10 分钟上报一次：`{"login_wxid":"...","plugin_version":"1.0.0","host_ver":"8.0.71","last_event_at":...}`，用于 App 展示"插件在线"。
+插件每 10 分钟上报一次：`{"login_wxid":"...","plugin_version":"1.0.8","host_ver":"8.0.71","last_event_at":...}`，用于 App 展示"插件在线"。
 
 ## 5. 错误码
 
