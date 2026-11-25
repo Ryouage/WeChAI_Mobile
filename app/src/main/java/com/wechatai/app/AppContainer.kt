@@ -10,6 +10,7 @@ import com.wechatai.app.core.bridge.LocalHttpServer
 import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.llm.UrlConnectionTransport
 import com.wechatai.app.core.media.ImageMediaResolver
+import com.wechatai.app.core.media.LlmVisionDescriber
 import com.wechatai.app.core.media.MediaCache
 import com.wechatai.app.core.model.ChatEvent
 import com.wechatai.app.data.WeChatAiDb
@@ -61,7 +62,9 @@ class AppContainer(val context: Context) {
     val db = WeChatAiDb(context)
     val settings = SettingsRepository(context)
     val transport = UrlConnectionTransport()
-    val engine = AgentEngine(db, Clock.SYSTEM, transport)
+    // Phase B2：视觉模型（图片理解）；未配置时引擎自动回落 Phase A 占位提示词
+    val visionDescriber = LlmVisionDescriber(transport)
+    val engine = AgentEngine(db, Clock.SYSTEM, transport, visionDescriber) { msg -> log("INFO", msg) }
     // Phase B1：图片接收缓存（App 私有 cacheDir，失败不阻塞主流程）
     val mediaCache = MediaCache(File(context.cacheDir, "media"))
     val mediaResolver = ImageMediaResolver(mediaCache)

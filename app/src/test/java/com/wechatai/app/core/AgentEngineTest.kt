@@ -6,12 +6,15 @@ import com.wechatai.app.core.config.AgentConfig
 import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.config.ProviderConfig
 import com.wechatai.app.core.config.ToolPermissions
+import com.wechatai.app.core.config.VisionConfig
+import com.wechatai.app.core.media.ImageDescriber
 import com.wechatai.app.core.llm.HttpResponse
 import com.wechatai.app.core.memory.InMemoryAgentStore
 import com.wechatai.app.core.model.ChatEvent
 import com.wechatai.app.core.model.HistoryItem
 import com.wechatai.app.core.model.MemoryItem
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -191,6 +194,77 @@ class AgentEngineTest {
         val lastRequest = transport.requests.last()
         assertTrue(lastRequest.contains("[图片]"))
         assertTrue(lastRequest.contains("不要编造"))
+    }
+
+    private fun visionSettings(): AppSettings = settings().copy(
+        vision = VisionConfig(
+            enabled = true,
+            consent = true,
+            provider = ProviderConfig(
+                type = ProviderConfig.TYPE_OPENAI,
+                name = "Vision",
+                baseUrl = "http://vision.local/v1",
+                apiKey = "vk",
+                model = "vl",
+            ),
+        )
+    )
+
+    @Test
+    fun imageEventWithVisionInjectsDescriptionIntoPrompt() {
+        val store = InMemoryAgentStore()
+        val transport = ScriptedTransport()
+        transport.responder = ScriptedTransport.Responder { _, _ ->
+            ScriptedTransport.openAiText("{\"type\":\"reply\",\"text\":\"这只猫好可爱\"}")
+        }
+        val engine = AgentEngine(
+            store, Clock { 1_700_000_100_000L }, transport,
+            ImageDescriber { _, _ -> "一只橘猫趴在窗台上" },
+        )
+        val reply = engine.handleEvent(imageEvent(), visionSettings())
+        assertEquals("reply", reply.action)
+        val request = transport.requests.last()
+        assertTrue("视觉识别结果应进入提示词", request.contains("一只橘猫趴在窗台上"))
+        assertTrue("提示词应说明视觉模型", request.contains("视觉模型"))
+    }
+
+    @Test
+    fun imageEventWithoutVisionKeepsPlaceholderAndSkipsDescriber() {
+        val store = InMemoryAgentStore()
+        val transport = ScriptedTransport()
+        transport.responder = ScriptedTransport.Responder { _, _ ->
+            ScriptedTransport.openAiText("{\"type\":\"reply\",\"text\":\"图片收到\"}")
+        }
+        var called = false
+        val engine = AgentEngine(
+            store, Clock { 1_700_000_100_000L }, transport,
+            ImageDescriber { _, _ ->
+                called = true
+                "不应调用"
+            },
+        )
+        val reply = engine.handleEvent(imageEvent(), settings())
+        assertEquals("reply", reply.action)
+        assertFalse("视觉未配置时不应调用描述器", called)
+        val request = transport.requests.last()
+        assertTrue("未配置视觉时仍用占位提示", request.contains("看不到"))
+        assertFalse(request.contains("不应调用"))
+    }
+
+    @Test
+    fun imageEventVisionFailureFallsBackToPlaceholder() {
+        val store = InMemoryAgentStore()
+        val transport = ScriptedTransport()
+        transport.responder = ScriptedTransport.Responder { _, _ ->
+            ScriptedTransport.openAiText("{\"type\":\"reply\",\"text\":\"图片收到\"}")
+        }
+        val engine = AgentEngine(
+            store, Clock { 1_700_000_100_000L }, transport,
+            ImageDescriber { _, _ -> null },
+        )
+        val reply = engine.handleEvent(imageEvent(), visionSettings())
+        assertEquals("reply", reply.action)
+        assertTrue("视觉失败时回落占位提示", transport.requests.last().contains("看不到"))
     }
 
     @Test

@@ -53,6 +53,36 @@ data class ProviderConfig(
     }
 }
 
+/** 视觉模型配置（图片理解，如 DeepSeek 官方 deepseek-flash） */
+data class VisionConfig(
+    val enabled: Boolean = false,
+    val consent: Boolean = false, // 用户明确同意把图片上传到第三方视觉 API
+    val provider: ProviderConfig = ProviderConfig(name = "", baseUrl = "", apiKey = "", model = "", type = ProviderConfig.TYPE_OPENAI),
+    val maxTokens: Int = 900, // deepseek-flash 有 reasoning，过小会导致 content 为空
+    val timeoutMs: Long = 60_000L,
+) {
+    fun isConfigured(): Boolean = enabled && consent && provider.isConfigured()
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("enabled", enabled); put("consent", consent); put("provider", provider.toJson())
+        put("maxTokens", maxTokens); put("timeoutMs", timeoutMs)
+    }
+
+    companion object {
+        /** 缺失 provider 字段时的空白默认配置（未配置状态） */
+        private fun defaultProvider(): ProviderConfig =
+            ProviderConfig(name = "", baseUrl = "", apiKey = "", model = "", type = ProviderConfig.TYPE_OPENAI)
+
+        fun fromJson(o: JSONObject): VisionConfig = VisionConfig(
+            enabled = o.optBoolean("enabled", false),
+            consent = o.optBoolean("consent", false),
+            provider = o.optJSONObject("provider")?.let { ProviderConfig.fromJson(it) } ?: defaultProvider(),
+            maxTokens = o.optInt("maxTokens", 900),
+            timeoutMs = o.optLong("timeoutMs", 60_000L),
+        )
+    }
+}
+
 /** 智能体行为配置 */
 data class AgentConfig(
     val agentName: String = "小满",
@@ -184,6 +214,7 @@ data class BridgeConfig(
 /** App 全量设置 */
 data class AppSettings(
     val provider: ProviderConfig = ProviderConfig(),
+    val vision: VisionConfig = VisionConfig(),
     val agent: AgentConfig = AgentConfig(),
     val tools: ToolPermissions = ToolPermissions(),
     val search: SearchConfig = SearchConfig(),
@@ -194,7 +225,8 @@ data class AppSettings(
     val autoStart: Boolean = true,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
-        put("provider", provider.toJson()); put("agent", agent.toJson()); put("tools", tools.toJson())
+        put("provider", provider.toJson()); put("vision", vision.toJson())
+        put("agent", agent.toJson()); put("tools", tools.toJson())
         put("search", search.toJson()); put("bridge", bridge.toJson()); put("triggers", triggers.toJson())
         put("paused", paused); put("setupCompleted", setupCompleted); put("autoStart", autoStart)
     }
@@ -202,6 +234,7 @@ data class AppSettings(
     companion object {
         fun fromJson(o: JSONObject): AppSettings = AppSettings(
             provider = ProviderConfig.fromJson(o.optJSONObject("provider") ?: JSONObject()),
+            vision = VisionConfig.fromJson(o.optJSONObject("vision") ?: JSONObject()),
             agent = AgentConfig.fromJson(o.optJSONObject("agent") ?: JSONObject()),
             tools = ToolPermissions.fromJson(o.optJSONObject("tools") ?: JSONObject()),
             search = SearchConfig.fromJson(o.optJSONObject("search") ?: JSONObject()),

@@ -18,12 +18,15 @@ data class PromptContext(
     /** 本条消息类型：text | image | emoji（Phase A 非文本只有占位标记） */
     val msgType: String = "text",
     val mediaPath: String? = null,
+    /** 视觉模型对本条图片的识别结果（非空表示模型「看得到」画面） */
+    val imageDescription: String? = null,
 )
 
 object PromptBuilder {
 
     private const val MAX_SELF_NARRATIVE = 1400
     private const val MAX_MEMORY_CHARS = 1800
+    private const val MAX_IMAGE_DESC = 800
 
     fun buildSystem(
         config: AgentConfig,
@@ -107,13 +110,22 @@ object PromptBuilder {
 
         if (ctx.msgType != "text") {
             sb.append("## 本条消息的媒体说明\n")
-            when (ctx.msgType) {
-                "image" -> sb.append("对方刚发来的是一条图片消息。系统只给你占位标记「[图片]」，你并没有拿到图片本身，看不到画面、人物、文字或任何细节。\n")
-                "emoji" -> sb.append("对方刚发来的是一条微信表情包消息。系统只给你占位标记「[表情包]」，你无法读取表情包的画面和含义。\n")
+            val hasVisionDesc = ctx.msgType == "image" && !ctx.imageDescription.isNullOrBlank()
+            when {
+                hasVisionDesc -> {
+                    sb.append("对方刚发来一张图片，你通过视觉模型看到了画面内容：\n")
+                    sb.append(ctx.imageDescription!!.trim().take(MAX_IMAGE_DESC)).append('\n')
+                    sb.append("- 你可以自然回应画面里的内容，但只能依据上面的识别结果，不要编造识别结果之外的细节。\n")
+                    sb.append("- 识别结果可能不完整或不确定；看不清的就坦率说看不清，不要假装看到了。\n\n")
+                }
+                ctx.msgType == "image" -> sb.append("对方刚发来的是一条图片消息。系统只给你占位标记「[图片]」，你并没有拿到图片本身，看不到画面、人物、文字或任何细节。\n")
+                ctx.msgType == "emoji" -> sb.append("对方刚发来的是一条微信表情包消息。系统只给你占位标记「[表情包]」，你无法读取表情包的画面和含义。\n")
                 else -> sb.append("对方刚发来的是一条非文本消息，系统只给了占位标记。\n")
             }
-            sb.append("- 不要编造图片/表情包里的内容、物体、文字或情绪细节，也不要假装自己看到了。\n")
-            sb.append("- 可以自然回应（例如表示收到、顺着当前话题接一句、或请对方用文字说说），保持你平时的语气。\n\n")
+            if (!hasVisionDesc) {
+                sb.append("- 不要编造图片/表情包里的内容、物体、文字或情绪细节，也不要假装自己看到了。\n")
+                sb.append("- 可以自然回应（例如表示收到、顺着当前话题接一句、或请对方用文字说说），保持你平时的语气。\n\n")
+            }
         }
 
         sb.append("## 输出格式（必须严格遵守）\n")

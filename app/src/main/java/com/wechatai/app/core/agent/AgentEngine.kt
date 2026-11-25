@@ -9,6 +9,7 @@ import com.wechatai.app.core.llm.LlmRequest
 import com.wechatai.app.core.llm.LlmResponse
 import com.wechatai.app.core.llm.LlmTransport
 import com.wechatai.app.core.llm.UrlConnectionTransport
+import com.wechatai.app.core.media.ImageDescriber
 import com.wechatai.app.core.memory.AgentStore
 import com.wechatai.app.core.memory.MemoryRetrieval
 import com.wechatai.app.core.model.AgentReply
@@ -39,6 +40,10 @@ class AgentEngine(
     private val store: AgentStore,
     private val clock: Clock = Clock.SYSTEM,
     private val transport: LlmTransport = UrlConnectionTransport(),
+    /** 视觉模型描述器（未配置/为空时图片消息走 Phase A 占位提示词） */
+    private val visionDescriber: ImageDescriber? = null,
+    /** 运行日志回调（由 AppContainer 注入，写 App 运行日志） */
+    private val logger: ((String) -> Unit)? = null,
 ) {
     private val toolRegistry = ToolRegistry(store)
     val consolidator: Consolidator = Consolidator(store, clock, transport)
@@ -99,6 +104,7 @@ class AgentEngine(
         val memQuery = (event.text + " " + history.takeLast(3).joinToString(" ") { it.text }).take(600)
         val memories = MemoryRetrieval.retrieve(store, contactId, memQuery, settings.agent.memoryTopK, now)
         val toolDocs = toolRegistry.toolDocs(settings.tools, false)
+        val imageDescription = resolveImageDescription(event, settings)
         val systemPrompt = PromptBuilder.buildSystem(
             config = settings.agent,
             agentName = agentName,
@@ -116,6 +122,7 @@ class AgentEngine(
                 loginWxid = event.loginWxid,
                 msgType = event.msgType,
                 mediaPath = event.mediaPath,
+                imageDescription = imageDescription,
             ),
             maxToolRounds = settings.agent.maxToolRounds,
         )
@@ -279,6 +286,28 @@ class AgentEngine(
             ),
             settings.agent.maxToolRounds,
         )
+    }
+
+    /** 图片消息 + 视觉模型已配置 + 本地图片存在时，调用视觉 API 生成描述；任何失败返回 null（回落占位） */
+    private fun resolveImageDescription(event: ChatEvent, settings: AppSettings): String? {
+        if (event.msgType != ChatEvent.MSG_TYPE_IMAGE) return null
+        if (!settings.vision.isConfigured()) return null
+        val path = event.mediaPath
+        if (path.isNullOrBlank()) return null
+        val describer = visionDescriber ?: return null
+        return try {
+            val desc = describer.describe(path, settings.vision)
+            if (desc.isNullOrBlank()) {
+                logger?.invoke("视觉识别失败（回落占位）")
+                null
+            } else {
+                logger?.invoke("视觉识别成功: " + desc.take(100))
+                desc
+            }
+        } catch (e: Exception) {
+            logger?.invoke("视觉识别异常: " + (e.message ?: "unknown"))
+            null
+        }
     }
 
     private fun clientFor(settings: AppSettings): LlmClient {

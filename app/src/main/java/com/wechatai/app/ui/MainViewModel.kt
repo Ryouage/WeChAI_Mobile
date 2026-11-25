@@ -8,6 +8,7 @@ import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.llm.LlmClientFactory
 import com.wechatai.app.core.llm.LlmMessage
 import com.wechatai.app.core.llm.LlmRequest
+import com.wechatai.app.core.media.LlmVisionDescriber
 import com.wechatai.app.core.memory.AgentStore
 import com.wechatai.app.core.memory.StoreStats
 import com.wechatai.app.core.model.ChatEvent
@@ -162,6 +163,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _testState.value = result
         }
     }
+
+    /** 视觉连通性测试：写入 1 张内联测试 PNG，调用视觉模型要求描述 */
+    fun testVisionConnection() {
+        val cfg = settings.value.vision
+        if (!cfg.isConfigured()) {
+            _testState.value = TestState(false, false, "请先启用视觉模型、勾选同意上传图片，并填写视觉接口/Key/模型")
+            return
+        }
+        _testState.value = TestState(true)
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val f = java.io.File(app.cacheDir, "vision_test.png")
+                    f.writeBytes(java.util.Base64.getDecoder().decode(VISION_TEST_IMAGE_B64))
+                    val t0 = System.currentTimeMillis()
+                    val desc = LlmVisionDescriber(container.transport).describe(f.absolutePath, cfg)
+                    f.delete()
+                    if (desc.isNullOrBlank()) TestState(false, false, "视觉测试失败：模型未返回描述")
+                    else TestState(false, true, "视觉连接成功 · " + (System.currentTimeMillis() - t0) + "ms · " + desc.take(60))
+                } catch (e: Exception) {
+                    TestState(false, false, "视觉连接失败: " + (e.message ?: e.javaClass.simpleName))
+                }
+            }
+            _testState.value = result
+        }
+    }
+
+    private val VISION_TEST_IMAGE_B64 =
+        "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgCAIAAABt+uBvAAAAo0lEQVR42u3aQQ0AMAgDQETgXxleQMGeS0i4pgKaezcqc1WXzakABAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAjQs/05gAABAgQIECBAgAABAgQIECBAgAABAgQIECBAgAABAgQIECBAgAABcqACBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBAgQIECAAAECBOgg0ABYtXaVTXIOOgAAAABJRU5ErkJggg=="
 
     fun sendSimulator(input: String) {
         val text = input.trim()

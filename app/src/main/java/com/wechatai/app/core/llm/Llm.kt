@@ -9,7 +9,14 @@ import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
 
-data class LlmMessage(val role: String, val content: String) {
+/** 多模态图片：base64 直传（不含 data: 前缀），不做截断 */
+data class LlmImage(val base64: String, val mime: String = "image/jpeg")
+
+data class LlmMessage(
+    val role: String,
+    val content: String,
+    val images: List<LlmImage> = emptyList(),
+) {
     companion object {
         const val SYSTEM = "system"
         const val USER = "user"
@@ -122,7 +129,7 @@ class OpenAiCompatibleClient(
         if (req.system.isNotBlank()) {
             messages.put(JSONObject().put("role", "system").put("content", req.system))
         }
-        req.messages.forEach { messages.put(JSONObject().put("role", it.role).put("content", it.content)) }
+        req.messages.forEach { messages.put(JSONObject().put("role", it.role).put("content", contentOf(it))) }
         val body = JSONObject().apply {
             put("model", provider.model)
             put("messages", messages)
@@ -157,6 +164,22 @@ class OpenAiCompatibleClient(
         )
     }
 
+    /** 无图时保持纯字符串 content；有图时改为 OpenAI 多模态块数组 */
+    private fun contentOf(m: LlmMessage): Any {
+        if (m.images.isEmpty()) return m.content
+        val parts = JSONArray()
+        if (m.content.isNotBlank()) {
+            parts.put(JSONObject().put("type", "text").put("text", m.content))
+        }
+        m.images.forEach { img ->
+            parts.put(
+                JSONObject().put("type", "image_url")
+                    .put("image_url", JSONObject().put("url", "data:${img.mime};base64,${img.base64}"))
+            )
+        }
+        return parts
+    }
+
     private fun endpoint(): String {
         val base = provider.baseUrl.trim().trimEnd('/')
         return if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
@@ -177,9 +200,9 @@ class AnthropicClient(
         var first = true
         for (m in merged) {
             if (first && m.role != LlmMessage.USER) {
-                messages.put(JSONObject().put("role", "user").put("content", m.content))
+                messages.put(JSONObject().put("role", "user").put("content", contentOf(m)))
             } else {
-                messages.put(JSONObject().put("role", if (m.role == LlmMessage.ASSISTANT) "assistant" else "user").put("content", m.content))
+                messages.put(JSONObject().put("role", if (m.role == LlmMessage.ASSISTANT) "assistant" else "user").put("content", contentOf(m)))
             }
             first = false
         }
@@ -223,12 +246,29 @@ class AnthropicClient(
             if (m.role == LlmMessage.SYSTEM) continue
             val last = out.lastOrNull()
             if (last != null && roleGroup(last.role) == roleGroup(m.role)) {
-                out[out.size - 1] = last.copy(content = last.content + "\n" + m.content)
+                out[out.size - 1] = last.copy(
+                    content = last.content + "\n" + m.content,
+                    images = last.images + m.images,
+                )
             } else {
                 out.add(m)
             }
         }
         return out
+    }
+
+    /** 无图时保持纯字符串 content；有图时改为 Anthropic image/text 块数组 */
+    private fun contentOf(m: LlmMessage): Any {
+        if (m.images.isEmpty()) return m.content
+        val blocks = JSONArray()
+        m.images.forEach { img ->
+            blocks.put(
+                JSONObject().put("type", "image")
+                    .put("source", JSONObject().put("type", "base64").put("media_type", img.mime).put("data", img.base64))
+            )
+        }
+        if (m.content.isNotBlank()) blocks.put(JSONObject().put("type", "text").put("text", m.content))
+        return blocks
     }
 
     private fun roleGroup(role: String) = if (role == LlmMessage.ASSISTANT) "assistant" else "user"
@@ -253,7 +293,7 @@ class GeminiClient(
             val role = if (m.role == LlmMessage.ASSISTANT) "model" else "user"
             contents.put(
                 JSONObject().put("role", role)
-                    .put("parts", JSONArray().put(JSONObject().put("text", m.content)))
+                    .put("parts", partsOf(m))
             )
         }
         if (contents.length() == 0) contents.put(
@@ -298,12 +338,29 @@ class GeminiClient(
             if (m.role == LlmMessage.SYSTEM) continue
             val last = out.lastOrNull()
             if (last != null && roleGroup(last.role) == roleGroup(m.role)) {
-                out[out.size - 1] = last.copy(content = last.content + "\n" + m.content)
+                out[out.size - 1] = last.copy(
+                    content = last.content + "\n" + m.content,
+                    images = last.images + m.images,
+                )
             } else {
                 out.add(m)
             }
         }
         return out
+    }
+
+    /** 无图时保持 [{text: content}]；有图时 inline_data parts + text part */
+    private fun partsOf(m: LlmMessage): JSONArray {
+        val parts = JSONArray()
+        if (m.images.isEmpty()) {
+            parts.put(JSONObject().put("text", m.content))
+            return parts
+        }
+        m.images.forEach { img ->
+            parts.put(JSONObject().put("inline_data", JSONObject().put("mime_type", img.mime).put("data", img.base64)))
+        }
+        if (m.content.isNotBlank()) parts.put(JSONObject().put("text", m.content))
+        return parts
     }
 
     private fun roleGroup(role: String) = if (role == LlmMessage.ASSISTANT) "assistant" else "user"

@@ -197,6 +197,9 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
         val settingsJson = cfg.toJson()
         settingsJson.put("provider", cfg.provider.toJson().also { it.put("apiKey", maskKey(cfg.provider.apiKey)) })
         settingsJson.put("bridge", cfg.bridge.toJson().also { it.put("token", maskKey(cfg.bridge.token)) })
+        settingsJson.put("vision", cfg.vision.toJson().also { v ->
+            v.put("provider", cfg.vision.provider.toJson().also { it.put("apiKey", maskKey(cfg.vision.provider.apiKey)) })
+        })
         val persona = container.db.getPersona()
         val attitudes = org.json.JSONArray()
         container.db.listAttitudes().forEach { a ->
