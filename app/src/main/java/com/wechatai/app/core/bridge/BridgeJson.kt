@@ -42,6 +42,12 @@ object BridgeJson {
         }
         if (text.isBlank()) throw BadRequest("text required")
         val mediaPath = message.optString("media_path", "").trim().ifEmpty { null }
+        // Phase B1：插件可选上报的图片载荷（缺失/空白视为 null；超长按协议上限丢弃）
+        val imageMd5 = message.optString("image_md5", "").trim().ifEmpty { null }?.takeIf { it.length <= 128 }
+        val imageUrl = message.optString("image_url", "").trim().ifEmpty { null }?.takeIf { it.length <= 4096 }
+        val imageKey = message.optString("image_key", "").trim().ifEmpty { null }?.takeIf { it.length <= 128 }
+        val imageB64 = message.optString("image_b64", "").trim().ifEmpty { null }?.takeIf { it.length <= 1_600_000 }
+        val imageMime = message.optString("image_mime", "").trim().ifEmpty { null }
         val historyArr = root.optJSONArray("history")
         val history = ArrayList<HistoryItem>()
         if (historyArr != null) {
@@ -78,6 +84,11 @@ object BridgeJson {
             loginWxid = if (host != null && host.has("login_wxid")) host.optString("login_wxid") else null,
             msgType = msgType,
             mediaPath = mediaPath,
+            imageMd5 = imageMd5,
+            imageUrl = imageUrl,
+            imageKey = imageKey,
+            imageB64 = imageB64,
+            imageMime = imageMime,
         )
     }
 

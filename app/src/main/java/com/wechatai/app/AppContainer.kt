@@ -9,6 +9,9 @@ import com.wechatai.app.core.bridge.HttpResponseData
 import com.wechatai.app.core.bridge.LocalHttpServer
 import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.llm.UrlConnectionTransport
+import com.wechatai.app.core.media.ImageMediaResolver
+import com.wechatai.app.core.media.MediaCache
+import com.wechatai.app.core.model.ChatEvent
 import com.wechatai.app.data.WeChatAiDb
 import com.wechatai.app.data.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
@@ -19,6 +22,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.ArrayDeque
 import java.util.Date
@@ -46,6 +50,10 @@ data class EngineState(
     val consolidations: Int = 0,
     val reflections: Int = 0,
     val lastError: String? = null,
+    val lastMediaAt: Long = 0L,
+    val lastMediaPath: String = "",
+    val lastMediaBytes: Int = 0,
+    val lastMediaOk: Boolean = false,
 )
 
 /** 应用级依赖容器：数据库、设置、引擎、桥接服务、日志 */
@@ -54,6 +62,9 @@ class AppContainer(val context: Context) {
     val settings = SettingsRepository(context)
     val transport = UrlConnectionTransport()
     val engine = AgentEngine(db, Clock.SYSTEM, transport)
+    // Phase B1：图片接收缓存（App 私有 cacheDir，失败不阻塞主流程）
+    val mediaCache = MediaCache(File(context.cacheDir, "media"))
+    val mediaResolver = ImageMediaResolver(mediaCache)
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _state = MutableStateFlow(EngineState())
@@ -130,6 +141,34 @@ class AppContainer(val context: Context) {
     }
 
     fun handlePluginEvent(eventJson: JSONObject): JSONObject = BridgeController(this).handlePluginEvent(eventJson)
+
+    /** 解析事件里的图片 base64 并写入私有缓存：成功返回本地绝对路径，失败返回 null（回落占位） */
+    fun resolveMedia(event: ChatEvent): String? {
+        val stored = try {
+            mediaResolver.resolve(event)
+        } catch (e: Exception) {
+            null
+        }
+        if (stored != null) {
+            updateState {
+                it.copy(
+                    lastMediaAt = System.currentTimeMillis(),
+                    lastMediaPath = stored.path,
+                    lastMediaBytes = stored.bytes,
+                    lastMediaOk = true,
+                )
+            }
+            log("INFO", "图片缓存成功: " + stored.path + " · " + stored.bytes + "B · " + stored.ext)
+            return stored.path
+        }
+        if (event.msgType == ChatEvent.MSG_TYPE_IMAGE && !event.imageB64.isNullOrBlank()) {
+            updateState {
+                it.copy(lastMediaAt = System.currentTimeMillis(), lastMediaPath = "", lastMediaBytes = 0, lastMediaOk = false)
+            }
+            log("WARN", "图片缓存失败（回落占位）")
+        }
+        return null
+    }
 
     fun scheduleConsolidation(talker: String, displayName: String) {
         val cfg = settings.current()

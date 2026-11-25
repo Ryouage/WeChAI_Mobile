@@ -8,6 +8,7 @@ import com.wechatai.app.core.bridge.HttpRouter
 import com.wechatai.app.core.config.PluginTriggerConfig
 import com.wechatai.app.core.util.Json
 import org.json.JSONObject
+import java.net.URLDecoder
 
 /** 桥接路由：鉴权、限频、事件处理、状态查询 */
 class BridgeController(private val container: AppContainer) : HttpRouter {
@@ -22,6 +23,7 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
         return when {
             request.method == "GET" && request.path == "/v1/ping" -> json(200, ping())
             request.method == "GET" && request.path == "/v1/plugin/config" -> json(200, pluginConfig())
+            BuildConfig.DEBUG && request.method == "GET" && request.path == "/v1/debug/logs" -> json(200, debugLogs(request.query))
             request.method == "POST" && request.path == "/v1/event" -> handleEventBody(request.body)
             request.method == "POST" && request.path == "/v1/heartbeat" -> handleHeartbeat(request.body)
             request.method == "GET" && (request.path == "/" || request.path == "/health") -> {
@@ -104,10 +106,13 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
         if (!container.allowRate(talker, trigger.rateLimitPerMin)) return skip("rate_limited")
         return try {
             val event = BridgeJson.parseEvent(eventJson.toString())
+            // Phase B1：先把图片载荷落到私有缓存，成功则把本地路径交给引擎（失败保持 null 走占位）
+            val resolved = container.resolveMedia(event)
+            val inbound = if (resolved != null) event.copy(mediaPath = resolved) else event
             synchronized(container.contactLock(talker)) {
                 val start = System.currentTimeMillis()
-                container.log("INFO", "收到消息: " + event.senderName + " → " + event.text.take(60))
-                val reply = container.engine.handleEvent(event, cfg)
+                container.log("INFO", "收到消息: " + inbound.senderName + " → " + inbound.text.take(60))
+                val reply = container.engine.handleEvent(inbound, cfg)
                 val latency = System.currentTimeMillis() - start
                 when (reply.action) {
                     "reply" -> {
@@ -115,7 +120,7 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
                             it.copy(lastEventAt = System.currentTimeMillis(), lastReplyAt = System.currentTimeMillis(), lastLatencyMs = latency)
                         }
                         container.log("INFO", "回复(" + reply.provider + "/" + reply.model + ", " + latency + "ms): " + reply.parts.joinToString(" ").take(80))
-                        container.scheduleConsolidation(talker, event.senderName)
+                        container.scheduleConsolidation(talker, inbound.senderName)
                         BridgeJson.replyResponse(reply)
                     }
                     "skip" -> skip(reply.reason ?: "skipped")
@@ -158,6 +163,35 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
         }
     }
 
+    /** debug：最近日志（可带 limit 参数，默认 100，范围 1..500） */
+    private fun debugLogs(query: String): JSONObject {
+        val limit = queryParam(query, "limit")?.toIntOrNull()?.coerceIn(1, 500) ?: 100
+        val all = container.logs()
+        val logs = org.json.JSONArray()
+        for (i in (all.size - limit).coerceAtLeast(0) until all.size) {
+            val e = all[i]
+            logs.put(JSONObject().put("time", e.time).put("level", e.level).put("message", e.message))
+        }
+        return JSONObject().put("ok", true).put("total", all.size).put("logs", logs)
+    }
+
+    /** 读取原始 query 串里的参数（HTTP 层不解析 query） */
+    private fun queryParam(query: String, key: String): String? {
+        if (query.isBlank()) return null
+        for (part in query.split("&")) {
+            val idx = part.indexOf('=')
+            val k = if (idx >= 0) part.substring(0, idx) else part
+            if (k != key) continue
+            val v = if (idx >= 0) part.substring(idx + 1) else ""
+            return try {
+                URLDecoder.decode(v, "UTF-8")
+            } catch (e: Exception) {
+                v
+            }
+        }
+        return null
+    }
+
     private fun debugState(): JSONObject {
         val cfg = container.settings.current()
         val settingsJson = cfg.toJson()
@@ -187,6 +221,7 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
             audits.put(JSONObject().put("tool", a.tool).put("ok", a.ok).put("summary", a.resultSummary))
         }
         val stats = container.db.stats()
+        val state = container.stateSnapshot()
         return JSONObject()
             .put("ok", true)
             .put("settings", settingsJson)
@@ -205,9 +240,14 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
             .put("tool_audit", audits)
             .put("evolutions", org.json.JSONArray(container.db.listEvolutions("persona", 20).map { it.reason }))
             .put("state", JSONObject()
-                .put("bridge_running", container.stateSnapshot().bridgeRunning)
-                .put("port", container.stateSnapshot().port)
-                .put("plugin_last_seen", container.stateSnapshot().pluginLastSeenAt))
+                .put("bridge_running", state.bridgeRunning)
+                .put("port", state.port)
+                .put("plugin_last_seen", state.pluginLastSeenAt))
+            .put("media", JSONObject()
+                .put("last_at", state.lastMediaAt)
+                .put("last_path", state.lastMediaPath)
+                .put("last_bytes", state.lastMediaBytes)
+                .put("last_ok", state.lastMediaOk))
     }
 
     private fun debugConsolidate(body: String): HttpResponseData {

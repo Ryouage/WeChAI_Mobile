@@ -17,6 +17,7 @@ import com.wechatai.app.core.util.Json
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -175,5 +176,99 @@ class CoreTest {
         }
         assertEquals("text", ev.msgType)
         assertEquals("你好", ev.text)
+    }
+
+    // ---------- Phase B1：图片载荷字段（image_b64 / image_mime 等，全部可选） ----------
+
+    @Test
+    fun parseImageEventCapturesImagePayloadFields() {
+        val b64 = java.util.Base64.getEncoder()
+            .encodeToString(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0x01))
+        val ev = mediaEvent {
+            put("text", "[图片]")
+            put("msg_type", "image")
+            put("image_md5", "0123456789abcdef0123456789abcdef")
+            put("image_url", "https://cdn.example.com/img/a.jpg")
+            put("image_key", "aes-key-xxx")
+            put("image_b64", b64)
+            put("image_mime", "image/jpeg")
+        }
+        assertEquals("image", ev.msgType)
+        assertEquals("0123456789abcdef0123456789abcdef", ev.imageMd5)
+        assertEquals("https://cdn.example.com/img/a.jpg", ev.imageUrl)
+        assertEquals("aes-key-xxx", ev.imageKey)
+        assertEquals(b64, ev.imageB64)
+        assertEquals("image/jpeg", ev.imageMime)
+        assertEquals(null, ev.mediaPath)
+    }
+
+    @Test
+    fun parseImageEventMissingPayloadFieldsAreNull() {
+        val ev = mediaEvent {
+            put("text", "[图片]")
+            put("msg_type", "image")
+        }
+        assertNull(ev.imageMd5)
+        assertNull(ev.imageUrl)
+        assertNull(ev.imageKey)
+        assertNull(ev.imageB64)
+        assertNull(ev.imageMime)
+
+        // 空白串同样视为缺失
+        val blank = mediaEvent {
+            put("text", "[图片]")
+            put("msg_type", "image")
+            put("image_md5", "   ")
+            put("image_b64", "")
+            put("image_mime", "  ")
+        }
+        assertNull(blank.imageMd5)
+        assertNull(blank.imageB64)
+        assertNull(blank.imageMime)
+    }
+
+    @Test
+    fun parseLegacyEventWithoutImagePayloadStillParses() {
+        val root = JSONObject()
+            .put("protocol", 1)
+            .put("event_id", "evt-legacy")
+            .put(
+                "message", JSONObject()
+                    .put("msg_id", 7)
+                    .put("talker", "wxid_old")
+                    .put("sender", "wxid_old")
+                    .put("text", "旧插件消息")
+                    .put("create_time", 1_700_000_000_000L)
+            )
+        val ev = BridgeJson.parseEvent(root.toString())
+        assertEquals("旧插件消息", ev.text)
+        assertEquals("text", ev.msgType)
+        assertNull(ev.imageB64)
+        assertNull(ev.imageMd5)
+    }
+
+    @Test
+    fun parseOversizedImagePayloadFieldsAreDropped() {
+        val ev = mediaEvent {
+            put("text", "[图片]")
+            put("msg_type", "image")
+            put("image_b64", "A".repeat(1_600_001))
+            put("image_md5", "f".repeat(129))
+            put("image_key", "k".repeat(129))
+            put("image_url", "u".repeat(4097))
+        }
+        assertNull(ev.imageB64)
+        assertNull(ev.imageMd5)
+        assertNull(ev.imageKey)
+        assertNull(ev.imageUrl)
+
+        // 恰好在上限内则保留
+        val atLimit = mediaEvent {
+            put("text", "[图片]")
+            put("msg_type", "image")
+            put("image_b64", "A".repeat(1_600_000))
+        }
+        assertNotNull(atLimit.imageB64)
+        assertEquals(1_600_000, atLimit.imageB64!!.length)
     }
 }

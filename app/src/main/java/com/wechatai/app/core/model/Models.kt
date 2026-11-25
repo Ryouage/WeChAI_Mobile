@@ -26,8 +26,18 @@ data class ChatEvent(
     val loginWxid: String? = null,
     /** 消息类型：text | image | emoji（协议 v1 可选字段，旧插件缺省为 text） */
     val msgType: String = MSG_TYPE_TEXT,
-    /** 图片在插件侧缓存目录的绝对路径（仅 image 且下载成功时存在；Phase A 不落库） */
+    /** 图片本地绝对路径：Phase B1 App 侧接收/缓存成功后写入（Phase A 为插件侧路径；不落库） */
     val mediaPath: String? = null,
+    /** 图片 MD5（32 hex，插件可选上报；B1 仅解析不落库） */
+    val imageMd5: String? = null,
+    /** 插件上报的图片 CDN 地址/key（本阶段 App 不使用，仅解析保存） */
+    val imageUrl: String? = null,
+    /** 插件上报的 AES key 字符串（本阶段 App 不使用，仅解析保存） */
+    val imageKey: String? = null,
+    /** 图片 base64（JPEG 缩略图；App 侧解码校验后写入私有缓存） */
+    val imageB64: String? = null,
+    /** 图片 MIME 类型，如 image/jpeg */
+    val imageMime: String? = null,
 ) {
     /** 参与对话的对象（私聊=对方，群聊=群） */
     val conversationId: String get() = talker
