@@ -177,7 +177,79 @@ public class Harness {
         Thread.sleep(1500);
         check("重复消息去重", host.sent.size() == before);
 
-        // 12. 卸载清理
+        // 12. Phase A：图片/表情包消息（msg_type 可选字段；Phase A 不下载图片，无 media_path）
+        // 历史里的图片消息应归一化为 [图片]，不能把微信原始 XML 喂给模型
+        MockMsg histImage = new MockMsg(1100L, "wxid_friend", "wxid_friend", false, "<msg><img cdnbigimgurl=\"x\"/></msg>", System.currentTimeMillis() - 9000L);
+        histImage.msgType = "image";
+        host.history.add(histImage);
+
+        host.sent.clear();
+        deliver(mediaMsg("wxid_friend", "wxid_friend", false, false, "image", false));
+        boolean imageReplied = waitUntil(() -> host.sent.size() >= 1, 8000);
+        check("图片消息触发自动回复", imageReplied);
+        if (imageReplied) {
+            JSONObject ev = new JSONObject(host.lastEventBody);
+            JSONObject mm = ev.getJSONObject("message");
+            check("图片事件 msg_type=image", "image".equals(mm.optString("msg_type")));
+            check("图片事件文本占位为[图片]", "[图片]".equals(mm.optString("text")));
+            check("图片事件带占位文本且不带 media_path（Phase A 不下载）",
+                mm.optString("media_path", "").length() == 0);
+            boolean histHasImage = false;
+            JSONArray hist = ev.optJSONArray("history");
+            if (hist != null) {
+                for (int i = 0; i < hist.length(); i++) {
+                    JSONObject h = hist.optJSONObject(i);
+                    if (h != null && "[图片]".equals(h.optString("text"))) histHasImage = true;
+                }
+            }
+            check("历史消息中的图片归一化为[图片]", histHasImage);
+            check("图片回复发往正确会话", "wxid_friend".equals(host.sent.get(0).talker));
+        }
+
+        // 表情包：WA 无读取表情内容接口，只打标占位
+        host.sent.clear();
+        deliver(mediaMsg("wxid_friend", "wxid_friend", false, false, "emoji", false));
+        boolean emojiReplied = waitUntil(() -> host.sent.size() >= 1, 8000);
+        check("表情包消息触发自动回复", emojiReplied);
+        if (emojiReplied) {
+            JSONObject mm = new JSONObject(host.lastEventBody).getJSONObject("message");
+            check("表情包事件 msg_type=emoji", "emoji".equals(mm.optString("msg_type")));
+            check("表情包事件文本占位为[表情包]", "[表情包]".equals(mm.optString("text")));
+            check("表情包事件不带 media_path", mm.optString("media_path", "").length() == 0);
+        }
+
+        // 群聊图片：未 @ 不触发，@ 才触发
+        host.sent.clear();
+        deliver(mediaMsg("123@chatroom", "wxid_friend", false, true, "image", false));
+        Thread.sleep(1500);
+        check("群图片未@我时不回复", host.sent.isEmpty());
+        host.sent.clear();
+        deliver(mediaMsg("123@chatroom", "wxid_friend", false, true, "image", true));
+        boolean groupImageReplied = waitUntil(() -> host.sent.size() >= 1, 8000);
+        check("群图片@我时触发回复", groupImageReplied);
+
+        // 图片消息同样走 msgId 去重
+        host.sent.clear();
+        MockMsg dupImage = mediaMsg("wxid_friend", "wxid_friend", false, false, "image", false);
+        deliver(dupImage);
+        waitUntil(() -> host.sent.size() >= 1, 8000);
+        int imageSentBefore = host.sent.size();
+        deliver(dupImage);
+        Thread.sleep(1200);
+        check("图片消息重复投递去重", host.sent.size() == imageSentBefore);
+
+        // 自己发出的图片不触发 /ai 命令，也不回复
+        host.sent.clear();
+        deliver(mediaMsg("wxid_friend", "wxid_self", true, false, "image", false));
+        Thread.sleep(1000);
+        check("自己发送的图片不触发回复", host.sent.isEmpty());
+
+        // 媒体用例之后文本链路仍正常（回归）
+        host.sent.clear();
+        deliver(msg("wxid_friend", "wxid_friend", false, false, "文本回归验证", false));
+        check("媒体用例后文本链路仍正常回复", waitUntil(() -> host.sent.size() >= 1, 8000));
+
+        // 13. 卸载清理
         interp.eval("onUnload();", interp.getNameSpace());
         check("onUnload 不抛异常且记录日志", host.logs.stream().anyMatch(l -> l.contains("已卸载")));
 
@@ -192,6 +264,14 @@ public class Harness {
 
     static MockMsg msg(String talker, String sender, boolean send, boolean group, String content, boolean atMe) {
         MockMsg m = new MockMsg(++msgIdSeq, talker, sender, send, content, System.currentTimeMillis());
+        m.groupChat = group;
+        m.atMe = atMe;
+        return m;
+    }
+
+    static MockMsg mediaMsg(String talker, String sender, boolean send, boolean group, String type, boolean atMe) {
+        MockMsg m = new MockMsg(++msgIdSeq, talker, sender, send, "", System.currentTimeMillis());
+        m.msgType = type;
         m.groupChat = group;
         m.atMe = atMe;
         return m;

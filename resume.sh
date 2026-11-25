@@ -52,13 +52,15 @@ echo "\n[1/3] 构建 APK + 单元测试 ..."
 echo "\n[2/3] 打包 WAuxiliary 插件 ..."
 python tools/build_plugin.py || { echo "!! 插件打包失败"; exit 1; }
 mkdir -p dist
-cp -f app/build/outputs/apk/debug/app-debug.apk dist/WeChatAI-App-1.0.0-debug.apk 2>/dev/null || true
+APP_VER=$(grep -m1 'versionName' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')
+PLUGIN_VER=$(grep -m1 '^version' plugin/WeChatAI/info.prop | sed -E 's/.*= *//')
+cp -f app/build/outputs/apk/debug/app-debug.apk "dist/WeChatAI-App-${APP_VER}-debug.apk" 2>/dev/null || true
 
 # ---------- 6. 状态汇总 ----------
 echo "\n[3/3] 交付物："
 ls -la dist/ 2>/dev/null || true
 echo "APK   : $ROOT/app/build/outputs/apk/debug/app-debug.apk"
-echo "插件  : $ROOT/dist/WeChatAI-Plugin-1.0.0.zip"
+echo "插件  : $ROOT/dist/WeChatAI-Plugin-${PLUGIN_VER}.zip"
 echo "\n当前 git 状态："
 git status --short 2>/dev/null | head -20 || echo "（未初始化 git）"
 

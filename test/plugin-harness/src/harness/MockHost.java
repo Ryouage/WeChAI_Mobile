@@ -35,7 +35,6 @@ public class MockHost {
     public volatile int rateLimit = 8;
     public volatile String replyPrefix = "";
     public volatile int maxParts = 2;
-
     private HttpServer server;
 
     public static class Sent {

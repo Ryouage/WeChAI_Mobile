@@ -17,6 +17,7 @@ void sendText(String talker, String content) { __host.sendText(talker, content);
 void sendText(String talker, String content, Object callback) { __host.sendText(talker, content); }
 void insertSystemMsg(String talker, String content, long createTime) { __host.insertSystemMsg(talker, content); }
 
+
 List queryHistoryMsg(String talker, long startTime, boolean isAsc, int count) {
     return __host.queryHistory(talker, startTime, isAsc, count);
 }

@@ -238,6 +238,18 @@ JSONArray wcaiHistoryArray(String talker, long currentMsgId) {
             if (id != 0L && id == currentMsgId) continue;
             String text = null;
             try { text = h.getContent(); } catch (Throwable t) {}
+            boolean hIsText = true;
+            try { hIsText = h.isText(); } catch (Throwable t) { hIsText = true; }
+            if (!hIsText) {
+                // 历史里的图片/表情包归一化为占位，避免把微信原始 XML 喂给模型；语音/文件等直接跳过
+                boolean hImg = false;
+                boolean hEmoji = false;
+                try { hImg = h.isImage(); } catch (Throwable t) {}
+                try { hEmoji = h.isEmoji(); } catch (Throwable t) {}
+                if (hImg) text = "[图片]";
+                else if (hEmoji) text = "[表情包]";
+                else continue;
+            }
             if (text == null || text.length() == 0) continue;
             boolean self = false;
             try { self = h.isSend(); } catch (Throwable t) {}
@@ -261,7 +273,8 @@ JSONArray wcaiHistoryArray(String talker, long currentMsgId) {
 }
 
 String wcaiBuildEvent(String talker, String sender, String senderName, String content,
-                      boolean isGroup, boolean isAtMe, long msgId, long createTime) {
+                      boolean isGroup, boolean isAtMe, long msgId, long createTime,
+                      String msgType, String mediaPath) {
     try {
         JSONObject root = new JSONObject();
         root.put("protocol", 1);
@@ -281,6 +294,8 @@ String wcaiBuildEvent(String talker, String sender, String senderName, String co
         message.put("is_group", isGroup);
         message.put("is_at_me", isAtMe);
         message.put("text", content == null ? "" : content);
+        message.put("msg_type", (msgType == null || msgType.length() == 0) ? "text" : msgType);
+        if (mediaPath != null && mediaPath.length() > 0) message.put("media_path", mediaPath);
         message.put("create_time", createTime);
         root.put("message", message);
         root.put("history", wcaiHistoryArray(talker, msgId));
@@ -315,16 +330,17 @@ void wcaiReleaseReplyWakeLock(android.os.PowerManager.WakeLock wl) {
 }
 
 void wcaiDispatchToApp(String talker, String sender, String senderName, String content,
-                       boolean isGroup, boolean isAtMe, long msgId, long createTime) {
+                       boolean isGroup, boolean isAtMe, long msgId, long createTime,
+                       String msgType, String mediaPath) {
     // 等 App 回复期间持有 PARTIAL_WAKE_LOCK，避免 ROM 在等待窗口把微信进程冻结导致回复延迟
     android.os.PowerManager.WakeLock wcaiReplyLock = wcaiAcquireReplyWakeLock();
     try {
         if (!wcaiEnsureAppAwake()) {
-            log("WeChatAI App 唤醒失败，消息未送达: " + content);
+            log("WeChatAI App 唤醒失败，消息未送达: [" + msgType + "] " + content);
             wcaiNotifyErrorThrottled("WeChatAI App 未运行或被系统冻结，暂时无法回复");
             return;
         }
-        String eventJson = wcaiBuildEvent(talker, sender, senderName, content, isGroup, isAtMe, msgId, createTime);
+        String eventJson = wcaiBuildEvent(talker, sender, senderName, content, isGroup, isAtMe, msgId, createTime, msgType, mediaPath);
         if (eventJson == null) return;
         long t0 = System.currentTimeMillis();
         String resp = wcaiHttpPost("/v1/event", eventJson, 180000);

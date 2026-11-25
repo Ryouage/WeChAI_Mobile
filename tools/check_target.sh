@@ -68,7 +68,7 @@ ok "ABI: $(adb shell getprop ro.product.cpu.abilist 2>/dev/null | tr -d '\r')"
 echo
 echo "结果: PASS=$PASS WARN=$WARN FAIL=$FAIL"
 echo "下一步（需用户批准后执行）:"
-echo "  1) adb install -r dist/WeChatAI-App-1.0.0-debug.apk"
+echo "  1) adb install -r dist/WeChatAI-App-1.0.1-debug.apk"
 echo "  2) bash tools/install_on_target.sh   # 会把插件推到 $PLUGIN_DIR/WeChatAI"
 echo "  3) 重启微信使插件加载，然后用 App 调试接口验证插件心跳与配置同步"
 [ $FAIL -eq 0 ]

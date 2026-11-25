@@ -9,6 +9,13 @@ public class MockMsg {
     public final long createTime;
     public boolean atMe = false;
     public boolean groupChat = false;
+    /** text | image | emoji | voice | file */
+    public String msgType = "text";
+    public String md5 = "mock_md5_001";
+    public String bigImgUrl = "https://example.invalid/big.jpg";
+    public String midImgUrl = "https://example.invalid/mid.jpg";
+    public String imgKey = "mock_img_key";
+    public boolean imageMsgNull = false;
 
     public MockMsg(long msgId, String talker, String sendTalker, boolean send, String content, long createTime) {
         this.msgId = msgId;
@@ -27,5 +34,36 @@ public class MockMsg {
     public long getCreateTime() { return createTime; }
     public boolean isAtMe() { return atMe; }
     public boolean isGroupChat() { return groupChat; }
-    public boolean isText() { return true; }
+
+    public boolean isText() { return "text".equals(msgType); }
+    public boolean isImage() { return "image".equals(msgType); }
+    public boolean isEmoji() { return "emoji".equals(msgType); }
+    public boolean isVoice() { return "voice".equals(msgType); }
+    public boolean isFile() { return "file".equals(msgType); }
+
+    /** 模拟 WA 的 MsgInfoBean.ImageMsg 子结构 */
+    public Object getImageMsg() {
+        if (!"image".equals(msgType)) return null;
+        if (imageMsgNull) return null;
+        return new ImageMsg(md5, bigImgUrl, midImgUrl, imgKey);
+    }
+
+    public static class ImageMsg {
+        public final String md5;
+        public final String bigImgUrl;
+        public final String midImgUrl;
+        public final String key;
+
+        public ImageMsg(String md5, String bigImgUrl, String midImgUrl, String key) {
+            this.md5 = md5;
+            this.bigImgUrl = bigImgUrl;
+            this.midImgUrl = midImgUrl;
+            this.key = key;
+        }
+
+        public String getMd5() { return md5; }
+        public String getBigImgUrl() { return bigImgUrl; }
+        public String getMidImgUrl() { return midImgUrl; }
+        public String getKey() { return key; }
+    }
 }
