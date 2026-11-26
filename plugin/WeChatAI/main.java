@@ -1,4 +1,4 @@
-// build 20261126c (Phase C1 final: emoji md5 + cdnurl report; probe helpers removed)
+// build 20261126d (Phase C1 final: emoji md5 + cdnurl report; helper cleanup)
 // WeChatAI - WAuxiliary 插件入口
 // 只保留模块加载与宿主回调；业务逻辑在 src/ 下的模块中。
 
