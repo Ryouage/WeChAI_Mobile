@@ -121,7 +121,7 @@ bash tools/check_target.sh
 目标设备连接 adb 后，可运行：
 
 ```bash
-APK=dist/WeChatAI-App-1.3.0-debug.apk bash tools/install_on_target.sh   # 安装 App 1.3.0 并推送 dist 插件（脚本内置默认 APK 仍是 1.2.0，用 APK= 覆盖）
+bash tools/install_on_target.sh   # 安装 App 1.3.0 并推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.3.0-debug.apk）
 # 若脚本内置默认 APK 变量仍指向旧版本，用 APK=... 覆盖即可
 ```
 

@@ -1,8 +1,8 @@
 # WeChatAI 项目交接文档（Phase C3 已交付：AI 主动重发最近媒体）
 
-> 版本：**2026-11-26 23:20**（Phase C3 完成并真机验收；App 1.3.0 / 插件 1.3.2）
+> 版本：**2026-11-26 23:40**（Phase A/B/C1/C3 已完成并真机验收；App 1.3.0 / 插件 1.3.2；本文件为下一阶段交接）
 > 用途：新会话开发者 + 代码审查 agent 的**唯一入口文档**。先读完本文，再按 §1.2「必读文件」清单定点阅读；**不要遍历整个仓库**。
-> 上一阶段提示词 `docs/prompts/phase-b-dev.md` 已完成，仅作历史参考；Phase C1/C3 提示词尚未归档；C3 已交付，下一优先项是 C2（wxgf 原图解码），建议按 §7.2/§7.2.1 先规划。
+> **新会话开场提示词：`docs/prompts/phase-c2-c4-dev.md`**（直接整段复制给新对话即可；本阶段任务 = C2 wxgf 原图解码 + C4 工程化，release 暂缓）。历史提示词 `docs/prompts/phase-b-dev.md` 仅作参考。
 > 本文之外不需要读的材料：`app/build/`（构建产物）、`.gradle/`、`.kotlin/`、`toolchain/`、`reports/`（历史截图，gitignored）、`research/`、工作区根目录点文件、旧 `HANDOFF.md`（Phase A 之前的旧交接，已被本文取代）。
 
 ---
@@ -31,6 +31,14 @@
 **验收**：App JVM 单测 **97/97**、插件 harness **67/67**、真机 C3 通过（两次 E2E + 发送文件 sha256 校验，证据见 §5.4）。
 
 **版本**：App **1.3.0**（versionCode 6，debug，minSdk 26 / targetSdk 34）/ 插件 **1.3.2**（构建标记 `c3-media2`）/ 桥接协议 **v1**（Phase B/C1/C3 新增字段全部可选，向后兼容）。
+
+### 0.1 交接速览（新会话先看这一节）
+
+- **交付状态**：Phase A / B（图片传输+视觉）/ C1（表情包语义）/ C3（AI 主动重发媒体）全部完成并真机验收；App 1.3.0 + 插件 1.3.2，sha256 见 §3；自动化基线 **97/67**（§5）。
+- **下一阶段任务**：**C2 wxgf 原图解码 + C4 工程化**（描述缓存 / DB v2 / 历史重识别 / 成本统计）；**release 打包暂缓（用户明确）**。开场提示词见 `docs/prompts/phase-c2-c4-dev.md`，任务细节见 §7.2 / §7.2.1。
+- **设备与环境现状**：设备 8d70e509 上次会话在线且已解锁，但**新会话需重新确认在线/解锁**；App 当前为 **Mock LLM + Mock 视觉**配置（127.0.0.1:19090），插件 trace 默认关闭，**无真实 API Key**；PC 上的 Mock LLM 服务随会话结束已停止，新会话需自行启动并建 `adb forward 18765` / `adb reverse 19090`。
+- **五条红线**：① 已交付的 B1/B2/C1/C3 不重做；② 插件禁止调 WA `downloadImg`、禁止新增线程/定时器，改插件必须升 version+改 main.java+重推+重启微信；③ `Http.java` 大响应分块读取不得回退逐字符读；④ 协议新增字段必须可选、protocol 保持 1、文本链路不回归；⑤ 任何 Key/token 不落仓库/文档/日志/截图/提交。
+- **第一小时建议顺序**：读本文 → `git status`/基线 97/67 → 恢复环境（adb/mock/桥接/ping）→ 输出「阅读清单+计划+风险」等用户确认 → 先做 C2 的 **0 号原图获取验证实验**（需要用户配合：第二账号发一张图，并在微信里点开它；用脚本轮询 `image2/<md5前2>/<md5后2>/<md5>.jpg` 记录是否出现）。
 
 ---
 
@@ -83,7 +91,7 @@
 26. `test/plugin-harness/src/harness/Harness.java`（插件仿真测试入口/**67 断言**，Phase B 用例在 #12 附近、C1 表情 XML 用例在其后、C3 媒体回复用例在 #14）
 27. `test/plugin-harness/src/android/os/PowerManager.java`（JVM stub；缺它 harness 会 loadJava 失败）
 28. `app/src/test/java/com/wechatai/app/core/MediaFetcherTest.kt`（**C1 新增：SSRF 白名单 + HttpMediaFetcher 失败语义，纯 JVM 不联网**）
-29. `tools/install_on_target.sh`（脚本内置默认 APK 仍为 1.2.0，需用 `APK=dist/WeChatAI-App-1.3.0-debug.apk` 覆盖）、`tools/build_plugin.py`、`tools/check_target.sh`、`tools/mock_llm.py`（**视觉模式 + C3 重发意图 mock**）
+29. `tools/install_on_target.sh`（内置默认 APK 已指向 `dist/WeChatAI-App-1.3.0-debug.apk`）、`tools/build_plugin.py`、`tools/check_target.sh`、`tools/mock_llm.py`（**视觉模式 + C3 重发意图 mock**）
 
 ### 1.3 App 其余文件的职责（无需全读）
 
@@ -218,7 +226,7 @@ bash test/plugin-harness/run.sh real 18765 <token>    # 真实 App 桥接（可�
 真机部署：
 ```bash
 bash tools/check_target.sh        # 只读检查（PASS/WARN/FAIL）
-APK=dist/WeChatAI-App-1.3.0-debug.apk bash tools/install_on_target.sh   # 安装 App 1.3.0 + 推送插件（脚本内置默认 APK 仍为 1.2.0，用 APK= 覆盖；失败按 docs/03 手动）
+bash tools/install_on_target.sh   # 安装 App 1.3.0 + 推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.3.0-debug.apk；失败按 docs/03 手动）
 ```
 
 **插件更新（关键坑，实测多次踩中）**：
@@ -473,7 +481,7 @@ WeChatAI 已重发媒体: … · 138429B
 - **BeanShell 雷区**：单 worker 线程不可加线程/定时器；不调用 WA `downloadImg`；插件按 version 缓存脚本，改插件必须升版本+改 main.java+整目录重推+重启微信。
 - **微信风控**：仅白名单测试联系人，避免高频/群发。
 - **已知历史问题**：极短时间连发多条（~1s 4 条）WA 回调可能丢个别消息；插件 log 刷盘有延迟；L1 记忆偶发漏（摘要能包含）；release 打包/签名未做；`docs/08-final-report.md` 未写。
-- **交付遗留（非阻塞）**：无阻塞项（C3 真机验收通过；C1/C3 真实视觉/真实主模型复测均通过；临时 API Key 已从设备清除；插件 helper 重复/未使用项已清理）。`tools/install_on_target.sh` 内置默认 APK 仍为 1.2.0，安装时需 `APK=dist/WeChatAI-App-1.3.0-debug.apk` 覆盖。
+- **交付遗留（非阻塞）**：无阻塞项（C3 真机验收通过；C1/C3 真实视觉/真实主模型复测均通过；临时 API Key 已从设备清除；插件 helper 重复/未使用项已清理）。`tools/install_on_target.sh` 内置默认 APK 已指向 `dist/WeChatAI-App-1.3.0-debug.apk`。
 - **触发白名单未变**：仅 `wxid_lj6mn43zqmhi29`；语音/文件/视频不触发；`/ai` 只对文本。
 
 ---
@@ -536,10 +544,10 @@ WeChatAI 已重发媒体: … · 138429B
 
 - 交付物：App **1.3.0**（debug，versionCode 6）/ 插件 **1.3.2**，sha256 见 §3。
 - 文档已同步：`docs/02`（协议 §3.1 Phase B/C1 字段、emoji 示例、下载语义、兼容矩阵、**§3.2 reply.media**）、`docs/03`（版本/sha256/插件 1.3.2 更新坑/§5.1 表情包+C3 重发行为/FAQ）、`docs/04`（L0 不落库、提示词四态+**C3 重发段**、§7 多模态含表情包与媒体回发）、`docs/06`（**97/67**、E2E 33/33 口径、§10 Phase A、§11 Phase B、§12 Phase C1、**§13 Phase C3 验收**）、`docs/07`（§4.1 图片限制、§4.2 表情包限制、**§4.3 重发限制**、§6 隐私）。
-- git：Phase C3 相关提交（写本文时最新）：`95cd20c` App C3 主体、`84d73e0` C3 兜底/提示词加固、`23b1900` 插件大响应修复+media trace（v1.3.2）、`fe04eb5` dist App 1.3.0+插件 1.3.2；本次文档更新是后续提交，提交前 `git status` 确认。
+- git：Phase C3 相关提交：`95cd20c` App C3 主体、`84d73e0` C3 兜底/提示词加固、`23b1900` 插件大响应修复+media trace（v1.3.2）、`fe04eb5` dist App 1.3.0+插件 1.3.2、`4736a7c` C3 文档/验收记录/HANDOVER；本次交接文档与 `docs/prompts/phase-c2-c4-dev.md` 为后续提交（新会话先 `git status` 确认）。
 - **交付遗留（非阻塞，后续处理）**：
   1. App 1.3.0 APK 的 assets 内置插件副本已与最终交付 zip 对齐为 **1.3.2**；一键部署与 zip 部署一致；
-  2. `tools/install_on_target.sh` 内置默认 `APK` 仍指向 1.2.0，安装时用 `APK=dist/WeChatAI-App-1.3.0-debug.apk` 覆盖（已在 `docs/03` 注明）；
+  2. `tools/install_on_target.sh` 内置默认 `APK` 已指向 `dist/WeChatAI-App-1.3.0-debug.apk`（如装旧版本用 `APK=...` 覆盖）；
   3. C1 的 `Service.java` 重复 helper 清理已完成（`564234d`）；
   4. C1/C3 真实模型/视觉 Key 复测均已完成，临时 Key 已从设备清除；
   5. C3 本次未收集截图/用户确认（插件 trace 与日志为证据，见 §5.4）；如对外交付可补截图。
@@ -558,4 +566,4 @@ WeChatAI 已重发媒体: … · 138429B
 6. 插件：看 `plugin.log` 是否 `v1.3.2 已加载 · 构建 c3-media2` + 配置同步；改插件后按 §3 缓存坑重升版本重推。
 7. Mock：需要时 `python tools/mock_llm.py 19090` + `adb reverse tcp:19090 tcp:19090`；视觉/表情包联调用其视觉模式（`/__stats.vision`），C3 重发用其重发意图模式（对「再发/重发…」返回 `resend_last_media:true`）。
 8. 真机图片/表情包/视觉/重发验收按 `docs/06-testing.md` §5.2 第 14~20 步、§11、§12、§13；C3 可用 Mock 验证，真实主模型/视觉需要用户提供临时 Key（填入设备，不写文件）。
-9. 下一步默认做 **C2 wxgf 原图解码**（§7.2.1）；**开工前先验证「用户查看过图片后原图 `<md5>.jpg` 是否出现」（C3 验收时点开未出现，需再确认）**。先输出阅读文件清单与计划，再改代码；每完成一个阶段跑单测/harness/真机验证，并同步 `docs/` 与本文。改动 C3 相关（`lastMedia`/提示词/兜底/`reply.media`/`Http.java`）必须复跑 §5.2 第 20 步 + App 97/harness 67。
+9. **新会话开场提示词见 `docs/prompts/phase-c2-c4-dev.md`**（整段复制给新对话）。下一步默认做 **C2 原图获取验证实验**（§7.2.1）：**开工前先验证「用户查看过图片后原图 `<md5>.jpg` 是否出现」（C3 验收时点开未出现，需再确认）**；若始终不出现则记录结论并转做 C4。先输出阅读文件清单与计划，再改代码；每完成一个阶段跑单测/harness/真机验证，并同步 `docs/` 与本文。改动 C3 相关（`lastMedia`/提示词/兜底/`reply.media`/`Http.java`）必须复跑相关验收 + App 97/harness 67。
