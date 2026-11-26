@@ -143,6 +143,6 @@ kv(key PK, value)
 
 ## 8. 已知限制
 
-- **LSPosed + WAuxiliary 需要 root 环境**。本仓库的测试设备（HONOR EBG-AN10 / Android 12）未 root，因此插件侧只能通过 JVM 仿真 + 协议联调验证，无法在真机微信中做端到端验证；App 侧已真机安装验证。
+- **LSPosed + WAuxiliary 需要 root 环境**。当前目标设备为 OnePlus PJZ110 / Android 17（KernelSU + Zygisk LSPosed + 微信 8.0.65 + WAuxiliary 1.2.7），Phase A/B/C 均已在真机微信完成端到端验收；本地 JVM 仿真（harness）用于插件逻辑回归。
 - WAuxiliary 官方适配微信 8.0.44~8.0.65，测试机微信为 8.0.71，插件 API 兼容性存在风险，插件做了防御式编程。
-- LLM 非流式调用；超长回复会被切分；无多模态（图片/语音）输入。
+- LLM 非流式调用；超长回复会被切分。Phase B/C 起支持图片与表情包多模态：App 视觉模型（VisionConfig 双开关）先把图片/表情包识别成文字描述，再注入主模型提示词；主模型本身仍只接收文本。语音输入尚未支持。

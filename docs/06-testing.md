@@ -1,7 +1,7 @@
 # 测试报告
 
-> 检查点时间：2026-11-25（Phase B 完成并真机验收）。本文件记录**已实际执行**的验证结果与**待复跑**项，避免把未验证内容写成已通过。
-> 历史记录（Phase A、目标设备部署等）保留在 §5~§10；Phase B 验收见 §11。
+> 检查点时间：2026-11-26（Phase C1 表情包语义完成并真机验收）。本文件记录**已实际执行**的验证结果与**待复跑**项，避免把未验证内容写成已通过。
+> 历史记录（Phase A、目标设备部署等）保留在 §5~§10；Phase B 验收见 §11；Phase C1 验收见 §12。
 
 ## 1. 测试环境
 
@@ -13,7 +13,7 @@
 | 构建 | targetSdk 34 / compileSdk 34 / minSdk 26（本地联调机为 Android 12，可正常安装运行 34 target 的应用） |
 | 构建环境 | JDK 17.0.12（HBuilderX 内置 Corretto），Gradle 8.9，Android SDK platform-34 / build-tools 34.0.0 |
 | Mock LLM | 本机 Python HTTP 服务（`tools/mock_llm.py`），通过 `adb reverse` 供手机访问；Phase B 起支持视觉模式（检测到 image_url/inline_data 返回固定描述，`/__stats` 含 `vision` 计数） |
-| App | com.wechatai.app，debug 构建；Phase B 验收版本 1.1.1（versionCode 4），插件 1.1.2 |
+| App | com.wechatai.app，debug 构建；Phase C1 验收版本 **1.2.0（versionCode 5）**，插件 **1.2.3**（构建标记 `emoji-c1`） |
 
 ## 2. JVM 单元测试（已通过）
 
@@ -25,29 +25,31 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 ./gradlew :app:testDebugUnitTest --no-daemon
 ```
 
-结果：**BUILD SUCCESSFUL**。Phase A 基线 33 项 → **Phase B 后共 63 项（2026-11-25 全绿）**：
+结果：**BUILD SUCCESSFUL**。Phase A 基线 33 项 → Phase B 63 项 → **Phase C1 后共 83 项（2026-11-26 全绿）**：
 
 | 测试类 | 项数 | 说明 |
 |---|---|---|
 | `CoreTest` | 19 | 工具协议/消毒/检索/人格/JSON + Phase A 媒体字段 + Phase B 图片载荷字段 |
-| `AgentEngineTest` | 12 | 主流程 + Phase A 占位 + Phase B 视觉两段式与降级 |
+| `AgentEngineTest` | 15 | 主流程 + Phase A 占位 + Phase B 视觉两段式 + Phase C1 表情包视觉/降级 |
 | `ConsolidatorTest` | 6 | 摘要/记忆/态度/反思/降级/阈值 |
-| `PromptBuilderTest` | 4 | Phase A 占位 + Phase B 三态提示词 |
-| `MediaCacheTest` | 9 | Phase B 新增：Base64→魔数→落盘→trim |
+| `PromptBuilderTest` | 6 | Phase A 占位 + Phase B 图片三态 + Phase C1 表情包有/无描述态 |
+| `MediaCacheTest` | 19 | Phase B：Base64→魔数→落盘→trim；Phase C1：`storeBytes` 字节落盘 |
 | `LlmMultimodalTest` | 7 | Phase B 新增：OpenAI/Anthropic/Gemini 多模态序列化 |
 | `VisionDescriberTest` | 6 | Phase B 新增：视觉请求/失败降级/双开关 |
+| `MediaFetcherTest` | 5 | Phase C1 新增：SSRF 白名单 + HttpMediaFetcher 失败语义（不发起真实网络请求） |
 
 覆盖：
 
 - `CoreTest`：工具协议解析（reply/tool/code fence/纯文本）、回复消毒与分段/长度限制、记忆检索排序、人格有界演化与证据门槛、态度有界更新、JSON 容错、trait 裁剪；**Phase A 新增**：桥接协议可选字段（旧文本事件缺省 text、图片事件 msg_type/media_path、表情包空文本占位兜底、未知 msg_type 回落 text）；**Phase B 新增**：图片载荷可选字段（image_md5/image_url/image_key/image_b64/image_mime）解析、缺失为 null、超长字段丢弃、旧事件图像字段缺省兼容。
-- `AgentEngineTest`：正常回复、纯文本兜底、工具调用与审计、未授权工具拒绝、LLM HTTP 错误 → error action、暂停 skip、重复事件 skip、提示词包含记忆/人格；**Phase A 新增**：图片占位事件正常回复、L0 存占位文本、提示词含占位标记与"不要编造"；**Phase B 新增**：图片事件+视觉已配置 → 描述注入主模型提示词；视觉未配置 → 保持占位且不调用 describer；视觉失败 → 回落占位。
+- `AgentEngineTest`：正常回复、纯文本兜底、工具调用与审计、未授权工具拒绝、LLM HTTP 错误 → error action、暂停 skip、重复事件 skip、提示词包含记忆/人格；**Phase A 新增**：图片占位事件正常回复、L0 存占位文本、提示词含占位标记与"不要编造"；**Phase B 新增**：图片事件+视觉已配置 → 描述注入主模型提示词；视觉未配置 → 保持占位且不调用 describer；视觉失败 → 回落占位；**Phase C1 新增**：表情包事件+视觉已配置 → 描述注入；视觉未配置/识别失败 → 回落占位；emoji 当前消息文本附带识别结果。
 - `ConsolidatorTest`：摘要/记忆/态度巩固、人格反思有界演化与历史记录、LLM 失败降级、巩固阈值；**Phase A 新增**：L1 提取跳过纯占位消息。
-- `PromptBuilderTest`：Phase A 图片/表情包占位与反编造约束、文本消息无媒体段；**Phase B 新增**：有视觉描述时的三态提示词（有描述/无描述占位/表情包）。
-- `MediaCacheTest`（Phase B 新增）：JPEG Base64 落盘、PNG/GIF/WEBP 魔数识别、非法 Base64/非图片/空输入拒绝、超大 payload 拒绝、同名提示覆盖、trim 到 40 文件、文件名清洗。
+- `PromptBuilderTest`：Phase A 图片/表情包占位与反编造约束、文本消息无媒体段；**Phase B 新增**：图片有/无视觉描述态；**Phase C1 新增**：表情包有描述（体现含义/氛围、禁说看不到、历史占位无关）与无描述（保持 Phase A 占位文案）两态。
+- `MediaCacheTest`（Phase B 新增，Phase C1 扩展）：JPEG Base64 落盘、PNG/GIF/WEBP 魔数识别、非法 Base64/非图片/空输入拒绝、超大 payload 拒绝、同名提示覆盖、trim 到 40 文件、文件名清洗；**Phase C1 新增**：`storeBytes` 直接落盘、非图片/空/超限拒绝、与 Base64 路径共用魔数校验与原子写。
 - `LlmMultimodalTest`（Phase B 新增）：OpenAI 无图保持纯字符串 content、有图输出 `image_url` data URL；Anthropic image block + system 字段；Gemini inline_data parts；Anthropic/Gemini role 合并保留图片并拼接文本；VisionConfig JSON 往返与旧 settings 缺省兼容。
 - `VisionDescriberTest`（Phase B 新增）：OpenAI 视觉请求含 data URL、文件缺失/非图片/HTTP 错误返回 null、视觉未启用或未同意时不发请求、Anthropic 视觉格式。
+- `MediaFetcherTest`（Phase C1 新增）：SSRF 白名单允许腾讯 CDN 域名（大小写不敏感）、拒绝 file/ftp/localhost/IPv4/IPv6/白名单外域名/仿冒后缀/超长 URL；`HttpMediaFetcher` 对非法 URL 直接返回 null、不发起真实网络请求；`fun interface` 可注入假实现。
 
-## 3. 插件 JVM 仿真测试（54/54 通过）
+## 3. 插件 JVM 仿真测试（59/59 通过）
 
 命令：
 ```bash
@@ -57,7 +59,7 @@ bash test/plugin-harness/run.sh real 18765 <token>   # 真实 App 桥接
 
 实现方式：BeanShell 2.0b5 + MockHost（模拟 WA 全局函数：sendText/queryHistoryMsg/getFriendList/getGroupList/配置读写/日志/通知等），加载真实插件脚本 `plugin/WeChatAI/main.java` 与 `src/*.java`，驱动 `onHandleMsg` 并断言发出的消息。
 
-mock 模式结果（2026-11-25 Phase B 复跑）：**通过 54 / 失败 0，全部通过 ✓**（Phase A 基线 37 + Phase B 新增 17）。
+mock 模式结果（2026-11-26 Phase C1 复跑）：**通过 59 / 失败 0，全部通过 ✓**（Phase A 基线 37 + Phase B 新增 17 + Phase C1 新增 5）。
 real 模式（插件连接真实 App 桥接）已纳入 §4 的 E2E 第 14 步，**通过**。
 
 > 基线修复：插件 v1.0.4 的回复唤醒锁在脚本方法签名中用到 `android.os.PowerManager.WakeLock`，而 harness 缺该 stub 导致 `loadJava` 失败、harness 曾一度不可用。Phase A 已新增 `test/plugin-harness/src/android/os/PowerManager.java`（含 `newWakeLock` 与 `WakeLock`），基线恢复 22/22 后才扩展媒体用例。
@@ -74,7 +76,8 @@ real 模式（插件连接真实 App 桥接）已纳入 §4 的 E2E 第 14 步�
 - onUnload 清理
 - **Phase A 新增（15 项）**：图片私聊触发回复、事件 `msg_type=image`、文本占位 `[图片]`、事件不带 `media_path`（Phase A 不下载）、历史图片归一化为 `[图片]`、图片回复发往正确会话；表情包 `msg_type=emoji`、占位 `[表情包]`、无 `media_path`；群图片未 @ 不回复、@ 时回复；图片重复投递去重；自己发出的图片不触发命令/回复；媒体用例后文本链路回归。
 - Phase A 实测发现 **WA `downloadImg` 与 BeanShell 多线程不兼容**（后台线程卡在解释器锁、worker 被拖死、触发 ANR），因此最终实现改为「只占位、不下载」，`media_path` 预留 Phase B；相关断言随之收敛为 37 项。
-- **Phase B 新增（17 项，最终 54/54）**：图片事件上报 `image_md5`/`image_url`（big 优先、mid 兜底）/`image_key`；本地缩略图（真实 JPEG 夹具）→ `image_b64`+`image_mime` 且 base64 解码后为 JPEG 魔数；`THUMBNAIL_DIRPATH://` 虚拟路径无法解析时不上报 b64 但正常回复；`ImageMsg=null` 时优雅降级（不带图片字段、仍回复）；表情包不带上图片字段；`downloadImg` 未被调用护栏；图片消息不再打印 `[IMG-PROBE]` 探针日志；媒体用例后文本链路回归。
+- **Phase B 新增（17 项，Phase B 最终 54/54）**：图片事件上报 `image_md5`/`image_url`（big 优先、mid 兜底）/`image_key`；本地缩略图（真实 JPEG 夹具）→ `image_b64`+`image_mime` 且 base64 解码后为 JPEG 魔数；`THUMBNAIL_DIRPATH://` 虚拟路径无法解析时不上报 b64 但正常回复；`ImageMsg=null` 时优雅降级（不带图片字段、仍回复）；表情包不带上图片字段；`downloadImg` 未被调用护栏；图片消息不再打印 `[IMG-PROBE]` 探针日志；媒体用例后文本链路回归。
+- **Phase C1 新增（5 项，最终 59/59）**：带 XML 的表情包消息仍触发回复；上报 `image_md5`（表情 md5）；上报清洗后的 `cdnurl`（`*#*`→`:`、`&amp;`→`&`，http 直链）；表情包事件仍不带 `media_path`；不调用 `downloadImg`。
 
 ### 已修复：`real` 模式联调挂起
 
@@ -95,7 +98,7 @@ python tools/e2e_test.py
 
 **最近一次完整 E2E 结果（2026-11-24 复跑）：通过 33，失败 0。** 覆盖：
 
-> 口径说明：脚本里有 34 个 `check()` 调用点，其中 1 个是异常兜底分支，实际唯一断言 **33 项**；历史文档曾写 32/32，是更早一次运行的口径，统一以 33/33 为准。Phase B 未修改 E2E 脚本（不含视觉断言），Phase B 的自动化覆盖在 JVM 单测（63）与插件 harness（54），真机专项验收见 §11。
+> 口径说明：脚本里有 34 个 `check()` 调用点，其中 1 个是异常兜底分支，实际唯一断言 **33 项**；历史文档曾写 32/32，是更早一次运行的口径，统一以 33/33 为准。Phase B/C1 未修改 E2E 脚本（不含媒体/视觉断言），Phase B/C1 的自动化覆盖在 JVM 单测（C1 后 83）与插件 harness（C1 后 59），真机专项验收见 §11/§12。
 
 | 分类 | 断言 |
 |---|---|
@@ -121,7 +124,7 @@ python tools/e2e_test.py
 ## 5. 目标设备（root + Zygisk）真机插件验收清单（新版本回归）
 
 > 目标设备已具备 root 与 Zygisk。以下步骤在**目标设备**执行；本地无 root 测试机的数据仅用于 App 侧验证，不作为验收依据。
-> 历史：该清单已于 2026-11-24 部署实测、2026-11-25 完成 Phase A/Phase B 验收（见 §9~§11）；后续升级微信/插件/App 后按本清单复跑。
+> 历史：该清单已于 2026-11-24 部署实测、2026-11-25 完成 Phase A/Phase B 验收、2026-11-26 完成 Phase C1 验收（见 §9~§12）；后续升级微信/插件/App 后按本清单复跑。
 
 ### 5.1 环境准备
 
@@ -149,16 +152,19 @@ python tools/e2e_test.py
 8. **稳定性**：杀微信/杀 App/重启手机后，后台服务与插件能恢复连接；
 9. **兼容性**：记录 WAuxiliary 日志中是否有 Hook/API 异常；若微信版本超出 WAuxiliary 适配范围，说明风险。
 10. **图片消息（Phase A）**：第二账号在私聊发一张图片 → 插件日志出现 `收到图片消息，已入队` 与 `已回复 渚 · 1 段 · Xms` → App 事件 `msg_type=image`、`text=[图片]`（Phase A 无 `media_path`）→ 微信收到 AI 文字回复，且回复不描述图片画面细节；
-11. **表情包消息（Phase A）**：第二账号发表情包 → App 收到 `msg_type=emoji`、`text=[表情包]`、无 `media_path` → 微信收到 AI 文字回复；
+11. **表情包消息（Phase A 基线）**：第二账号发表情包 → App 收到 `msg_type=emoji`、`text=[表情包]`、无 `media_path` → 微信收到 AI 文字回复（Phase C1 升级后行为见第 18~19 步：有 `image_md5`/`image_url`，可能带 `media_path`）；
 12. **文本回归**：媒体验收后再发普通文本，回复链路正常；`/ai status` 等命令仍只对文本生效；
 13. **群聊媒体**：群内发图片（未 @）→ 不回复（图文消息无法携带 @，属预期限制）；
 14. **图片传输（Phase B，B1）**：第二账号发图片 → 插件日志 `图片本地命中: .../th_xxx · b64Len=...` → App 日志 `图片缓存成功: .../cache/media/img_xxx.jpg · N B · jpg` → `/v1/debug/state.media.last_ok=true`；微信收到 AI 文字回复，文本链路随后回归正常；
 15. **视觉模型（Phase B，B2）**：App「模型」页视觉区启用+同意并填好真实视觉 API（如 DeepSeek `deepseek-flash`）→ 发图片 → App 日志 `视觉识别成功: ...` → AI 回复能准确描述画面且不编造识别结果之外的内容；关闭「启用视觉」或「同意上传图片」任一个 → 恢复 Phase A 占位文案；
 16. **降级**：视觉填错 Key/断网/图片缺失时，AI 仍正常文字回复（占位），App 日志出现 `视觉识别失败（回落占位）` 或 `图片缓存失败（回落占位）`，不崩溃；
 17. **媒体缓存**：`/v1/debug/state.media` 的 `last_path/last_bytes` 合理；重启 App 后历史图片消息仍为占位（媒体不落库，属预期）。
+18. **表情包语义（Phase C1）**：第二账号发表情包 → 插件日志 `[EMOJI] rawLen=... md5=... urlLen=... urlHost=vweixinf.tc.qq.com` → App 日志 `表情包缓存成功: .../cache/media/img_<md5>.jpg · N B · jpg` → `/v1/debug/state.media.last_ok=true` → 视觉双开时 App 日志 `视觉识别成功: …` → AI 回复能体现表情含义且不编造；Mock LLM 请求日志含 `data:image/...;base64,`（OpenAI image_url）；
+19. **表情包降级**：断网/视觉关闭/cdnurl 失效时，表情包事件仍正常文字回复（占位提示词），App 日志出现 `表情包缓存失败（回落占位）` 或 `视觉识别失败（回落占位）`，不崩溃；确认图片消息的 `image_url` 仍不触发任何下载（仅 emoji 允许按白名单下载）。
 
 > Phase A 真机验收可先用 `tools/mock_llm.py`（见 HANDOVER_NEXT.md §3），无需真实 API Key；回复内容为 mock。
 > Phase B 的 B1 通道用 mock 即可验证；B2 视觉识别必须由用户提供真实视觉 API Key（临时填入 App，不写仓库/文档）。
+> Phase C1 的表情包下载+视觉注入用 mock 即可验证（Mock 视觉返回固定描述）；真实视觉 API 复测同样需要用户临时提供 Key，不写入文件。
 
 ### 5.3 验收记录模板
 
@@ -166,7 +172,7 @@ python tools/e2e_test.py
 日期/执行人：
 目标设备：机型 / Android / root方案+Zygisk / LSPosed版本
 微信版本： / WAuxiliary版本：
-App构建：targetSdk 34, versionName 1.1.1 (versionCode 4) / 插件 1.1.2
+App构建：targetSdk 34, versionName 1.2.0 (versionCode 5) / 插件 1.2.3（构建 emoji-c1）
 结果：通过 X / 失败 Y
 失败项与日志（App 运行日志 / WAuxiliary 日志 / logcat）：
 备注：
@@ -213,12 +219,13 @@ App构建：targetSdk 34, versionName 1.1.1 (versionCode 4) / 插件 1.1.2
 - 验证：`aapt2 dump xmltree` 确认 `foregroundServiceType=0x40000001`、specialUse 属性与权限；单元测试 8+4+11 全通过；APK 构建成功（targetSdk 34）。
 - 待验证：目标设备安装后验证 specialUse 前台服务、通知权限、后台存活（部署步骤需批准）。
 
-## 6.4 Phase B 新增测试资产（2026-11-25）
+## 6.4 Phase B/C1 新增测试资产（2026-11-25 / 2026-11-26）
 
-- App 单测新增文件：`MediaCacheTest`（9）、`LlmMultimodalTest`（7）、`VisionDescriberTest`（6）；并在 `CoreTest`/`AgentEngineTest`/`PromptBuilderTest` 中扩展图片字段解析、视觉两段式与三态提示词用例。
+- **Phase B（2026-11-25）**：App 单测新增文件：`MediaCacheTest`（9）、`LlmMultimodalTest`（7）、`VisionDescriberTest`（6）；并在 `CoreTest`/`AgentEngineTest`/`PromptBuilderTest` 中扩展图片字段解析、视觉两段式与三态提示词用例。
 - 插件 harness：`MockMsg` 新增 `imgPath`/`imageMsgNull` 等图片夹具；`Harness` 的 Phase B 17 项断言覆盖字段上报、mid 兜底、本地缩略图 → base64 → JPEG 魔数、虚拟路径失败降级、`ImageMsg=null` 降级、表情包不带图片字段、`downloadImg` 未被调用护栏、探针日志不落 plugin.log。
 - `tools/mock_llm.py` 视觉模式：`has_image_request()` 检测 OpenAI `image_url` / Anthropic `image` / Gemini `inline_data`，命中时返回固定描述 `MOCK_VISION_TEXT` 并累加 `stats["vision"]`；`GET /__stats` 返回 `{requests, tool_calls, consolidations, reflections, vision}`；请求日志新增 `vision` 布尔字段（base64 会截断，避免日志过大）。
 - 调试接口（仅 debug 构建）：`GET /v1/debug/logs?limit=`（默认 100，范围 1..500）、`/v1/debug/state.media{last_at,last_path,last_bytes,last_ok}`，用于真机验收取证。
+- **Phase C1（2026-11-26）**：App 单测新增 `MediaFetcherTest`（5 项，覆盖 **SSRF 白名单** 与 `HttpMediaFetcher` 失败语义：允许腾讯 CDN 域名、拒绝 file/ftp/localhost/IPv4/IPv6/白名单外/仿冒后缀/超长 URL、非法 URL 不发起真实网络请求）；`MediaCacheTest` +10（`storeBytes` 字节落盘、非图片/空/超限拒绝、与 Base64 路径共用魔数校验与原子写）；`AgentEngineTest` +3（表情包视觉注入/未配置/失败降级）；`PromptBuilderTest` +2（表情包有/无描述态）。插件 harness 新增 5 项表情 XML 断言（仍触发回复、上报 `image_md5`、上报清洗后 `cdnurl`、无 `media_path`、不调用 `downloadImg`）。`tools/mock_llm.py` 无需改动（复用视觉模式）；调试接口无新增，`/v1/debug/state.media` 同时覆盖图片与表情包缓存。
 
 常用取证命令：
 
@@ -234,7 +241,8 @@ curl -s -H "X-WCAI-Token: $TOKEN" "http://127.0.0.1:18765/v1/debug/state"
 - 2026-11-23 23:58：`bash resume.sh` 已验证通过（构建/单测/插件打包/工作区干净）。
 - 2026-11-24：targetSdk 恢复 34；插件 mock 模式 22/22；E2E 补齐插件↔App 联调后 33/33；targetSdk 34 构建与单测通过。
 - 2026-11-25：Phase A（§10）与 Phase B（§11）真机验收通过；App 单测 63/63、插件 harness 54/54；交付 App 1.1.1 / 插件 1.1.2。
-- 待目标设备执行：§5 完整回归清单（新版本部署后复跑；B2 视觉需用户提供的视觉 API Key）。
+- 2026-11-26：Phase C1（§12）表情包语义真机验收通过；App 单测 **83/83**、插件 harness **59/59**；交付 App 1.2.0 / 插件 1.2.3。
+- 待目标设备执行：§5 完整回归清单（新版本部署后复跑；B2/C1 真实视觉需用户提供的视觉 API Key）。
 
 ## 9. 目标设备部署实测记录（2026-11-24，OnePlus PJZ110 / Android 17 / KernelSU+Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7）
 
@@ -383,4 +391,54 @@ provider=DeepSeek model=deepseek-flash latency=1482ms（端到端 4.76s）
 - **历史占位干扰当前视觉（真实发图时发现）**：用户连发多图时，历史里的多条 `[图片]` 占位会让主模型误判「三张图没加载出来」并忽略视觉描述。已通过「识别结果附带当前消息文本 + 提示词禁止说看不到 + 历史占位与本条无关」修复并真机复测（详见 §11.2）。
 - **测试计数**：App 单测 Phase A 33 → Phase B 63；插件 harness 37 → 54（+17）。
 - **文档口径修复**：§4 的 E2E 32/32 与 33 矛盾统一为 **33/33**（34 个 `check()` 调用点含 1 个异常兜底）。
+
+## 12. Phase C1 表情包语义真机验收记录（2026-11-26）
+
+**环境**：OnePlus PJZ110 / Android 17（SDK 37）/ KernelSU + Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7.r1499.4dcd678；App **1.2.0**（versionCode 5，debug）；插件 **1.2.3**（构建标记 `emoji-c1`）；桥接 127.0.0.1:18765；Mock LLM（`tools/mock_llm.py 19090`，adb reverse，视觉模式返回固定描述）。真实视觉 API 本次未复测（上一枚临时 Key 已删除失效），Phase B 已用真实 DeepSeek `deepseek-flash` 验证过视觉链路。
+
+**自动化基线（2026-11-26 全绿）**：
+
+- App：`./gradlew :app:testDebugUnitTest --no-daemon` → **83/83**（Phase B 63 + C1 新增 20）；
+- 插件：`bash test/plugin-harness/run.sh mock` → **59/59**（Phase B 54 + C1 新增 5）。
+
+### 12.1 真机探针：表情包消息 XML（2026-11-26）
+
+第二账号 wxid_lj6mn43zqmhi29 发表情包，插件日志/探针确认：
+
+- `msg_type=emoji` 原始 XML 含 `md5` 与 `cdnurl`；
+- `cdnurl` 是 **http 明文直链**（形如 `http*#*//vweixinf.tc.qq.com/110/20401/stodownload?m=<md5>&filekey=...`，XML 里 `*#*` 是 `:` 的转义），**免鉴权可直接下载**，返回明文 PNG/JPEG/GIF：同一样本实测 PNG 300×287 138KB，另一枚返回 JPEG 64854B；
+- 本地 `/data/data/com.tencent.mm/MicroMsg/<账号>/emoji/<md5>` 缓存文件是**加密的（文件头随机）**，本阶段不使用；
+- 与图片消息不同：图片消息的 `image_url` 是 CDN key（非 URL），表情包的 `image_url` 才是可下载直链。
+
+### 12.2 验收步骤与结果
+
+1. 插件加载：`WeChatAI 微信智能体 v1.2.3 已加载 · 构建 emoji-c1 · 桥接 127.0.0.1:18765`；
+2. 第二账号私聊发送表情包，插件日志：
+
+```text
+[EMOJI] rawLen=1764 md5=78c34c56324a85f32a983c9a3a12074b urlLen=324 urlHost=vweixinf.tc.qq.com
+WeChatAI 收到表情包消息，已入队: wxid_lj6mn43zqmhi29 · msgId=...
+WeChatAI 已回复 渚 · 1 段 · 1496ms
+```
+
+3. App 侧日志（`/v1/debug/logs`）：
+
+```text
+表情包缓存成功: /data/user/0/com.wechatai.app/cache/media/img_78c34c56324a85f32a983c9a3a12074b.jpg · 64854B · jpg
+视觉识别成功: ...
+```
+
+4. `/v1/debug/state.media.last_ok=true`；Mock LLM 请求日志确认视觉请求体含 `data:image/...;base64,`（OpenAI `image_url`），主模型请求随后正常回复；
+5. 微信侧实际收到 AI 文字回复（用户确认）；随后文本消息回归正常。
+
+**结论**：Phase C1 通过。表情包消息从"仅占位"升级为"可下载图案 + 视觉识别 + 主模型自然回应"；失败路径全部回落 Phase A 占位文案，不阻塞、不崩溃；图片消息的 CDN key 仍不下载。
+
+### 12.3 本轮发现
+
+- **cdnurl 直链可用**：表情包 CDN 直链免鉴权、http 明文，可直接下载；无需 AES 解密、无需 WA `downloadImg`。
+- **本地 emoji 缓存加密**：`MicroMsg/<账号>/emoji/<md5>` 文件头随机、非明文图片，本阶段未使用。
+- **GIF/动图限制**：动图表情以原始字节交视觉 API，部分 provider 可能不支持 → 按失败降级；静态 PNG/JPEG 已实测（PNG 300×287、JPEG 64854B）。
+- **SSRF 白名单**：App 仅下载 `.qq.com/.qpic.cn/.weixin.qq.com/.wechat.com/.gtimg.cn/.tencent.com` 后缀域名；非白名单域名的合法表情包主机会降级，属已知取舍（见 `docs/07-limitations.md` §4.2）。
+- **真实视觉 API 待复测**：本次视觉为 Mock（固定描述），真实 `deepseek-flash` 视觉链路 Phase B 已验证；C1 的真实 Key 复测待用户临时提供（不写入仓库/文档）。
+- **测试计数**：App 单测 Phase B 63 → C1 83（+20）；插件 harness 54 → 59（+5）。
 

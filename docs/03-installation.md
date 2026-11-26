@@ -11,7 +11,7 @@
 | 微信 | WAuxiliary 理论适配 8.0.44 ~ 8.0.65；请以目标设备实际微信版本与 WAuxiliary 说明为准 |
 | WAuxiliary | 最新版（1.2.7+），LSPosed 作用域勾选微信 |
 | 大模型 | 任意 OpenAI 兼容接口（DeepSeek/OpenAI/Kimi/GLM/通义/SiliconFlow/自建），或 Anthropic、Gemini |
-| 视觉模型（可选） | 支持图片输入的多模态 API：DeepSeek **deepseek-flash**、Qwen-VL、GPT-4o-mini、Gemini Flash 等；**deepseek-chat 不支持图片**。不配置则图片消息回落占位提示词 |
+| 视觉模型（可选） | 支持图片输入的多模态 API：DeepSeek **deepseek-flash**、Qwen-VL、GPT-4o-mini、Gemini Flash 等；**deepseek-chat 不支持图片**。不配置则图片/表情包消息回落占位提示词 |
 | 构建环境（可选） | JDK 17、Android SDK platform-34 / build-tools 34.0.0 |
 
 ### 1.1 目标设备准备 LSPosed + WAuxiliary
@@ -27,31 +27,33 @@
 
 ## 2. 安装 App
 
-> 当前交付版本：**App 1.1.1（versionCode 4，debug）/ 插件 1.1.2**；桥接协议仍为 **v1**（Phase B 新增字段全部可选，向后兼容）。
-> App 1.1.1 支持 Phase B：图片消息的本地缩略图 Base64 上报、App 私有媒体缓存、视觉模型两段式识别与失败降级。插件 1.1.2 在插件进程内读取微信已解密的缩略图（不调用 WA `downloadImg`、不联网、不新增线程）。
-> 历史产物仍保留：App 1.0.1 / 插件 1.0.8（Phase A，验收记录见 `docs/06-testing.md` §10）。
+> 当前交付版本：**App 1.2.0（versionCode 5，debug）/ 插件 1.2.3**；桥接协议仍为 **v1**（Phase B/C1 新增字段全部可选，向后兼容）。
+> App 1.2.0 支持 Phase B（图片消息本地缩略图 Base64 上报、私有媒体缓存、视觉两段式识别与失败降级）与 **Phase C1「表情包语义」**：插件从原始 XML 解析表情 `md5`/`cdnurl` 上报，App 仅对白名单腾讯 CDN 下载表情图片 → 私有缓存 → 视觉模型识别图案含义 → 主模型自然回应；下载/识别失败回落占位。插件全程不下载、不联网、不调用 WA `downloadImg`。
+> 历史产物仍保留：App 1.0.1 / 1.1.0 / 1.1.1，插件 1.0.8 / 1.1.2（Phase A/B 验收记录见 `docs/06-testing.md` §10/§11）；插件 1.2.1 / 1.2.2 为 C1 开发中间版本，**最终交付 zip 为 1.2.3**。
 
 ```bash
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 # 或使用交付物：
-adb install -r dist/WeChatAI-App-1.1.1-debug.apk
+adb install -r dist/WeChatAI-App-1.2.0-debug.apk
 ```
 
 ### 2.1 交付物与 sha256 校验
 
 | 交付物 | sha256 |
 |---|---|
-| `dist/WeChatAI-App-1.1.1-debug.apk` | `afe976f3e72b79ab28393c6da70cf9c12bfdb01c44ff19291569801a6bd7e7d8` |
-| `dist/WeChatAI-Plugin-1.1.2.zip` | `2a1eae3aa420c3bb2d0067afe7d52280857709134b691f0c954cfd51c4e785b6` |
+| `dist/WeChatAI-App-1.2.0-debug.apk` | `1ed2ad0008bbf0f2856b1df5680955f33025b995b9275d3f7acfe2fb2df1488c` |
+| `dist/WeChatAI-Plugin-1.2.3.zip` | `1376c9e7fa3cce81d27246db5e015c638c330db89e82d4cd6dc3f45b5d6cf85a` |
 
 ```bash
 # Git Bash / Linux / macOS
-sha256sum dist/WeChatAI-App-1.1.1-debug.apk dist/WeChatAI-Plugin-1.1.2.zip
+sha256sum dist/WeChatAI-App-1.2.0-debug.apk dist/WeChatAI-Plugin-1.2.3.zip
 # Windows PowerShell
-Get-FileHash dist\WeChatAI-App-1.1.1-debug.apk -Algorithm SHA256
+Get-FileHash dist\WeChatAI-App-1.2.0-debug.apk -Algorithm SHA256
 ```
 
-> 校验值不一致时不要安装/部署。历史交付物（App 1.0.1、插件 1.0.8）仍在 `dist/`，其 sha256 见 git 历史和 `docs/06-testing.md` §10。
+> 校验值不一致时不要安装/部署。历史交付物（App 1.0.1 / 1.1.0 / 1.1.1、插件 1.0.8 / 1.1.2）仍在 `dist/`，其 sha256 见 git 历史和 `docs/06-testing.md` §10/§11。
+>
+> 关于插件内置副本：**App 1.2.0 交付版 APK 的 assets 内置插件副本与 `dist/` 最终交付 zip 已对齐为同一版本 1.2.3**（APK 已在插件定版后重新构建），一键部署（§3 方式 A）与 zip/手动部署（方式 B/C）效果一致。
 
 首次打开 App 后：
 
@@ -59,7 +61,7 @@ Get-FileHash dist\WeChatAI-App-1.1.1-debug.apk -Algorithm SHA256
 2. 「模型」页：选择预设或填写 Base URL、API Key、模型名，点「测试连接」。
 3. 「模型」页 → **视觉模型（图片理解）**（可选）：选择接口类型（OpenAI 兼容 / Anthropic / Gemini），填写视觉 Base URL、API Key、模型名（推荐 DeepSeek `deepseek-flash`，注意 `deepseek-chat` 不支持图片；也可用 Qwen-VL / GPT-4o-mini / Gemini Flash），最大 Tokens 建议 ≥900（`deepseek-flash` 有 reasoning，过小可能返回空 content），点「保存视觉配置」→「测试视觉」。
    - 必须同时打开「**启用视觉**」和「**同意上传图片**」两个开关才会真正调用视觉 API；只开一个不生效（隐私双开关）。
-   - 图片会上传到你填写的视觉 API，费用与第三方隐私政策由你确认；不配置则图片消息只回占位提示词，不上传任何图片。
+   - 图片/表情包会上传到你填写的视觉 API，费用与第三方隐私政策由你确认；不配置则图片/表情包消息只回占位提示词，不上传任何图片。表情包图片本身先从腾讯 CDN 下载到本机（仅白名单域名），不会因此经过第三方视觉 API——上传只发生在视觉双开关打开时。
 4. 「人格」页：可选，写一两句初始人设；建议保持「允许人格演化」开启。
 5. 「设置 → 后台与通知」：确认后台服务已启动，通知栏出现 WeChatAI 常驻通知。
 6. **重要（ColorOS/OnePlus 等）**：系统设置 → 应用 → WeChatAI → 耗电管理 → 选择「完全允许后台行为」并确认。
@@ -91,12 +93,12 @@ App → 底部「设置」→「插件部署」：
 
 ```bash
 python tools/build_plugin.py
-# 生成 dist/WeChatAI-Plugin-1.1.2.zip，解压后得到 WeChatAI/ 目录
+# 生成 dist/WeChatAI-Plugin-1.2.3.zip，解压后得到 WeChatAI/ 目录
 ```
 
 ## 4. 启用插件
 
-> **更新插件时注意**：WAuxiliary 会缓存已编译脚本。只改 `src/*.java` 不会生效；必须同时提升 `info.prop` 的 version、改一行 `main.java`（强制重编译）、**整目录重推**、强制停止并重启微信，最后在 `plugin.log` 里确认出现新版本号与心跳。当前插件版本 1.1.2，加载日志中的构建标记为 `构建 image-b1c`。
+> **更新插件时注意**：WAuxiliary 会缓存已编译脚本。只改 `src/*.java` 不会生效；必须同时提升 `info.prop` 的 version、改一行 `main.java`（强制重编译）、**整目录重推**、强制停止并重启微信，最后在 `plugin.log` 里确认出现新版本号与心跳。当前插件版本 **1.2.3**，加载日志中的构建标记为 `构建 emoji-c1`（Phase C1）；旧版 1.1.2 的标记是 `image-b1c`。
 
 1. 微信 → 我 → 设置 → **WAuxiliary** → **插件管理**；
 2. 找到「WeChatAI 微信智能体」并启用（如没有，重启微信或重新载入插件列表）；
@@ -119,7 +121,8 @@ bash tools/check_target.sh
 目标设备连接 adb 后，可运行：
 
 ```bash
-bash tools/install_on_target.sh     # 默认安装 dist/WeChatAI-App-1.1.1-debug.apk 并推送插件
+APK=dist/WeChatAI-App-1.2.0-debug.apk bash tools/install_on_target.sh   # 安装 App 1.2.0 并推送 dist 插件
+# 若脚本内置默认 APK 变量仍指向旧版本，用 APK=... 覆盖即可
 ```
 
 脚本会：安装 App APK → 在目标设备创建插件目录 → 逐个 push 插件文件 → 打印 LSPosed/WAuxiliary 启用与验收清单。
@@ -136,20 +139,23 @@ bash tools/install_on_target.sh     # 默认安装 dist/WeChatAI-App-1.1.1-debug
 | 限频 | 每会话每分钟最多回复次数（App 与插件双重限频） |
 | 会话暂停 | 微信会话列表长按 →「WeChatAI 会话开关」；或发送 `/ai mute` |
 
-### 5.1 图片 / 表情包消息（Phase B：插件 v1.1.2 + App 1.1.1）
+### 5.1 图片 / 表情包消息（Phase B + C1：插件 v1.2.3 + App 1.2.0）
 
-| 消息 | 是否触发 | Phase B 行为 |
+| 消息 | 是否触发 | 当前行为 |
 |---|---|---|
 | 私聊图片 | 按私聊触发规则 | 插件读取微信已解密的本地缩略图 → `image_b64` 上报 → App 写私有缓存得到 `media_path` → 视觉已启用+同意则先识别画面，否则占位提示词；最终都由主模型文字回复 |
-| 私聊表情包 | 按私聊触发规则 | 仍只占位：`msg_type=emoji`、文本 `[表情包]`，**无图片字段**（WA 不提供表情画面），视觉模型不参与 |
+| 私聊表情包 | 按私聊触发规则 | **Phase C1**：插件从原始 XML 提取表情 `md5` 与可下载 `cdnurl`（清洗后随 `image_md5`/`image_url` 上报）→ App 仅对白名单腾讯 CDN 下载表情图片 → 私有缓存 → 视觉已启用+同意则识别图案含义并注入提示词 → 主模型自然回应；下载/识别失败回落 Phase A 占位 |
 | 群聊图片/表情包 | 仅 @我 | 微信图片消息本身无法携带 @，因此群图片实际基本不会触发；未 @ 时静默丢弃 |
-| 语音/文件/视频 | 不触发 | 本阶段只识别打标，保持原有过滤行为；留待 Phase C（ASR/文件文本） |
+| 语音/文件/视频 | 不触发 | 本阶段只识别打标，保持原有过滤行为；留待后续（ASR/文件文本） |
 | `/ai ...` 命令 | 仅文本 | 自己发出的图片/表情包不会触发命令 |
 
-- **插件不下载图片**：不调用 WA `downloadImg`（BeanShell 多线程下会永久阻塞/死锁）。图片消息时插件只提取 `image_md5`、`image_url`（bigImgUrl→midImgUrl 兜底）、`image_key` 字符串；然后在唯一 worker 线程内把 `getImgPath()` 返回的虚拟路径 `THUMBNAIL_DIRPATH://th_<hash>` 解析为微信进程内已解密的缩略图文件（`/data/data/com.tencent.mm/MicroMsg/<账号hash>/image2/<hash前2位>/<hash第3-4位>/th_<hash>`，枚举账号目录、最多 6 次×250ms 重试），流式读取（≤900KB）、校验 JPEG/PNG/GIF 魔数后 Base64 上报 `image_b64`/`image_mime`。找不到/失败则不带该字段，App 回落占位。
-- **App 侧缓存**：解码 Base64 → 魔数校验 → ≤1.2MB → 原子写入 `<cacheDir>/media/img_<md5或eventId>.<ext>` → trim（≤40 文件且 ≤32MB）→ `media_path`；失败记 WARN 并回落占位。媒体不落库（DB 仍 schema v1）。
-- **视觉两段式**：图片消息且视觉已配置（启用+同意+provider 完整）时，App 读本地图片 → 视觉模型生成客观描述（提示词要求只描述看到的、不确定就说不确定）→ 描述注入主模型系统提示词；主模型仍用原 provider 与人格回复。任何失败（未配置/文件缺失/HTTP 错误/空描述）回落 Phase A 占位提示词（"看不到画面/不要编造"文案不变）。
-- **触发后仍受静默时段、限频、会话静音、去重约束**；表情包只是占位，不进入 L1 记忆提取。
+- **插件不下载图片/表情包**：不调用 WA `downloadImg`（BeanShell 多线程下会永久阻塞/死锁）。图片消息时插件只提取 `image_md5`、`image_url`（bigImgUrl→midImgUrl 兜底）、`image_key` 字符串；然后在唯一 worker 线程内把 `getImgPath()` 返回的虚拟路径 `THUMBNAIL_DIRPATH://th_<hash>` 解析为微信进程内已解密的缩略图文件（`/data/data/com.tencent.mm/MicroMsg/<账号hash>/image2/<hash前2位>/<hash第3-4位>/th_<hash>`，枚举账号目录、最多 6 次×250ms 重试），流式读取（≤900KB）、校验 JPEG/PNG/GIF 魔数后 Base64 上报 `image_b64`/`image_mime`。找不到/失败则不带该字段，App 回落占位。
+- **图片消息的 `image_url` 是 CDN key（非 URL），App 永不下载**；只有 `msg_type=emoji` 才允许按 `image_url` 联网取图。
+- **表情包语义（Phase C1）**：插件收到 `msg_type=emoji` 时读取原始 XML，提取 `md5` 与 `cdnurl`（属性解析容忍 `name = "value"` 两侧空格；`*#*`→`:`、`&amp;`→`&`；仅 http/https 且 12~4000 字符），复用可选字段 `image_md5`/`image_url` 上报；诊断日志一行 `[EMOJI] rawLen=... md5=... urlLen=... urlHost=...`，只打印长度与 host（不打印完整 URL）。真机确认 `cdnurl` 是 **http 明文直链、免鉴权可直接下载**，返回明文 PNG/JPEG/GIF；本地 `/data/data/com.tencent.mm/MicroMsg/<账号>/emoji/<md5>` 缓存文件是**加密的（文件头随机）**，本阶段不使用。
+- **App 侧下载与缓存（仅 emoji 允许联网）**：表情包优先用 `image_b64`（若有）；无 b64 时用清洗后的 `image_url`，先过 **SSRF 白名单**（仅 http/https、URL≤4096、host 必须为 `.qq.com`/`.qpic.cn`/`.weixin.qq.com`/`.wechat.com`/`.gtimg.cn`/`.tencent.com` 结尾，拒绝 localhost/IP 字面量/file 协议），再用 `HttpURLConnection` 下载（建连 4s / 读 6s、跟随重定向、微信 UA、仅 2xx、超过 1.2MB 放弃）。字节 → 魔数校验（JPEG/PNG/GIF/WEBP）→ 原子写入 `<cacheDir>/media/img_<md5或eventId>.<ext>`（`.part`→rename）→ trim（≤40 文件且 ≤32MB）→ `media_path`；失败记 WARN `表情包缓存失败（回落占位）`，成功记 INFO `表情包缓存成功: <path> · <N>B · <ext>`。媒体不落库（DB 仍 schema v1）。
+- **视觉两段式（图片与表情包都适用）**：视觉已配置（启用+同意+provider 完整）时，App 读本地图片 → 视觉模型生成客观描述（提示词要求只描述看到的、不确定就说不确定）→ 描述注入主模型系统提示词，并同时附在当前消息文本（`[图片]（图片内容：…）` / `[表情包]（图片内容：…）`）；主模型仍用原 provider 与人格回复。任何失败（未配置/文件缺失/下载失败/HTTP 错误/空描述）回落 Phase A 占位提示词（"看不到画面/不要编造"文案不变）。
+- **触发后仍受静默时段、限频、会话静音、去重约束**；图片/表情包仍以占位文本写 L0、不进入 L1 记忆提取，视觉描述不落库。
+- **隐私**：表情包下载是**设备直接向腾讯 CDN 取图**（不经第三方视觉 API）；视觉识别仍受「启用视觉」+「同意上传图片」双开关约束，未同意不会上传任何图片。
 
 ## 6. 微信内命令（仅本人发送有效）
 
@@ -174,5 +180,7 @@ bash tools/install_on_target.sh     # 默认安装 dist/WeChatAI-App-1.1.1-debug
 - **图片消息 AI 只回一句、不描述画面**：先确认 App「模型」页视觉模型区已同时打开「启用视觉」+「同意上传图片」并保存、且 provider（BaseURL/Key/模型）完整；再确认插件日志有 `图片本地命中`、App 调试状态 `/v1/debug/state.media.last_ok=true`。视觉未配置/识别失败/图片未缓存都会按设计回落占位，不报错。
 - **视觉接口报错或返回空 content**：`deepseek-chat` 不支持图片，请改用 `deepseek-flash` 等视觉模型；`deepseek-flash` 有 reasoning，`maxTokens` 建议 ≥900（默认 900），过小可能只返回推理、content 为空。
 - **图片没有缓存成功（media_path 为空）**：常见原因是微信尚未把该聊天图片的缩略图写入本地缓存（可先打开该图片再重发）、聊天记录被清理、或缩略图文件超过 900KB 上限。插件 trace（`wcai_trace_enabled=true`）会记录 `[IMG]` 与 `图片本地未找到` 原因；App 侧会记 WARN `图片缓存失败（回落占位）`。
-- **历史消息里的图片仍显示占位**：Phase B 媒体不落库（DB v1），只有当前轮处理的图片会进入视觉识别；历史图片消息仍以 `[图片]` 占位参与上下文，这是已知限制（见 `docs/07-limitations.md` §4.1）。
+- **历史消息里的图片仍显示占位**：Phase B/C1 媒体不落库（DB v1），只有当前轮处理的图片/表情包会进入视觉识别；历史图片/表情包消息仍以 `[图片]`/`[表情包]` 占位参与上下文，这是已知限制（见 `docs/07-limitations.md` §4.1/§4.2）。
+- **表情包 AI 没描述图案/只回了句话**：先确认插件日志有 `[EMOJI] rawLen=... md5=... urlLen=... urlHost=...`（说明插件已解析到表情 md5/cdnurl），再看 App 日志是否有 `表情包缓存成功: ...` 与 `/v1/debug/state.media.last_ok=true`。若出现 `表情包缓存失败（回落占位）`，常见原因：cdnurl 过期/失效、CDN 域名不在白名单、下载超时（4s/6s）、超过 1.2MB、或当前网络不可达；视觉未同时开启「启用视觉」+「同意上传图片」也会回落占位。以上都属设计内降级，不影响文字回复。
+- **表情包会下载/上传吗**：仅表情包允许 App 按白名单腾讯 CDN 直链下载到本机私有缓存（图片消息的 CDN key 永不下载），下载不经过第三方；只有视觉双开关打开时，本地图片才会上传到你配置的视觉 API；日志不打印完整 URL/Key。
 - **图片/视觉相关费用**：视觉请求会计入你配置的视觉 API 账单；单张图约 1~5 秒（deepseek-flash 有 reasoning），可在 App 中关闭「启用视觉」随时回到占位模式。
