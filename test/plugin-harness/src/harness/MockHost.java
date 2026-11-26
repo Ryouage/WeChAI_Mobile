@@ -17,6 +17,13 @@ public class MockHost {
 
     public final Map<String, String> config = new ConcurrentHashMap<>();
     public final List<Sent> sent = Collections.synchronizedList(new ArrayList<>());
+    public final List<Sent> sentImages = Collections.synchronizedList(new ArrayList<>());
+    /** Phase C3 测试夹具：最小 JPEG 字节（与 App 下发 media 对比） */
+    public static final byte[] MOCK_MEDIA_BYTES = new byte[]{
+        (byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0,
+        0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00,
+        0x00, 0x01, 0x00, 0x01, 0x00, 0x00, (byte) 0xFF, (byte) 0xD9
+    };
     public final List<MockMsg> history = Collections.synchronizedList(new ArrayList<>());
     public final List<MockFriend> friends = new ArrayList<>();
     public final List<MockGroup> groups = new ArrayList<>();
@@ -112,6 +119,23 @@ public class MockHost {
             resp.put("ok", true).put("action", "skip").put("reason", "quiet_hours");
         } else if ("error".equals(replyMode)) {
             resp.put("ok", false).put("action", "error").put("code", "llm_not_configured").put("message", "mock error");
+        } else if ("media".equals(replyMode) || "media-bad".equals(replyMode)) {
+            resp.put("ok", true).put("request_id", "mock-media").put("action", "reply");
+            JSONObject reply = new JSONObject();
+            String text = "好，再发一次～";
+            reply.put("text", text);
+            reply.put("parts", new JSONArray().put(text));
+            reply.put("delay_ms", 0);
+            JSONObject media = new JSONObject();
+            media.put("kind", "image");
+            media.put("mime", "image/jpeg");
+            media.put("md5", "mockmedia001");
+            media.put("b64", "media-bad".equals(replyMode)
+                ? "!!!not-base64!!!"
+                : java.util.Base64.getEncoder().encodeToString(MOCK_MEDIA_BYTES));
+            reply.put("media", new JSONArray().put(media));
+            resp.put("reply", reply);
+            resp.put("engine", new JSONObject().put("provider", "mock").put("model", "mock").put("latency_ms", 1));
         } else if ("multi".equals(replyMode)) {
             resp.put("ok", true).put("request_id", "mock-multi").put("action", "reply");
             JSONObject reply = new JSONObject();
@@ -176,6 +200,11 @@ public class MockHost {
 
     public void insertSystemMsg(String talker, String content) {
         systemMsgs.add(talker + ": " + content);
+    }
+
+    public void sendImage(String talker, String sendPath) {
+        sentImages.add(new Sent(talker, sendPath));
+        logs.add("SEND_IMAGE " + talker + ": " + sendPath);
     }
 
     /** 护栏：插件若调用 WA downloadImg 会被记录（B1 断言必须为 0） */

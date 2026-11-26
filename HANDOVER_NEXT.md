@@ -370,7 +370,7 @@ media.last_ok=true
 - 探针事实：表情 XML 含 `md5` 与 `cdnurl`；`cdnurl` 是 http 明文直链（`*#*`→`:` 清洗后可直接下载、免鉴权），返回明文 PNG/JPEG/GIF（同一样本实测 PNG 300×287 138KB，另一枚返回 JPEG 64854B）；本地 `MicroMsg/<账号>/emoji/<md5>` 是加密文件，本阶段不用。
 - App 链路：BridgeJson → ImageMediaResolver（emoji 分支）→ 白名单下载 → MediaCache.storeBytes → mediaPath → 视觉（Mock，请求体含 `data:image/...;base64,`）→ PromptBuilder 表情包有描述态 → 主模型正常回复。
 - 降级路径（视觉未配置/下载失败/白名单拒绝/GIF 不被 provider 支持）由单测与 harness 覆盖，回落 Phase A 占位文案。
-- **真实视觉 API 待复测**：本次视觉为 Mock；Phase B 已用真实 `deepseek-flash` 验证视觉链路，C1 真实 Key 复测待用户临时提供（不写入文件）。
+- **真实视觉 API 复测通过（2026-11-26）**：用户临时提供 DeepSeek Key（不写入仓库/文件，测试后已从设备清除）；合成表情事件（真实表情包 PNG）→ 视觉准确识别「中老年男性、黑络腮胡、白色圆环头箍、紫色外衣」→ 主模型回复「这是好事啊——所以是什么好事，说来听听？」，端到端 5.35s。
 
 ### 5.4 回归
 
@@ -396,7 +396,7 @@ media.last_ok=true
 - **BeanShell 雷区**：单 worker 线程不可加线程/定时器；不调用 WA `downloadImg`；插件按 version 缓存脚本，改插件必须升版本+改 main.java+整目录重推+重启微信。
 - **微信风控**：仅白名单测试联系人，避免高频/群发。
 - **已知历史问题**：极短时间连发多条（~1s 4 条）WA 回调可能丢个别消息；插件 log 刷盘有延迟；L1 记忆偶发漏（摘要能包含）；release 打包/签名未做；`docs/08-final-report.md` 未写。
-- **交付遗留（非阻塞）**：C1 真实视觉 API 复测待用户提供临时 Key（上一枚已删除失效；Mock 视觉链路与 Phase B 真实 deepseek-flash 视觉链路均已验证）。`tools/install_on_target.sh` 默认 APK 已更新为 1.2.0；插件 helper 重复/未使用项已清理，`Service.java` 无重复函数。
+- **交付遗留（非阻塞）**：无（C1 真实视觉复测已通过；`tools/install_on_target.sh` 默认 APK 已更新为 1.2.0；插件 helper 重复/未使用项已清理）。
 - **触发白名单未变**：仅 `wxid_lj6mn43zqmhi29`；语音/文件/视频不触发；`/ai` 只对文本。
 
 ---

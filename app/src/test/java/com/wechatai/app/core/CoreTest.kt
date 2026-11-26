@@ -4,11 +4,14 @@ import com.wechatai.app.core.agent.ReplySanitizer
 import com.wechatai.app.core.agent.ToolProtocol
 import com.wechatai.app.core.agent.ParsedOutput
 import com.wechatai.app.core.bridge.BridgeJson
+import com.wechatai.app.core.media.CachedMedia
 import com.wechatai.app.core.memory.InMemoryAgentStore
 import com.wechatai.app.core.memory.MemoryRetrieval
+import com.wechatai.app.core.model.AgentReply
 import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.core.model.PersonaEvolution
 import com.wechatai.app.core.model.PersonaState
+import com.wechatai.app.core.model.ReplyMedia
 import com.wechatai.app.core.model.AttitudeDelta
 import com.wechatai.app.core.model.ContactAttitude
 import com.wechatai.app.core.model.TraitVector
@@ -16,6 +19,7 @@ import com.wechatai.app.core.persona.PersonaEngine
 import com.wechatai.app.core.util.Json
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -270,5 +274,86 @@ class CoreTest {
         }
         assertNotNull(atLimit.imageB64)
         assertEquals(1_600_000, atLimit.imageB64!!.length)
+    }
+
+    // ---------- Phase C3：AI 主动发图/表情（重发最近媒体） ----------
+
+    @Test
+    fun parseReplyWithResendLastMediaFlag() {
+        val p = ToolProtocol.parse("{\"type\":\"reply\",\"text\":\"好，再发一次～\",\"resend_last_media\":true}")
+        assertTrue(p is ParsedOutput.Reply)
+        val r = p as ParsedOutput.Reply
+        assertEquals("好，再发一次～", r.text)
+        assertTrue(r.resendLastMedia)
+
+        // 无 type 的直接回复分支同样解析该字段
+        val direct = ToolProtocol.parse("{\"text\":\"再发一次\",\"resend_last_media\":true}")
+        assertTrue(direct is ParsedOutput.Reply)
+        assertTrue((direct as ParsedOutput.Reply).resendLastMedia)
+    }
+
+    @Test
+    fun parseReplyWithoutResendFlagDefaultsFalse() {
+        val p = ToolProtocol.parse("{\"type\":\"reply\",\"text\":\"你好\"}")
+        assertTrue(p is ParsedOutput.Reply)
+        assertFalse((p as ParsedOutput.Reply).resendLastMedia)
+
+        // 工具调用不带该标记
+        val tool = ToolProtocol.parse("{\"type\":\"tool\",\"tool\":\"time_now\",\"args\":{}}")
+        assertTrue(tool is ParsedOutput.ToolCall)
+    }
+
+    @Test
+    fun bridgeReplyResponseIncludesResendMedia() {
+        val reply = AgentReply(
+            requestId = "req-media",
+            action = "reply",
+            parts = listOf("好，再发一次～"),
+            delayMs = 300L,
+            media = listOf(
+                ReplyMedia(kind = "image", mime = "image/jpeg", md5 = "0123456789abcdef", b64 = "QUJD")
+            ),
+        )
+        val replyObj = BridgeJson.replyResponse(reply).getJSONObject("reply")
+        assertEquals("好，再发一次～", replyObj.getString("text"))
+        val media = replyObj.getJSONArray("media")
+        assertEquals(1, media.length())
+        val item = media.getJSONObject(0)
+        assertEquals("image", item.getString("kind"))
+        assertEquals("image/jpeg", item.getString("mime"))
+        assertEquals("0123456789abcdef", item.getString("md5"))
+        assertEquals("QUJD", item.getString("b64"))
+    }
+
+    @Test
+    fun bridgeReplyResponseOmitsMediaWhenEmpty() {
+        val reply = AgentReply(requestId = "req-plain", action = "reply", parts = listOf("普通回复"))
+        val replyObj = BridgeJson.replyResponse(reply).getJSONObject("reply")
+        assertFalse("无媒体时不应输出 media 字段", replyObj.has("media"))
+        assertEquals("普通回复", replyObj.getString("text"))
+    }
+
+    @Test
+    fun cachedMediaJsonRoundTrip() {
+        val image = CachedMedia(
+            path = "/data/local/tmp/wcai/media/img_a.jpg",
+            kind = "image",
+            mime = "image/jpeg",
+            md5 = "0123456789abcdef0123456789abcdef",
+            at = 1_700_000_000_000L,
+        )
+        assertEquals(image, CachedMedia.fromJson(image.toJson().toString()))
+
+        val emoji = CachedMedia(path = "/data/local/tmp/wcai/media/img_b.png", kind = "emoji", mime = "image/png")
+        assertEquals(emoji, CachedMedia.fromJson(emoji.toJson().toString()))
+    }
+
+    @Test
+    fun cachedMediaJsonInvalidReturnsNull() {
+        assertNull(CachedMedia.fromJson(null))
+        assertNull(CachedMedia.fromJson(""))
+        assertNull(CachedMedia.fromJson("   "))
+        assertNull(CachedMedia.fromJson("不是 json"))
+        assertNull("缺 path 视为非法", CachedMedia.fromJson("{\"kind\":\"image\"}"))
     }
 }

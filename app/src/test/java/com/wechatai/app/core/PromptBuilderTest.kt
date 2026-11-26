@@ -95,4 +95,34 @@ class PromptBuilderTest {
         assertTrue("无描述时应说明无法读取表情包", prompt.contains("无法读取"))
         assertFalse("无描述时不应出现视觉模型说明", prompt.contains("你已经通过视觉模型"))
     }
+
+    // ---------- Phase C3：AI 主动发图/表情（重发最近媒体） ----------
+
+    private fun systemWithCachedMedia(hasCachedMedia: Boolean): String = PromptBuilder.buildSystem(
+        config = AgentConfig(agentName = "小满"),
+        agentName = "小满",
+        persona = PersonaState(),
+        attitude = null,
+        summary = null,
+        memories = emptyList(),
+        toolDocs = "（无可用工具）",
+        now = 1_700_000_000_000L,
+        ctx = PromptContext(contactName = "张三", isGroup = false, hasCachedMedia = hasCachedMedia),
+        maxToolRounds = 2,
+    )
+
+    @Test
+    fun cachedMediaAddsResendSection() {
+        val prompt = systemWithCachedMedia(true)
+        assertTrue("有缓存媒体时应提示可以重发", prompt.contains("重发媒体"))
+        assertTrue("应给出 resend_last_media 字段名", prompt.contains("resend_last_media"))
+        assertTrue("应要求仅在用户明确要求时使用", prompt.contains("明确要求"))
+    }
+
+    @Test
+    fun withoutCachedMediaNoResendSection() {
+        val prompt = systemWithCachedMedia(false)
+        assertFalse("无缓存媒体时不应出现重发说明", prompt.contains("重发媒体"))
+        assertFalse("无缓存媒体时不应出现 resend_last_media", prompt.contains("resend_last_media"))
+    }
 }

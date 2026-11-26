@@ -4,7 +4,7 @@ import com.wechatai.app.core.util.Json
 import org.json.JSONObject
 
 sealed class ParsedOutput {
-    data class Reply(val text: String) : ParsedOutput()
+    data class Reply(val text: String, val resendLastMedia: Boolean = false) : ParsedOutput()
     data class ToolCall(val tool: String, val args: JSONObject) : ParsedOutput()
     data class Raw(val text: String) : ParsedOutput()
 }
@@ -25,10 +25,10 @@ object ToolProtocol {
         }
         if (type == "reply") {
             val text = obj.optString("text", "")
-            if (text.isNotBlank()) return ParsedOutput.Reply(text)
+            if (text.isNotBlank()) return ParsedOutput.Reply(text, obj.optBoolean("resend_last_media", false))
         }
         val directText = obj.optString("text", "")
-        if (directText.isNotBlank()) return ParsedOutput.Reply(directText)
+        if (directText.isNotBlank()) return ParsedOutput.Reply(directText, obj.optBoolean("resend_last_media", false))
         return ParsedOutput.Raw(stripFence(raw))
     }
 

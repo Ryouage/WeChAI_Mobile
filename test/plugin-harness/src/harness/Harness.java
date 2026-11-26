@@ -167,6 +167,39 @@ public class Harness {
         host.replyMode = "reply";
         }
 
+        // 14. Phase C3：App 随回复下发媒体 → 插件写入缓存并调用 WA sendImage
+        if (!realMode) {
+        host.replyMode = "media";
+        host.sent.clear();
+        host.sentImages.clear();
+        deliver(msg("wxid_friend", "wxid_friend", false, false, "重发媒体", false));
+        boolean mediaTextSent = waitUntil(() -> host.sent.size() >= 1, 8000);
+        check("媒体回复文字仍发送", mediaTextSent);
+        boolean mediaSent = waitUntil(() -> host.sentImages.size() >= 1, 8000);
+        check("媒体回复触发 sendImage", mediaSent);
+        if (mediaSent) {
+            check("媒体回复发往正确会话", "wxid_friend".equals(host.sentImages.get(0).talker));
+            java.io.File sentFile = new java.io.File(host.sentImages.get(0).text);
+            check("媒体文件已写入插件缓存", sentFile.isFile());
+            boolean bytesOk = false;
+            try {
+                bytesOk = java.util.Arrays.equals(java.nio.file.Files.readAllBytes(sentFile.toPath()), MockHost.MOCK_MEDIA_BYTES);
+            } catch (Throwable t) {}
+            check("媒体文件字节与下发一致", bytesOk);
+            check("重发媒体日志存在", host.logs.stream().anyMatch(l -> l.contains("已重发媒体")));
+        }
+        // 非法 base64：不发送、不崩溃、文字仍发送
+        host.replyMode = "media-bad";
+        host.sent.clear();
+        int imagesBefore = host.sentImages.size();
+        deliver(msg("wxid_friend", "wxid_friend", false, false, "重发坏媒体", false));
+        boolean badTextSent = waitUntil(() -> host.sent.size() >= 1, 8000);
+        Thread.sleep(800);
+        check("非法媒体时文字仍发送", badTextSent);
+        check("非法媒体时不调用 sendImage", host.sentImages.size() == imagesBefore);
+        host.replyMode = "reply";
+        }
+
         // 11. 去重：同一条消息重复投递只处理一次
         host.sent.clear();
         MockMsg dup = msg("wxid_friend", "wxid_friend", false, false, "重复消息", false);

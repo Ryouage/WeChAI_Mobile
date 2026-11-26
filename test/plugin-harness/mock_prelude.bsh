@@ -16,6 +16,7 @@ void notify(String title, String text) { __host.notify(title, text); }
 void sendText(String talker, String content) { __host.sendText(talker, content); }
 void sendText(String talker, String content, Object callback) { __host.sendText(talker, content); }
 void insertSystemMsg(String talker, String content, long createTime) { __host.insertSystemMsg(talker, content); }
+void sendImage(String talker, String sendPath) { __host.sendImage(talker, sendPath); }
 
 // 护栏：插件禁止调用 WA 的 downloadImg（会阻塞），harness 记录调用次数供断言
 void downloadImg(Object imageMsg, String savePath) { __host.downloadImgCalled(); }

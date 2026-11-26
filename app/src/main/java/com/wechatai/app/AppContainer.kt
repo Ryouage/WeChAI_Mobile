@@ -9,6 +9,7 @@ import com.wechatai.app.core.bridge.HttpResponseData
 import com.wechatai.app.core.bridge.LocalHttpServer
 import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.llm.UrlConnectionTransport
+import com.wechatai.app.core.media.CachedMedia
 import com.wechatai.app.core.media.HttpMediaFetcher
 import com.wechatai.app.core.media.ImageMediaResolver
 import com.wechatai.app.core.media.LlmVisionDescriber
@@ -65,7 +66,15 @@ class AppContainer(val context: Context) {
     val transport = UrlConnectionTransport()
     // Phase B2：视觉模型（图片理解）；未配置时引擎自动回落 Phase A 占位提示词
     val visionDescriber = LlmVisionDescriber(transport)
-    val engine = AgentEngine(db, Clock.SYSTEM, transport, visionDescriber) { msg -> log("INFO", msg) }
+    val engine = AgentEngine(
+        store = db,
+        clock = Clock.SYSTEM,
+        transport = transport,
+        visionDescriber = visionDescriber,
+        logger = { msg -> log("INFO", msg) },
+        // Phase C3：把本会话最近一张已缓存媒体交给引擎（用于 AI 明确要求时重发）
+        lastMediaProvider = { talker -> lastMedia(talker) },
+    )
     // Phase B1：图片接收缓存（App 私有 cacheDir，失败不阻塞主流程）
     // Phase C1：表情包可回落 http image_url 下载，下载器负责 SSRF 白名单与超时
     val mediaCache = MediaCache(File(context.cacheDir, "media"))
@@ -172,6 +181,8 @@ class AppContainer(val context: Context) {
             } else {
                 log("INFO", "图片缓存成功: " + stored.path + " · " + stored.bytes + "B · " + stored.ext)
             }
+            // Phase C3：记录该会话最近一张已缓存媒体（供 AI 明确要求时重发；失败忽略）
+            rememberLastMedia(event, stored)
             return stored.path
         }
         val emojiPayload = isEmoji && (!event.imageUrl.isNullOrBlank() || !event.imageB64.isNullOrBlank())
@@ -187,6 +198,29 @@ class AppContainer(val context: Context) {
             log("WARN", "图片缓存失败（回落占位）")
         }
         return null
+    }
+
+    /** Phase C3：把最近一次成功缓存的媒体写入 DB kv（key = media_last_<talker>；失败忽略） */
+    private fun rememberLastMedia(event: ChatEvent, stored: MediaCache.Stored) {
+        try {
+            val cached = CachedMedia(
+                path = stored.path,
+                kind = event.msgType,
+                mime = event.imageMime ?: "image/jpeg",
+                md5 = event.imageMd5 ?: File(stored.path).name,
+                at = System.currentTimeMillis(),
+            )
+            db.setMeta("media_last_" + event.talker, cached.toJson().toString())
+        } catch (e: Exception) {
+            // 记录失败不影响主流程
+        }
+    }
+
+    /** Phase C3：该会话最近一次成功缓存的媒体（无则 null） */
+    fun lastMedia(talker: String): CachedMedia? = try {
+        CachedMedia.fromJson(db.meta("media_last_" + talker))
+    } catch (e: Exception) {
+        null
     }
 
     fun scheduleConsolidation(talker: String, displayName: String) {

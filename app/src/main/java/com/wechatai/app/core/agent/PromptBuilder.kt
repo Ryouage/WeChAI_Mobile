@@ -20,6 +20,8 @@ data class PromptContext(
     val mediaPath: String? = null,
     /** 视觉模型对本条图片的识别结果（非空表示模型「看得到」画面） */
     val imageDescription: String? = null,
+    /** Phase C3：本会话里存在可供重发的最近媒体（仅此时提示模型可以用 resend_last_media） */
+    val hasCachedMedia: Boolean = false,
 )
 
 object PromptBuilder {
@@ -137,6 +139,13 @@ object PromptBuilder {
                 sb.append("- 不要编造图片/表情包里的内容、物体、文字或情绪细节，也不要假装自己看到了。\n")
                 sb.append("- 可以自然回应（例如表示收到、顺着当前话题接一句、或请对方用文字说说），保持你平时的语气。\n\n")
             }
+        }
+
+        if (ctx.hasCachedMedia) {
+            sb.append("## 重发媒体（可选）\n")
+            sb.append("本会话里你最近收到过一张图片/表情包。只有当用户明确要求「再发一遍 / 重发刚才那张图 / 再来一次那个表情」时，才可以在 reply JSON 里加上 \"resend_last_media\": true，让系统把那一次媒体再发一遍。\n")
+            sb.append("- 一次最多重发一张；不要主动重发、不要反复复读；用户没要求时绝不要加该字段。\n")
+            sb.append("- 示例：{\"type\":\"reply\",\"text\":\"好，再发一次～\",\"resend_last_media\":true}\n\n")
         }
 
         sb.append("## 输出格式（必须严格遵守）\n")

@@ -211,6 +211,14 @@ data class ToolAudit(
     val createdAt: Long = 0L,
 )
 
+/** Phase C3：随回复一起下发给插件的重发媒体（单条回复最多 1 项） */
+data class ReplyMedia(
+    val kind: String, // image | emoji
+    val mime: String,
+    val md5: String = "",
+    val b64: String,
+)
+
 /** Agent 返回结果 */
 data class AgentReply(
     val requestId: String,
@@ -223,6 +231,7 @@ data class AgentReply(
     val provider: String = "",
     val model: String = "",
     val latencyMs: Long = 0L,
+    val media: List<ReplyMedia> = emptyList(),
     val toolCalls: List<ToolTrace> = emptyList(),
 ) {
     fun text(): String = parts.joinToString("")

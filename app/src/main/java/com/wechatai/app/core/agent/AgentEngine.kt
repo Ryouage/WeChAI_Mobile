@@ -9,6 +9,7 @@ import com.wechatai.app.core.llm.LlmRequest
 import com.wechatai.app.core.llm.LlmResponse
 import com.wechatai.app.core.llm.LlmTransport
 import com.wechatai.app.core.llm.UrlConnectionTransport
+import com.wechatai.app.core.media.CachedMedia
 import com.wechatai.app.core.media.ImageDescriber
 import com.wechatai.app.core.memory.AgentStore
 import com.wechatai.app.core.memory.MemoryRetrieval
@@ -17,12 +18,15 @@ import com.wechatai.app.core.model.ChatEvent
 import com.wechatai.app.core.model.ContactAttitude
 import com.wechatai.app.core.model.HistoryItem
 import com.wechatai.app.core.model.PersonaState
+import com.wechatai.app.core.model.ReplyMedia
 import com.wechatai.app.core.model.StoredMessage
 import com.wechatai.app.core.model.ToolTrace
 import com.wechatai.app.core.persona.PersonaEngine
 import com.wechatai.app.core.tools.ToolContext
 import com.wechatai.app.core.tools.ToolRegistry
+import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Base64
 import java.util.Date
 import java.util.Locale
 import java.util.Random
@@ -44,6 +48,8 @@ class AgentEngine(
     private val visionDescriber: ImageDescriber? = null,
     /** 运行日志回调（由 AppContainer 注入，写 App 运行日志） */
     private val logger: ((String) -> Unit)? = null,
+    /** Phase C3：该会话最近一次成功缓存的媒体提供者（未注入时禁用主动重发） */
+    private val lastMediaProvider: ((String) -> CachedMedia?)? = null,
 ) {
     private val toolRegistry = ToolRegistry(store)
     val consolidator: Consolidator = Consolidator(store, clock, transport)
@@ -105,6 +111,8 @@ class AgentEngine(
         val memories = MemoryRetrieval.retrieve(store, contactId, memQuery, settings.agent.memoryTopK, now)
         val toolDocs = toolRegistry.toolDocs(settings.tools, false)
         val imageDescription = resolveImageDescription(event, settings)
+        // Phase C3：本会话最近一张已缓存媒体（仅在模型明确要求重发时使用）
+        val lastMedia = lastMediaProvider?.invoke(event.talker)
         val systemPrompt = PromptBuilder.buildSystem(
             config = settings.agent,
             agentName = agentName,
@@ -123,6 +131,7 @@ class AgentEngine(
                 msgType = event.msgType,
                 mediaPath = event.mediaPath,
                 imageDescription = imageDescription,
+                hasCachedMedia = lastMedia != null,
             ),
             maxToolRounds = settings.agent.maxToolRounds,
         )
@@ -144,6 +153,7 @@ class AgentEngine(
         val client = clientFor(settings)
         val traces = ArrayList<ToolTrace>()
         var finalText = ""
+        var pendingResend = false
         var lastErr: LlmException? = null
         var latency = 0L
         try {
@@ -154,6 +164,7 @@ class AgentEngine(
                 when (val parsed = ToolProtocol.parse(resp.text)) {
                     is ParsedOutput.Reply -> {
                         finalText = parsed.text
+                        pendingResend = parsed.resendLastMedia
                         break
                     }
                     is ParsedOutput.Raw -> {
@@ -172,7 +183,10 @@ class AgentEngine(
                             val last = client.chat(LlmRequest(messages.toList(), systemPrompt, settings.provider.temperature, settings.provider.maxTokens))
                             latency += last.latencyMs
                             finalText = when (val lp = ToolProtocol.parse(last.text)) {
-                                is ParsedOutput.Reply -> lp.text
+                                is ParsedOutput.Reply -> {
+                                    pendingResend = lp.resendLastMedia
+                                    lp.text
+                                }
                                 is ParsedOutput.Raw -> lp.text
                                 is ParsedOutput.ToolCall -> ""
                             }
@@ -237,6 +251,8 @@ class AgentEngine(
         }
         bumpReplyStats(now)
         val delayMs = (260L + parts.joinToString("").length * 14L + Random().nextInt(400)).coerceAtMost(2600L)
+        // Phase C3：只有模型明确标记重发且本地媒体有效时才附带；普通回复绝不自带媒体
+        val media = if (pendingResend) buildResendMedia(lastMedia) else emptyList()
         return AgentReply(
             requestId = requestId,
             action = "reply",
@@ -245,8 +261,50 @@ class AgentEngine(
             provider = settings.provider.name,
             model = settings.provider.model,
             latencyMs = latency,
+            media = media,
             toolCalls = traces,
         )
+    }
+
+    /**
+     * Phase C3：把最近缓存媒体编码为 reply.media。
+     * 文件不存在/为空/超过上限/读取异常都返回空列表并记日志（不影响正常回复）。
+     */
+    private fun buildResendMedia(m: CachedMedia?): List<ReplyMedia> {
+        if (m == null) {
+            logger?.invoke("重发媒体失败或缺失（忽略）")
+            return emptyList()
+        }
+        return try {
+            val file = File(m.path)
+            if (!file.isFile || file.length() <= 0L || file.length() > MAX_RESEND_BYTES) {
+                logger?.invoke("重发媒体失败或缺失（忽略）")
+                return emptyList()
+            }
+            val bytes = file.readBytes()
+            val media = ReplyMedia(
+                kind = m.kind,
+                mime = mimeOfPath(m.path),
+                md5 = m.md5,
+                b64 = Base64.getEncoder().encodeToString(bytes),
+            )
+            logger?.invoke("已附加重发媒体: " + m.kind + " " + bytes.size + "B")
+            listOf(media)
+        } catch (e: Exception) {
+            logger?.invoke("重发媒体失败或缺失（忽略）")
+            emptyList()
+        }
+    }
+
+    /** 重发媒体 MIME 按扩展名推断（缓存扩展名来自字节魔数嗅探，可信） */
+    private fun mimeOfPath(path: String): String {
+        val lower = path.lowercase(Locale.ROOT)
+        return when {
+            lower.endsWith(".png") -> "image/png"
+            lower.endsWith(".gif") -> "image/gif"
+            lower.endsWith(".webp") -> "image/webp"
+            else -> "image/jpeg"
+        }
     }
 
     /** 模拟器入口：直接以某个联系人身份说话 */
@@ -289,6 +347,7 @@ class AgentEngine(
             PromptContext(
                 event.senderName, event.isGroup, event.groupName, event.memberCount, event.loginWxid,
                 event.msgType, event.mediaPath,
+                hasCachedMedia = lastMediaProvider?.invoke(event.talker) != null,
             ),
             settings.agent.maxToolRounds,
         )
@@ -371,3 +430,6 @@ class AgentEngine(
         store.setMeta("replies_total", (total + 1).toString())
     }
 }
+
+/** Phase C3：重发媒体单文件字节上限（base64 约 667K 字符，低于协议 700,000 上限） */
+private const val MAX_RESEND_BYTES = 500_000L

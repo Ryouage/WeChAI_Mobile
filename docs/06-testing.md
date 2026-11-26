@@ -394,7 +394,7 @@ provider=DeepSeek model=deepseek-flash latency=1482ms（端到端 4.76s）
 
 ## 12. Phase C1 表情包语义真机验收记录（2026-11-26）
 
-**环境**：OnePlus PJZ110 / Android 17（SDK 37）/ KernelSU + Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7.r1499.4dcd678；App **1.2.0**（versionCode 5，debug）；插件 **1.2.3**（构建标记 `emoji-c1`）；桥接 127.0.0.1:18765；Mock LLM（`tools/mock_llm.py 19090`，adb reverse，视觉模式返回固定描述）。真实视觉 API 本次未复测（上一枚临时 Key 已删除失效），Phase B 已用真实 DeepSeek `deepseek-flash` 验证过视觉链路。
+**环境**：OnePlus PJZ110 / Android 17（SDK 37）/ KernelSU + Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7.r1499.4dcd678；App **1.2.0**（versionCode 5，debug）；插件 **1.2.3**（构建标记 `emoji-c1`）；桥接 127.0.0.1:18765；Mock LLM（`tools/mock_llm.py 19090`，adb reverse，视觉模式返回固定描述）。真实视觉 API 已复测通过（2026-11-26，用户临时提供 DeepSeek Key，测试后已从设备清除）：视觉准确识别表情包（中老年男性、黑络腮胡、白色圆环头箍、紫色外衣），主模型回复「这是好事啊——所以是什么好事，说来听听？」，端到端 5.35s。
 
 **自动化基线（2026-11-26 全绿）**：
 
@@ -439,6 +439,6 @@ WeChatAI 已回复 渚 · 1 段 · 1496ms
 - **本地 emoji 缓存加密**：`MicroMsg/<账号>/emoji/<md5>` 文件头随机、非明文图片，本阶段未使用。
 - **GIF/动图限制**：动图表情以原始字节交视觉 API，部分 provider 可能不支持 → 按失败降级；静态 PNG/JPEG 已实测（PNG 300×287、JPEG 64854B）。
 - **SSRF 白名单**：App 仅下载 `.qq.com/.qpic.cn/.weixin.qq.com/.wechat.com/.gtimg.cn/.tencent.com` 后缀域名；非白名单域名的合法表情包主机会降级，属已知取舍（见 `docs/07-limitations.md` §4.2）。
-- **真实视觉 API 待复测**：本次视觉为 Mock（固定描述），真实 `deepseek-flash` 视觉链路 Phase B 已验证；C1 的真实 Key 复测待用户临时提供（不写入仓库/文档）。
+- **真实视觉 API 复测通过（2026-11-26）**：用户临时提供 DeepSeek Key（不写入仓库/文档，测试后已从设备清除）。合成表情事件（真实表情包 PNG 138KB，image_b64 注入）→ App `表情包缓存成功 … img_041e65dd….png · 138429B` → `视觉识别成功: 主体：中老年男性特写…黑色络腮胡…白色圆环状头箍…紫色外衣…` → 主模型回复「这是好事啊——所以是什么好事，说来听听？」（engine=DeepSeek/deepseek-flash，端到端 5.35s，无编造）。
 - **测试计数**：App 单测 Phase B 63 → C1 83（+20）；插件 harness 54 → 59（+5）。
 

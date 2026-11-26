@@ -101,13 +101,25 @@ object BridgeJson {
             "reply" -> {
                 val arr = JSONArray()
                 reply.parts.forEach { arr.put(it) }
-                root.put(
-                    "reply",
-                    JSONObject()
-                        .put("text", reply.parts.joinToString(""))
-                        .put("parts", arr)
-                        .put("delay_ms", reply.delayMs)
-                )
+                val replyObj = JSONObject()
+                    .put("text", reply.parts.joinToString(""))
+                    .put("parts", arr)
+                    .put("delay_ms", reply.delayMs)
+                // Phase C3：重发媒体（最多 1 项；无媒体时不输出该字段，兼容旧插件）
+                if (reply.media.isNotEmpty()) {
+                    val mediaArr = JSONArray()
+                    reply.media.forEach { m ->
+                        mediaArr.put(
+                            JSONObject()
+                                .put("kind", m.kind)
+                                .put("mime", m.mime)
+                                .put("md5", m.md5)
+                                .put("b64", m.b64)
+                        )
+                    }
+                    replyObj.put("media", mediaArr)
+                }
+                root.put("reply", replyObj)
             }
             "skip" -> root.put("reason", reply.reason ?: "skipped")
             "error" -> {

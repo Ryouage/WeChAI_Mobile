@@ -7,17 +7,22 @@ import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.config.ProviderConfig
 import com.wechatai.app.core.config.ToolPermissions
 import com.wechatai.app.core.config.VisionConfig
+import com.wechatai.app.core.media.CachedMedia
 import com.wechatai.app.core.media.ImageDescriber
 import com.wechatai.app.core.llm.HttpResponse
 import com.wechatai.app.core.memory.InMemoryAgentStore
 import com.wechatai.app.core.model.ChatEvent
 import com.wechatai.app.core.model.HistoryItem
 import com.wechatai.app.core.model.MemoryItem
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.Base64
 
 class AgentEngineTest {
 
@@ -362,5 +367,117 @@ class AgentEngineTest {
         assertTrue(prompt.contains("小满"))
         assertTrue(prompt.contains("你的自我认知"))
         assertTrue(prompt.contains("output") || prompt.contains("输出格式"))
+    }
+
+    // ---------- Phase C3：AI 主动发图/表情（重发最近媒体） ----------
+
+    /** 生成一个小的临时 JPEG 文件并返回 CachedMedia（调用方负责在 finally 中删除文件） */
+    private fun tempCachedMedia(bytes: ByteArray, kind: String = "image", md5: String = "md5-test"): Pair<CachedMedia, File> {
+        val temp = Files.createTempFile("wcai_resend_", ".jpg")
+        Files.write(temp, bytes)
+        val file = temp.toFile()
+        val cached = CachedMedia(path = file.absolutePath, kind = kind, mime = "image/jpeg", md5 = md5, at = 1_700_000_000_000L)
+        return cached to file
+    }
+
+    @Test
+    fun resendLastMediaAttachesCachedImage() {
+        val bytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0x11, 0x22, 0x33)
+        val (cached, file) = tempCachedMedia(bytes)
+        try {
+            val store = InMemoryAgentStore()
+            val transport = ScriptedTransport()
+            transport.responder = ScriptedTransport.Responder { _, _ ->
+                ScriptedTransport.openAiText("{\"type\":\"reply\",\"text\":\"好，再发一次～\",\"resend_last_media\":true}")
+            }
+            val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, transport, lastMediaProvider = { cached })
+            val reply = engine.handleEvent(event("把刚才那张图再发一遍"), settings())
+            assertEquals("reply", reply.action)
+            assertEquals(1, reply.media.size)
+            val media = reply.media[0]
+            assertEquals("image", media.kind)
+            assertEquals("image/jpeg", media.mime)
+            assertEquals("md5-test", media.md5)
+            assertArrayEquals("b64 解码应等于缓存文件字节", bytes, Base64.getDecoder().decode(media.b64))
+            assertTrue("请求提示词应包含重发媒体说明", transport.requests.last().contains("重发媒体"))
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun resendFlagWithoutProviderStillRepliesNormally() {
+        val store = InMemoryAgentStore()
+        val transport = ScriptedTransport()
+        transport.responder = ScriptedTransport.Responder { _, _ ->
+            ScriptedTransport.openAiText("{\"type\":\"reply\",\"text\":\"在的，怎么了？\"}")
+        }
+        val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, transport, lastMediaProvider = { null })
+        val reply = engine.handleEvent(event("在吗"), settings())
+        assertEquals("reply", reply.action)
+        assertEquals("在的，怎么了？", reply.parts.joinToString(""))
+        assertTrue("无缓存媒体时不应附带 media", reply.media.isEmpty())
+    }
+
+    @Test
+    fun resendLastMediaMissingFileIsIgnored() {
+        val store = InMemoryAgentStore()
+        val transport = ScriptedTransport()
+        transport.responder = ScriptedTransport.Responder { _, _ ->
+            ScriptedTransport.openAiText("{\"type\":\"reply\",\"text\":\"好，再发一次～\",\"resend_last_media\":true}")
+        }
+        val missing = CachedMedia(
+            path = File(System.getProperty("java.io.tmpdir"), "wcai_missing_" + System.nanoTime() + ".jpg").absolutePath,
+            kind = "emoji",
+            mime = "image/png",
+            md5 = "",
+        )
+        var loggedFailure = false
+        val engine = AgentEngine(
+            store, Clock { 1_700_000_100_000L }, transport,
+            logger = { msg -> if (msg.contains("重发媒体失败")) loggedFailure = true },
+            lastMediaProvider = { missing },
+        )
+        val reply = engine.handleEvent(event("再发一遍那个表情"), settings())
+        assertEquals("reply", reply.action)
+        assertEquals("好，再发一次～", reply.parts.joinToString(""))
+        assertTrue("文件不存在时应忽略媒体", reply.media.isEmpty())
+        assertTrue("应记录失败日志", loggedFailure)
+    }
+
+    @Test
+    fun normalReplyCarriesNoMediaEvenWithCachedMedia() {
+        val (cached, file) = tempCachedMedia(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0x01))
+        try {
+            val store = InMemoryAgentStore()
+            val transport = ScriptedTransport()
+            transport.responder = ScriptedTransport.Responder { _, _ ->
+                ScriptedTransport.openAiText("{\"type\":\"reply\",\"text\":\"哈哈好的\"}")
+            }
+            val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, transport, lastMediaProvider = { cached })
+            val reply = engine.handleEvent(event("在吗"), settings())
+            assertEquals("reply", reply.action)
+            assertTrue("普通回复绝不自带媒体", reply.media.isEmpty())
+            assertTrue("有缓存媒体时提示词应包含重发说明", transport.requests.last().contains("重发媒体"))
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun promptOmitsResendSectionWithoutCachedMedia() {
+        val store = InMemoryAgentStore()
+        val transport = ScriptedTransport()
+        transport.responder = ScriptedTransport.Responder { _, _ ->
+            ScriptedTransport.openAiText("{\"type\":\"reply\",\"text\":\"在的\"}")
+        }
+        val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, transport)
+        val reply = engine.handleEvent(event("在吗"), settings())
+        assertEquals("reply", reply.action)
+        assertTrue(reply.media.isEmpty())
+        val request = transport.requests.last()
+        assertFalse("hasCachedMedia=false 时提示词不应包含重发说明", request.contains("重发媒体"))
+        assertFalse("hasCachedMedia=false 时提示词不应包含 resend_last_media", request.contains("resend_last_media"))
+        assertFalse(engine.buildDebugPrompt(event("在吗"), settings()).contains("重发媒体"))
     }
 }

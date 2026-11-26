@@ -391,7 +391,9 @@ void wcaiHandleAppResponse(String talker, String sender, boolean isGroup, boolea
                 String t = reply.optString("text", "");
                 if (t != null && t.trim().length() > 0) texts.add(t);
             }
-            if (texts.isEmpty()) return;
+            JSONArray mediaArr = reply.optJSONArray("media");
+            boolean hasMedia = mediaArr != null && mediaArr.length() > 0;
+            if (texts.isEmpty() && !hasMedia) return;
             long delay = reply.optLong("delay_ms", 600L);
             if (delay > 0) {
                 try { Thread.sleep(Math.min(delay, 6000L)); } catch (Throwable t) {}
@@ -420,6 +422,11 @@ void wcaiHandleAppResponse(String talker, String sender, boolean isGroup, boolea
             }
             wcaiTrace("reply done sent=" + sent);
             log("WeChatAI 已回复 " + wcaiDisplayName(sender, talker) + " · " + sent + " 段 · " + cost + "ms");
+            // Phase C3：App 随回复下发的媒体（重发最近图片/表情包）
+            if (hasMedia) {
+                try { Thread.sleep(300L); } catch (Throwable t) {}
+                wcaiSendAppMedia(talker, mediaArr.optJSONObject(0));
+            }
         } else if (ok && "skip".equals(action)) {
             log("WeChatAI 跳过回复: " + root.optString("reason", ""));
         } else {
@@ -437,6 +444,45 @@ void wcaiHandleAppResponse(String talker, String sender, boolean isGroup, boolea
         log("WeChatAI 解析回复失败: " + t);
     }
     wcaiTrace("handle resp end");
+}
+
+/** Phase C3：把 App 随回复下发的媒体（base64）写入插件缓存目录，并调用 WA sendImage 发送 */
+void wcaiSendAppMedia(String talker, JSONObject media) {
+    try {
+        if (media == null) return;
+        String b64 = media.optString("b64", "");
+        if (b64 == null || b64.length() == 0 || b64.length() > 900000) {
+            log("WeChatAI 重发媒体跳过: b64 长度异常");
+            return;
+        }
+        byte[] data = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+        if (data == null || data.length == 0 || data.length > 700000) {
+            log("WeChatAI 重发媒体跳过: 字节异常");
+            return;
+        }
+        String mime = media.optString("mime", "image/jpeg");
+        String ext = "jpg";
+        if (mime != null && mime.indexOf("png") >= 0) ext = "png";
+        else if (mime != null && mime.indexOf("gif") >= 0) ext = "gif";
+        else if (mime != null && mime.indexOf("webp") >= 0) ext = "webp";
+        String md5 = media.optString("md5", "");
+        String name = "wcai_send_" + ((md5 != null && md5.length() > 0) ? md5 : String.valueOf(System.currentTimeMillis())) + "." + ext;
+        java.io.File f = new java.io.File(cacheDir, name);
+        java.io.FileOutputStream os = new java.io.FileOutputStream(f);
+        try {
+            os.write(data);
+        } finally {
+            try { os.close(); } catch (Throwable t2) {}
+        }
+        if (!f.isFile() || f.length() <= 0) {
+            log("WeChatAI 重发媒体写入失败");
+            return;
+        }
+        sendImage(talker, f.getAbsolutePath());
+        log("WeChatAI 已重发媒体: " + name + " · " + f.length() + "B · kind=" + media.optString("kind", "image"));
+    } catch (Throwable t) {
+        log("WeChatAI 重发媒体失败: " + t);
+    }
 }
 
 void wcaiNotifyErrorThrottled(String message) {

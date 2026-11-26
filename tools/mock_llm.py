@@ -152,6 +152,8 @@ def make_content(req_body: dict) -> str:
             "style": "温和、简短、先共情再回应",
             "reason": "多次倾听对方考试压力",
         }, ensure_ascii=False)
+    if any(k in user_text for k in ("再发一遍", "再发一次", "重发", "复读", "再来一次", "再来一张")):
+        return json.dumps({"type": "reply", "text": "好，再发一次～", "resend_last_media": True}, ensure_ascii=False)
     if "现在几点" in user_text or ("时间" in user_text and "tool_result" not in user_text):
         stats["tool_calls"] += 1
         return json.dumps({"type": "tool", "tool": "time_now", "args": {}}, ensure_ascii=False)
