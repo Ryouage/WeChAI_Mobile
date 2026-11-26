@@ -294,9 +294,12 @@ class AgentEngine(
         )
     }
 
-    /** 图片消息 + 视觉模型已配置 + 本地图片存在时，调用视觉 API 生成描述；任何失败返回 null（回落占位） */
+    /**
+     * 图片/表情包消息 + 视觉模型已配置 + 本地媒体文件存在时，调用视觉 API 生成描述；
+     * 任何失败（未配置/无路径/识别失败/异常）返回 null（回落占位）。
+     */
     private fun resolveImageDescription(event: ChatEvent, settings: AppSettings): String? {
-        if (event.msgType != ChatEvent.MSG_TYPE_IMAGE) return null
+        if (event.msgType != ChatEvent.MSG_TYPE_IMAGE && event.msgType != ChatEvent.MSG_TYPE_EMOJI) return null
         if (!settings.vision.isConfigured()) return null
         val path = event.mediaPath
         if (path.isNullOrBlank()) return null

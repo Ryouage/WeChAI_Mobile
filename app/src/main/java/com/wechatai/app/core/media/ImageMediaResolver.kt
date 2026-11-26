@@ -2,21 +2,48 @@ package com.wechatai.app.core.media
 
 import com.wechatai.app.core.model.ChatEvent
 
-/** 把入站事件里的图片载荷解析并落地到本地缓存（Phase B1） */
-class ImageMediaResolver(private val cache: MediaCache) {
+/**
+ * 把入站事件里的媒体载荷解析并落地到本地缓存。
+ *
+ * Phase B1：图片消息用插件上报的 image_b64。
+ * Phase C1：表情包消息优先 image_b64，没有则用清洗过的 http image_url 下载（仅 emoji 允许联网；
+ * 图片消息的 image_url 是 CDN key，绝不下载）。
+ *
+ * 任何失败（含异常）都返回 null，由调用方保持 mediaPath 为空并回落占位。
+ */
+class ImageMediaResolver(
+    private val cache: MediaCache,
+    private val fetcher: MediaFetcher = HttpMediaFetcher(),
+) {
 
-    /**
-     * 仅处理 image 消息且带 image_b64 的事件；其余情况（或任何异常）返回 null，
-     * 由调用方保持 mediaPath 为空并回落 Phase A 占位。
-     */
-    fun resolve(event: ChatEvent): MediaCache.Stored? {
-        if (event.msgType != ChatEvent.MSG_TYPE_IMAGE) return null
+    fun resolve(event: ChatEvent): MediaCache.Stored? = try {
+        when (event.msgType) {
+            ChatEvent.MSG_TYPE_IMAGE -> resolveImage(event)
+            ChatEvent.MSG_TYPE_EMOJI -> resolveEmoji(event)
+            else -> null
+        }
+    } catch (e: Exception) {
+        null
+    }
+
+    /** 图片消息：只接受 image_b64；image_url 是 CDN key（非直链），绝不下载 */
+    private fun resolveImage(event: ChatEvent): MediaCache.Stored? {
         val b64 = event.imageB64
         if (b64.isNullOrBlank()) return null
-        return try {
-            cache.storeBase64(b64, event.imageMime, event.imageMd5 ?: event.eventId)
-        } catch (e: Exception) {
-            null
+        return cache.storeBase64(b64, event.imageMime, event.imageMd5 ?: event.eventId)
+    }
+
+    /** 表情包：优先 image_b64，不可用时回落到 image_url 下载（需通过 SSRF 白名单） */
+    private fun resolveEmoji(event: ChatEvent): MediaCache.Stored? {
+        val hint = event.imageMd5 ?: event.eventId
+        val b64 = event.imageB64
+        if (!b64.isNullOrBlank()) {
+            val stored = cache.storeBase64(b64, event.imageMime, hint)
+            if (stored != null) return stored
         }
+        val url = event.imageUrl
+        if (url.isNullOrBlank() || !MediaFetcher.isAllowedUrl(url)) return null
+        val bytes = fetcher.fetch(url, MediaCache.MAX_BYTES.toLong())
+        return cache.storeBytes(bytes, hint)
     }
 }

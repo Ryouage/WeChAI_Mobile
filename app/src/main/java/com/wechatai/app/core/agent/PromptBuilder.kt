@@ -110,11 +110,20 @@ object PromptBuilder {
 
         if (ctx.msgType != "text") {
             sb.append("## 本条消息的媒体说明\n")
-            val hasVisionDesc = ctx.msgType == "image" && !ctx.imageDescription.isNullOrBlank()
+            val desc = ctx.imageDescription?.trim()?.take(MAX_IMAGE_DESC)?.ifEmpty { null }
+            val hasVisionDesc = (ctx.msgType == "image" || ctx.msgType == "emoji") && desc != null
             when {
-                hasVisionDesc -> {
+                ctx.msgType == "emoji" && desc != null -> {
+                    sb.append("对方刚发来一个微信表情包，你已经通过视觉模型看到了图案内容（识别结果如下，本条消息文本里也附带了同一份结果）：\n")
+                    sb.append(desc).append('\n')
+                    sb.append("- 可以在自然的回应里体现这个表情包的含义/氛围，但只能依据上面的识别结果，不要编造识别结果之外的细节。\n")
+                    sb.append("- 绝对不要说「看不到」「没加载出来」「显示空白」「表情包是空的」，也不要让对方重新发表情包或描述表情包内容。\n")
+                    sb.append("- 历史消息里的 [图片]/[表情包] 只是旧消息的占位标记，与本条无关，不要把它们和本条表情包混在一起谈论。\n")
+                    sb.append("- 识别结果可能不完整或不确定；看不清的就坦率说看不清，不要假装看到了。\n\n")
+                }
+                desc != null -> {
                     sb.append("对方刚发来一张图片。你已经通过视觉模型看到了画面内容（识别结果如下，本条消息文本里也附带了同一份结果）：\n")
-                    sb.append(ctx.imageDescription!!.trim().take(MAX_IMAGE_DESC)).append('\n')
+                    sb.append(desc).append('\n')
                     sb.append("- 你确实已经看到了这张图片的内容，可以自然回应用户发来的画面；但只能依据上面的识别结果，不要编造识别结果之外的细节。\n")
                     sb.append("- 绝对不要说「看不到」「没加载出来」「显示空白」「图片是空的」，也不要让对方重新发图或描述图片内容。\n")
                     sb.append("- 历史消息里的 [图片]/[表情包] 只是旧消息的占位标记，与当前这张图无关，不要把它们和本条图片混在一起谈论。\n")

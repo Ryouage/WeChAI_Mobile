@@ -268,6 +268,89 @@ class AgentEngineTest {
         assertTrue("视觉失败时回落占位提示", transport.requests.last().contains("看不到"))
     }
 
+    private fun emojiEvent(): ChatEvent = ChatEvent(
+        eventId = "evt-emoji-" + System.nanoTime(),
+        msgId = 3003,
+        talker = "wxid_friend",
+        sender = "wxid_friend",
+        senderName = "张三",
+        isGroup = false,
+        isAtMe = false,
+        text = "[表情包]",
+        createTime = 1_700_000_000_000L,
+        msgType = ChatEvent.MSG_TYPE_EMOJI,
+        mediaPath = "/data/local/tmp/wcai_emoji_test.png",
+        loginWxid = "wxid_me",
+    )
+
+    @Test
+    fun emojiEventWithVisionInjectsDescriptionIntoPrompt() {
+        val store = InMemoryAgentStore()
+        val transport = ScriptedTransport()
+        transport.responder = ScriptedTransport.Responder { _, _ ->
+            ScriptedTransport.openAiText("""{"type":"reply","text":"哈哈这个狗子好可爱"}""")
+        }
+        var describedPath: String? = null
+        val engine = AgentEngine(
+            store, Clock { 1_700_000_100_000L }, transport,
+            ImageDescriber { path, _ ->
+                describedPath = path
+                "一只柴犬咧着嘴笑"
+            },
+        )
+        val reply = engine.handleEvent(emojiEvent(), visionSettings())
+        assertEquals("reply", reply.action)
+        assertEquals("表情包也应走本地媒体路径做视觉识别", "/data/local/tmp/wcai_emoji_test.png", describedPath)
+        val request = transport.requests.last()
+        assertTrue("表情包识别结果应进入提示词", request.contains("一只柴犬咧着嘴笑"))
+        assertTrue("提示词应包含表情包说明", request.contains("表情包"))
+        assertTrue("提示词应说明视觉模型", request.contains("视觉模型"))
+        assertTrue("当前消息文本应附带识别结果", request.contains("（图片内容：一只柴犬咧着嘴笑）"))
+    }
+
+    @Test
+    fun emojiEventWithoutVisionKeepsPlaceholderAndSkipsDescriber() {
+        val store = InMemoryAgentStore()
+        val transport = ScriptedTransport()
+        transport.responder = ScriptedTransport.Responder { _, _ ->
+            ScriptedTransport.openAiText("""{"type":"reply","text":"表情包收到"}""")
+        }
+        var called = false
+        val engine = AgentEngine(
+            store, Clock { 1_700_000_100_000L }, transport,
+            ImageDescriber { _, _ ->
+                called = true
+                "不应调用"
+            },
+        )
+        val reply = engine.handleEvent(emojiEvent(), settings())
+        assertEquals("reply", reply.action)
+        assertFalse("视觉未配置时表情包也不应调用描述器", called)
+        val request = transport.requests.last()
+        assertTrue("未配置视觉时仍用 Phase A 占位提示", request.contains("[表情包]"))
+        assertTrue("应说明无法读取表情包", request.contains("无法读取"))
+        assertFalse(request.contains("不应调用"))
+        assertFalse("无描述时不应注入图片内容", request.contains("（图片内容："))
+    }
+
+    @Test
+    fun emojiEventVisionFailureFallsBackToPlaceholder() {
+        val store = InMemoryAgentStore()
+        val transport = ScriptedTransport()
+        transport.responder = ScriptedTransport.Responder { _, _ ->
+            ScriptedTransport.openAiText("""{"type":"reply","text":"表情包收到"}""")
+        }
+        val engine = AgentEngine(
+            store, Clock { 1_700_000_100_000L }, transport,
+            ImageDescriber { _, _ -> null },
+        )
+        val reply = engine.handleEvent(emojiEvent(), visionSettings())
+        assertEquals("reply", reply.action)
+        val request = transport.requests.last()
+        assertTrue("视觉失败时回落表情包占位", request.contains("无法读取"))
+        assertFalse("视觉失败时不应注入识别结果", request.contains("（图片内容："))
+    }
+
     @Test
     fun debugPromptContainsMemoryAndPersona() {
         val store = InMemoryAgentStore()

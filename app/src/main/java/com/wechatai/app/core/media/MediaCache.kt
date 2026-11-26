@@ -7,7 +7,7 @@ import java.util.UUID
 /**
  * 图片字节的本地缓存（纯 JVM，目录由调用方注入，App 侧传 cacheDir/media）。
  *
- * 处理流程：base64 解码 → 魔数校验（JPEG/PNG/GIF/WEBP）→ 大小限制 → 写 .part → rename 原子替换 → trim。
+ * 处理流程：字节/base64 → 大小限制 → 魔数校验（JPEG/PNG/GIF/WEBP）→ 写 .part → rename 原子替换 → trim。
  * 只保证「尽力缓存」：任何异常都返回 null，由调用方回落占位，不影响主流程。
  */
 class MediaCache(private val dir: File) {
@@ -15,7 +15,23 @@ class MediaCache(private val dir: File) {
     data class Stored(val path: String, val bytes: Int, val ext: String)
 
     /**
-     * 把 base64 图片写入缓存目录。
+     * 把已拿到的图片字节直接写入缓存目录（Phase C1：表情包 URL 下载后的落盘入口）。
+     * @param nameHint 文件名提示（一般为 image_md5 或 event_id），非法字符会被清洗。
+     * @return 写入成功返回本地绝对路径信息；null/空/超过 MAX_BYTES/魔数不识别均返回 null。
+     */
+    fun storeBytes(bytes: ByteArray?, nameHint: String): Stored? {
+        if (bytes == null || bytes.isEmpty()) return null
+        if (bytes.size > MAX_BYTES) return null
+        val ext = sniffMagic(bytes) ?: return null
+        return try {
+            write(bytes, ext, nameHint)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /**
+     * 把 base64 图片写入缓存目录（解码后复用 [storeBytes]）。
      * @param mime 插件上报的 MIME，仅作参考；落盘扩展名一律以字节魔数为准。
      * @param nameHint 文件名提示（一般为 image_md5 或 event_id），非法字符会被清洗。
      * @return 写入成功返回本地绝对路径信息，否则 null。
@@ -28,13 +44,7 @@ class MediaCache(private val dir: File) {
         } catch (e: IllegalArgumentException) {
             return null
         }
-        if (bytes.size > MAX_BYTES) return null
-        val ext = sniffMagic(bytes) ?: return null
-        return try {
-            write(bytes, ext, nameHint)
-        } catch (e: Exception) {
-            null
-        }
+        return storeBytes(bytes, nameHint)
     }
 
     private fun write(bytes: ByteArray, ext: String, nameHint: String): Stored? {

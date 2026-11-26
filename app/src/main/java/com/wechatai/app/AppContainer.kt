@@ -9,6 +9,7 @@ import com.wechatai.app.core.bridge.HttpResponseData
 import com.wechatai.app.core.bridge.LocalHttpServer
 import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.llm.UrlConnectionTransport
+import com.wechatai.app.core.media.HttpMediaFetcher
 import com.wechatai.app.core.media.ImageMediaResolver
 import com.wechatai.app.core.media.LlmVisionDescriber
 import com.wechatai.app.core.media.MediaCache
@@ -66,8 +67,9 @@ class AppContainer(val context: Context) {
     val visionDescriber = LlmVisionDescriber(transport)
     val engine = AgentEngine(db, Clock.SYSTEM, transport, visionDescriber) { msg -> log("INFO", msg) }
     // Phase B1：图片接收缓存（App 私有 cacheDir，失败不阻塞主流程）
+    // Phase C1：表情包可回落 http image_url 下载，下载器负责 SSRF 白名单与超时
     val mediaCache = MediaCache(File(context.cacheDir, "media"))
-    val mediaResolver = ImageMediaResolver(mediaCache)
+    val mediaResolver = ImageMediaResolver(mediaCache, HttpMediaFetcher())
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _state = MutableStateFlow(EngineState())
@@ -145,13 +147,17 @@ class AppContainer(val context: Context) {
 
     fun handlePluginEvent(eventJson: JSONObject): JSONObject = BridgeController(this).handlePluginEvent(eventJson)
 
-    /** 解析事件里的图片 base64 并写入私有缓存：成功返回本地绝对路径，失败返回 null（回落占位） */
+    /**
+     * 解析事件里的媒体载荷（图片 base64 / 表情包 base64 或 http url）并写入私有缓存：
+     * 成功返回本地绝对路径，失败返回 null（回落占位）。
+     */
     fun resolveMedia(event: ChatEvent): String? {
         val stored = try {
             mediaResolver.resolve(event)
         } catch (e: Exception) {
             null
         }
+        val isEmoji = event.msgType == ChatEvent.MSG_TYPE_EMOJI
         if (stored != null) {
             updateState {
                 it.copy(
@@ -161,13 +167,23 @@ class AppContainer(val context: Context) {
                     lastMediaOk = true,
                 )
             }
-            log("INFO", "图片缓存成功: " + stored.path + " · " + stored.bytes + "B · " + stored.ext)
+            if (isEmoji) {
+                log("INFO", "表情包缓存成功: " + stored.path + " · " + stored.bytes + "B · " + stored.ext)
+            } else {
+                log("INFO", "图片缓存成功: " + stored.path + " · " + stored.bytes + "B · " + stored.ext)
+            }
             return stored.path
         }
-        if (event.msgType == ChatEvent.MSG_TYPE_IMAGE && !event.imageB64.isNullOrBlank()) {
+        val emojiPayload = isEmoji && (!event.imageUrl.isNullOrBlank() || !event.imageB64.isNullOrBlank())
+        val imagePayload = event.msgType == ChatEvent.MSG_TYPE_IMAGE && !event.imageB64.isNullOrBlank()
+        if (imagePayload || emojiPayload) {
             updateState {
                 it.copy(lastMediaAt = System.currentTimeMillis(), lastMediaPath = "", lastMediaBytes = 0, lastMediaOk = false)
             }
+        }
+        if (emojiPayload) {
+            log("WARN", "表情包缓存失败（回落占位）")
+        } else if (event.msgType == ChatEvent.MSG_TYPE_IMAGE && !event.imageB64.isNullOrBlank()) {
             log("WARN", "图片缓存失败（回落占位）")
         }
         return null

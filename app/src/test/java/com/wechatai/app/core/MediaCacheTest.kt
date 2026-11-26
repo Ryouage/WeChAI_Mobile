@@ -1,6 +1,9 @@
 package com.wechatai.app.core
 
+import com.wechatai.app.core.media.ImageMediaResolver
 import com.wechatai.app.core.media.MediaCache
+import com.wechatai.app.core.media.MediaFetcher
+import com.wechatai.app.core.model.ChatEvent
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -39,9 +42,40 @@ class MediaCacheTest {
         return b
     }
 
+    private fun pngBytes(size: Int = 32): ByteArray {
+        val b = ByteArray(size)
+        b[0] = 0x89.toByte()
+        b[1] = 'P'.code.toByte()
+        b[2] = 'N'.code.toByte()
+        b[3] = 'G'.code.toByte()
+        b[4] = 0x0D.toByte()
+        b[5] = 0x0A.toByte()
+        b[6] = 0x1A.toByte()
+        b[7] = 0x0A.toByte()
+        return b
+    }
+
     private fun b64(bytes: ByteArray): String = Base64.getEncoder().encodeToString(bytes)
 
     private fun files(): List<File> = cacheDir.listFiles()?.filter { it.isFile } ?: emptyList()
+
+    private fun emojiEvent(
+        eventId: String = "evt-emoji-test",
+        imageB64: String? = null,
+        imageUrl: String? = null,
+        imageMd5: String? = null,
+    ): ChatEvent = ChatEvent(
+        eventId = eventId,
+        msgId = 3003L,
+        talker = "wxid_friend",
+        sender = "wxid_friend",
+        senderName = "张三",
+        text = "[表情包]",
+        msgType = ChatEvent.MSG_TYPE_EMOJI,
+        imageB64 = imageB64,
+        imageUrl = imageUrl,
+        imageMd5 = imageMd5,
+    )
 
     @Test
     fun storeJpegBase64WritesFileWithJpegMagic() {
@@ -159,5 +193,179 @@ class MediaCacheTest {
         val uuidName = File(uuidStored!!.path).name
         assertTrue("name=" + uuidName, uuidName.startsWith("img_") && uuidName.endsWith(".jpg"))
         assertEquals(40, uuidName.length)
+    }
+
+    // ---- Phase C1：storeBytes（URL 下载后的落盘入口）----
+
+    @Test
+    fun storeBytesWritesPngAndJpeg() {
+        val png = pngBytes(40)
+        val storedPng = cache.storeBytes(png, "md5abc")
+        assertNotNull(storedPng)
+        assertEquals("png", storedPng!!.ext)
+        assertEquals(40, storedPng.bytes)
+        val pngFile = File(storedPng.path)
+        assertTrue(pngFile.isFile)
+        assertEquals("img_md5abc.png", pngFile.name)
+        assertEquals(40L, pngFile.length())
+
+        val jpeg = jpegBytes(48)
+        val storedJpg = cache.storeBytes(jpeg, "md5def")
+        assertNotNull(storedJpg)
+        assertEquals("jpg", storedJpg!!.ext)
+        assertEquals(48, storedJpg.bytes)
+        assertTrue(File(storedJpg.path).isFile)
+    }
+
+    @Test
+    fun storeBytesRejectsNullEmptyAndNonImage() {
+        assertNull(cache.storeBytes(null, "x"))
+        assertNull(cache.storeBytes(ByteArray(0), "x"))
+        assertNull(cache.storeBytes("hello world, not an image".toByteArray(), "text"))
+        assertTrue(files().isEmpty())
+    }
+
+    @Test
+    fun storeBytesRejectsOversizedPayload() {
+        val huge = ByteArray(MediaCache.MAX_BYTES + 1)
+        huge[0] = 0xFF.toByte()
+        huge[1] = 0xD8.toByte()
+        huge[2] = 0xFF.toByte()
+        assertNull(cache.storeBytes(huge, "big"))
+        assertTrue(files().isEmpty())
+    }
+
+    // ---- Phase C1：ImageMediaResolver（表情包优先 base64，其次白名单 URL 下载）----
+
+    @Test
+    fun resolverEmojiDownloadsAllowedUrlAndStores() {
+        var fetchedUrl: String? = null
+        var fetchedMax = -1L
+        val fetcher = MediaFetcher { url, maxBytes ->
+            fetchedUrl = url
+            fetchedMax = maxBytes
+            pngBytes(40)
+        }
+        val resolver = ImageMediaResolver(cache, fetcher)
+        val stored = resolver.resolve(
+            emojiEvent(imageUrl = "http://vweixinf.tc.qq.com/100/1/stodownload?x=1", imageMd5 = "abc123")
+        )
+        assertNotNull(stored)
+        assertEquals("img_abc123.png", File(stored!!.path).name)
+        assertTrue(File(stored.path).isFile)
+        assertEquals("http://vweixinf.tc.qq.com/100/1/stodownload?x=1", fetchedUrl)
+        assertEquals(MediaCache.MAX_BYTES.toLong(), fetchedMax)
+    }
+
+    @Test
+    fun resolverEmojiFetchFailureReturnsNull() {
+        var calls = 0
+        val resolver = ImageMediaResolver(
+            cache,
+            MediaFetcher { _, _ ->
+                calls++
+                null
+            },
+        )
+        assertNull(resolver.resolve(emojiEvent(imageUrl = "https://mmsns.qpic.cn/mmsns/x")))
+        assertEquals(1, calls)
+        assertTrue(files().isEmpty())
+    }
+
+    @Test
+    fun resolverEmojiInvalidUrlSkipsFetcher() {
+        var calls = 0
+        val resolver = ImageMediaResolver(
+            cache,
+            MediaFetcher { _, _ ->
+                calls++
+                pngBytes()
+            },
+        )
+        assertNull(resolver.resolve(emojiEvent(imageUrl = "http://evil.example.com/x.png")))
+        assertEquals("非法 URL 不应调用 fetcher", 0, calls)
+        assertTrue(files().isEmpty())
+    }
+
+    @Test
+    fun resolverEmojiPrefersBase64OverUrl() {
+        var calls = 0
+        val resolver = ImageMediaResolver(
+            cache,
+            MediaFetcher { _, _ ->
+                calls++
+                pngBytes(99)
+            },
+        )
+        val stored = resolver.resolve(
+            emojiEvent(
+                imageB64 = b64(jpegBytes(64)),
+                imageUrl = "http://vweixinf.tc.qq.com/x",
+                imageMd5 = "b64win",
+            )
+        )
+        assertNotNull(stored)
+        assertEquals("jpg", stored!!.ext)
+        assertEquals("img_b64win.jpg", File(stored.path).name)
+        assertEquals("有 image_b64 时不应下载", 0, calls)
+    }
+
+    @Test
+    fun resolverImageWithHttpUrlNeverDownloads() {
+        var calls = 0
+        val resolver = ImageMediaResolver(
+            cache,
+            MediaFetcher { _, _ ->
+                calls++
+                pngBytes()
+            },
+        )
+        val event = ChatEvent(
+            eventId = "evt-image-url-only",
+            talker = "wxid_friend",
+            text = "[图片]",
+            msgType = ChatEvent.MSG_TYPE_IMAGE,
+            imageUrl = "http://vweixinf.tc.qq.com/cdn_key_not_direct",
+            imageMd5 = "md5img",
+        )
+        assertNull("图片消息的 image_url 是 CDN key，绝不允许下载", resolver.resolve(event))
+        assertEquals(0, calls)
+        assertTrue(files().isEmpty())
+    }
+
+    @Test
+    fun resolverImageStoresBase64() {
+        val resolver = ImageMediaResolver(cache, MediaFetcher { _, _ -> null })
+        val event = ChatEvent(
+            eventId = "evt-image-b64",
+            talker = "wxid_friend",
+            text = "[图片]",
+            msgType = ChatEvent.MSG_TYPE_IMAGE,
+            imageB64 = b64(pngBytes(24)),
+            imageMd5 = "md5b64",
+        )
+        val stored = resolver.resolve(event)
+        assertNotNull(stored)
+        assertEquals("img_md5b64.png", File(stored!!.path).name)
+    }
+
+    @Test
+    fun resolverIgnoresTextMessage() {
+        var calls = 0
+        val resolver = ImageMediaResolver(
+            cache,
+            MediaFetcher { _, _ ->
+                calls++
+                pngBytes()
+            },
+        )
+        val event = ChatEvent(
+            eventId = "evt-text",
+            talker = "wxid_friend",
+            text = "hello",
+            imageUrl = "http://vweixinf.tc.qq.com/x",
+        )
+        assertNull(resolver.resolve(event))
+        assertEquals(0, calls)
     }
 }

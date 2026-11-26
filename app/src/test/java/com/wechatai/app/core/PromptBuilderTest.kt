@@ -63,4 +63,36 @@ class PromptBuilderTest {
         val prompt = system("text")
         assertFalse(prompt.contains("本条消息的媒体说明"))
     }
+
+    private fun systemWithDesc(msgType: String, desc: String?): String = PromptBuilder.buildSystem(
+        config = AgentConfig(agentName = "小满"),
+        agentName = "小满",
+        persona = PersonaState(),
+        attitude = null,
+        summary = null,
+        memories = emptyList(),
+        toolDocs = "（无可用工具）",
+        now = 1_700_000_000_000L,
+        ctx = PromptContext(contactName = "张三", isGroup = false, msgType = msgType, imageDescription = desc),
+        maxToolRounds = 2,
+    )
+
+    @Test
+    fun emojiWithVisionDescriptionUsesDedicatedBranch() {
+        val prompt = systemWithDesc("emoji", "一只柴犬咧着嘴笑")
+        assertTrue("应有表情包的媒体说明", prompt.contains("表情包"))
+        assertTrue("应说明视觉模型已看到图案", prompt.contains("视觉模型"))
+        assertTrue("应注入识别结果", prompt.contains("一只柴犬咧着嘴笑"))
+        assertTrue("应允许自然体现表情含义/氛围", prompt.contains("含义") || prompt.contains("氛围"))
+        assertFalse("有识别结果时不再说无法读取", prompt.contains("无法读取"))
+        assertFalse("有识别结果时不应再套用图片占位", prompt.contains("看不到画面"))
+    }
+
+    @Test
+    fun emojiWithoutVisionDescriptionKeepsPhaseAPlaceholder() {
+        val prompt = systemWithDesc("emoji", null)
+        assertTrue("无描述时保留 Phase A 占位标记", prompt.contains("[表情包]"))
+        assertTrue("无描述时应说明无法读取表情包", prompt.contains("无法读取"))
+        assertFalse("无描述时不应出现视觉模型说明", prompt.contains("你已经通过视觉模型"))
+    }
 }
