@@ -296,6 +296,27 @@ public class Harness {
                     && mm.optString("image_key", "").length() == 0);
         }
 
+        // Phase C1：表情包 XML 含 md5/cdnurl → 事件上报清洗后的 image_url + image_md5（不下载）
+        host.sent.clear();
+        String emojiXml = "<msg><emoji md5=\"0123456789abcdef0123456789abcdef\" cdnurl = \"http*#*//vweixinf.tc.qq.com/110/20401/stodownload?m=x&amp;filekey=abc\" /></msg>";
+        MockMsg emojiXmlMsg = new MockMsg(++msgIdSeq, "wxid_friend", "wxid_friend", false, emojiXml, System.currentTimeMillis());
+        emojiXmlMsg.msgType = "emoji";
+        deliver(emojiXmlMsg);
+        boolean emojiXmlReplied = waitUntil(() -> host.sent.size() >= 1, 8000);
+        check("表情包 XML 消息仍触发回复", emojiXmlReplied);
+        if (emojiXmlReplied && !realMode) {
+            JSONObject mm = new JSONObject(host.lastEventBody).getJSONObject("message");
+            check("表情包 XML 上报 image_md5", "0123456789abcdef0123456789abcdef".equals(mm.optString("image_md5")));
+            String emojiUrl = mm.optString("image_url", "");
+            check("表情包 XML 上报清洗后的 cdnurl",
+                emojiUrl.startsWith("http://vweixinf.tc.qq.com/")
+                    && emojiUrl.contains("&filekey=abc")
+                    && !emojiUrl.contains("*#*")
+                    && !emojiUrl.contains("&amp;"));
+            check("表情包 XML 事件仍不带 media_path", mm.optString("media_path", "").length() == 0);
+            check("表情包 XML 不调用 downloadImg", host.downloadImgCalls == 0);
+        }
+
         // 群聊图片：未 @ 不触发，@ 才触发
         host.sent.clear();
         deliver(mediaMsg("123@chatroom", "wxid_friend", false, true, "image", false));

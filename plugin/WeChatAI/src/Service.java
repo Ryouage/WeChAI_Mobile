@@ -22,7 +22,7 @@ void wcaiInitRuntime() {
 void wcaiOnLoad() {
     wcaiLoadConfig();
     wcaiInitRuntime();
-    log(pluginName + " v" + pluginVersion + " 已加载 · 构建 image-b1c · 桥接 " + wcaiBridgeAddress() + " · 登录 " + wcaiSafeLoginWxid());
+    log(pluginName + " v" + pluginVersion + " 已加载 · 构建 emoji-c1 · 桥接 " + wcaiBridgeAddress() + " · 登录 " + wcaiSafeLoginWxid());
     if (!wcaiEnabled) log("WeChatAI 当前为停用状态（/ai on 或在设置中开启）");
     // 所有脚本调用都集中到 worker 单线程（BeanShell 解释器锁不可重入跨线程，独立定时线程会阻塞 worker）
     wcaiWorkerThread = new Thread(new Runnable() {
@@ -262,6 +262,19 @@ void wcaiOnHandleMsg(Object m) {
             wcaiTrace("[IMG] md5=" + imageMd5 + " urlLen=" + imageUrl.length()
                 + " keyLen=" + imageKey.length() + " imgPath=" + imageLocalPath);
         }
+        // Phase C1：表情包消息解析——从原始 XML 提取 md5 与可直接下载的 cdnurl（App 端下载后交给视觉模型）
+        if (isEmoji) {
+            String emojiRaw = "";
+            try { emojiRaw = m.getContent(); } catch (Throwable t) {}
+            if (emojiRaw == null) emojiRaw = "";
+            String emojiMd5 = wcaiExtractXmlAttr(emojiRaw, "md5");
+            String emojiCdnUrl = wcaiNormalizeCdnUrl(wcaiExtractXmlAttr(emojiRaw, "cdnurl"));
+            if (emojiMd5.length() > 0) imageMd5 = emojiMd5;
+            if (emojiCdnUrl.length() > 0) imageUrl = emojiCdnUrl;
+            // 诊断日志只记录长度与 host，不打印完整 URL（含 filekey）
+            log("[EMOJI] rawLen=" + emojiRaw.length() + " md5=" + imageMd5
+                + " urlLen=" + imageUrl.length() + " urlHost=" + wcaiUrlHost(imageUrl));
+        }
         JSONObject job = new JSONObject();
         job.put("kind", "event");
         job.put("talker", talker);
@@ -445,5 +458,136 @@ String wcaiReadImageBase64(String path) {
     } catch (Throwable t) {
         wcaiTrace("read image base64 failed: " + t);
     }
+    return "";
+}
+
+// ===== Phase C：表情包消息解析（探针/后续功能） =====
+/** 从 XML 字符串里取属性值（容忍 name = "value" 中 '=' 两侧的空格；简单扫描，不依赖正则） */
+String wcaiExtractXmlAttr(String xml, String name) {
+    try {
+        if (xml == null || xml.length() == 0 || name == null || name.length() == 0) return "";
+        int from = 0;
+        while (true) {
+            int i = xml.indexOf(name, from);
+            if (i < 0) return "";
+            from = i + name.length();
+            boolean boundary = (i == 0);
+            if (!boundary) {
+                char prev = xml.charAt(i - 1);
+                boundary = (prev == ' ' || prev == '\t' || prev == '<' || prev == '\n' || prev == '\r');
+            }
+            if (!boundary) continue;
+            int p = i + name.length();
+            while (p < xml.length() && (xml.charAt(p) == ' ' || xml.charAt(p) == '\t')) p++;
+            if (p >= xml.length() || xml.charAt(p) != '=') continue;
+            p++;
+            while (p < xml.length() && (xml.charAt(p) == ' ' || xml.charAt(p) == '\t')) p++;
+            if (p >= xml.length() || xml.charAt(p) != '"') continue;
+            int start = p + 1;
+            int end = xml.indexOf('"', start);
+            if (end < 0) return "";
+            return xml.substring(start, end);
+        }
+    } catch (Throwable t) {}
+    return "";
+}
+
+/** 从 XML 字符串里取属性值（容忍 name = "value" 中 '=' 两侧的空格；简单扫描，不依赖正则） */
+String wcaiExtractXmlAttr(String xml, String name) {
+    try {
+        if (xml == null || xml.length() == 0 || name == null || name.length() == 0) return "";
+        int from = 0;
+        while (true) {
+            int i = xml.indexOf(name, from);
+            if (i < 0) return "";
+            from = i + name.length();
+            boolean boundary = (i == 0);
+            if (!boundary) {
+                char prev = xml.charAt(i - 1);
+                boundary = (prev == ' ' || prev == '\t' || prev == '<' || prev == '\n' || prev == '\r');
+            }
+            if (!boundary) continue;
+            int p = i + name.length();
+            while (p < xml.length() && (xml.charAt(p) == ' ' || xml.charAt(p) == '\t')) p++;
+            if (p >= xml.length() || xml.charAt(p) != '=') continue;
+            p++;
+            while (p < xml.length() && (xml.charAt(p) == ' ' || xml.charAt(p) == '\t')) p++;
+            if (p >= xml.length() || xml.charAt(p) != '"') continue;
+            int start = p + 1;
+            int end = xml.indexOf('"', start);
+            if (end < 0) return "";
+            return xml.substring(start, end);
+        }
+    } catch (Throwable t) {}
+    return "";
+}
+
+/** 在微信各账号目录的 emoji 缓存里找 <md5> 或 <md5>_gif 文件，找不到返回空串 */
+String wcaiFindEmojiCacheFile(String md5) {
+    try {
+        if (md5 == null || md5.length() < 16) return "";
+        java.io.File mm = new java.io.File("/data/data/com.tencent.mm/MicroMsg");
+        java.io.File[] dirs = mm.listFiles();
+        if (dirs == null) return "";
+        for (int i = 0; i < dirs.length; i++) {
+            java.io.File emojiDir = new java.io.File(dirs[i], "emoji");
+            if (!emojiDir.isDirectory()) continue;
+            java.io.File f = new java.io.File(emojiDir, md5);
+            if (f.isFile() && f.length() > 0) return f.getAbsolutePath();
+            java.io.File g = new java.io.File(emojiDir, md5 + "_gif");
+            if (g.isFile() && g.length() > 0) return g.getAbsolutePath();
+        }
+    } catch (Throwable t) {}
+    return "";
+}
+
+/** 读取文件前 8 字节的 hex（用于判断加密/格式） */
+String wcaiReadMagicHex(String path) {
+    try {
+        java.io.FileInputStream in = new java.io.FileInputStream(path);
+        byte[] buf = new byte[8];
+        int n = 0;
+        try { n = in.read(buf); } finally { try { in.close(); } catch (Throwable t2) {} }
+        if (n <= 0) return "";
+        String hex = "";
+        for (int i = 0; i < n; i++) {
+            int v = buf[i] & 0xFF;
+            hex = hex + (v < 16 ? "0" : "") + Integer.toHexString(v);
+        }
+        return hex;
+    } catch (Throwable t) {}
+    return "";
+}
+
+// ===== Phase C1：表情包 cdnurl 清洗 =====
+/** 清洗微信 XML 里的 cdnurl：*#* 还原为 ":"、&amp; 还原为 "&"，只接受 http/https 且长度受限 */
+String wcaiNormalizeCdnUrl(String u) {
+    try {
+        if (u == null) return "";
+        String s = u.trim();
+        if (s.length() == 0) return "";
+        s = s.replace("*#*", ":");
+        s = s.replace("&amp;", "&");
+        if (s.length() < 12 || s.length() > 4000) return "";
+        if (!s.startsWith("http://") && !s.startsWith("https://")) return "";
+        return s;
+    } catch (Throwable t) {}
+    return "";
+}
+
+/** 取 URL 的 host（仅用于日志，最多 80 字符） */
+String wcaiUrlHost(String u) {
+    try {
+        if (u == null) return "";
+        int i = u.indexOf("://");
+        if (i < 0) return "";
+        int start = i + 3;
+        int end = u.indexOf('/', start);
+        if (end < 0) end = u.indexOf('?', start);
+        if (end < 0) end = u.length();
+        String host = u.substring(start, end);
+        if (host.length() > 80) host = host.substring(0, 80);
+        return host;
+    } catch (Throwable t) {}
     return "";
 }

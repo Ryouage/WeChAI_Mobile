@@ -1,4 +1,4 @@
-// build 20261125h (B1 final: local WeChat thumb JPEG -> image_b64; no downloadImg; no probe log)
+// build 20261126c (Phase C1 final: emoji md5 + cdnurl report; probe helpers removed)
 // WeChatAI - WAuxiliary 插件入口
 // 只保留模块加载与宿主回调；业务逻辑在 src/ 下的模块中。
 

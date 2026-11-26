@@ -40,3 +40,4 @@
 - **微信 WAuxiliary 的「插件总开关」默认关闭**：必须到 微信→设置→WAuxiliary→插件→插件设置 打开，并单独启用 WeChatAI。
 - **ColorOS/OnePlus 后台冻结**：系统设置→应用→WeChatAI→耗电管理→「完全允许后台行为」，否则 App 会被速冻导致桥接超时。
 - **插件不回复**：查看 `plugin.log`（插件目录）与 App「运行日志」；确认桥接地址/令牌、App 后台服务、关键词触发规则。
+- v1.2.x（Phase C1）起支持**表情包语义**：表情消息从原始 XML 提取 `md5` 与可直接下载的 `cdnurl`，随事件以 `image_md5` / `image_url` 上报（不下载、不调用 downloadImg）；App 下载后会交给视觉模型识别图案含义，再交主模型自然回应。
