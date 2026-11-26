@@ -35,16 +35,21 @@ String wcaiHttpRequest(String method, String path, String body, int timeoutMs) {
         os.write(req.getBytes("UTF-8"));
         if (bodyText.length() > 0) os.write(bodyText.getBytes("UTF-8"));
         os.flush();
-        // 逐字符读取到连接关闭，避免 BeanShell 对 byte[]/char[] 数组参数的处理问题
-        InputStreamReader reader = new InputStreamReader(socket.getInputStream(), "UTF-8");
-        StringBuilder sb = new StringBuilder();
-        int ch = reader.read();
-        while (ch >= 0) {
-            sb.append((char) ch);
-            if (sb.length() > 4 * 1024 * 1024) break;
-            ch = reader.read();
+        // 分块读取字节后一次性按 UTF-8 解码（仅用局部 byte[]，不作脚本方法参数）：
+        // 不能用逐字符解释执行——响带媒体 base64 时会极慢甚至卡住 worker。
+        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+        byte[] readBuf = new byte[16384];
+        int totalRead = 0;
+        while (true) {
+            int n = socket.getInputStream().read(readBuf);
+            if (n < 0) break;
+            if (n == 0) continue;
+            baos.write(readBuf, 0, n);
+            totalRead += n;
+            if (totalRead > 4 * 1024 * 1024) break;
         }
-        String resp = sb.toString();
+        String resp = new String(baos.toByteArray(), "UTF-8");
+        wcaiTrace("http resp bytes=" + totalRead);
         int sep = resp.indexOf("\r\n\r\n");
         String header = (sep >= 0) ? resp.substring(0, sep) : resp;
         String text = (sep >= 0) ? resp.substring(sep + 4) : "";

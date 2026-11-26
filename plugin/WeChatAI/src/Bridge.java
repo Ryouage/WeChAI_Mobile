@@ -393,6 +393,7 @@ void wcaiHandleAppResponse(String talker, String sender, boolean isGroup, boolea
             }
             JSONArray mediaArr = reply.optJSONArray("media");
             boolean hasMedia = mediaArr != null && mediaArr.length() > 0;
+            wcaiTrace("resp media n=" + (mediaArr == null ? -1 : mediaArr.length()));
             if (texts.isEmpty() && !hasMedia) return;
             long delay = reply.optLong("delay_ms", 600L);
             if (delay > 0) {
@@ -449,13 +450,15 @@ void wcaiHandleAppResponse(String talker, String sender, boolean isGroup, boolea
 /** Phase C3：把 App 随回复下发的媒体（base64）写入插件缓存目录，并调用 WA sendImage 发送 */
 void wcaiSendAppMedia(String talker, JSONObject media) {
     try {
-        if (media == null) return;
+        if (media == null) { wcaiTrace("media send: media null"); return; }
         String b64 = media.optString("b64", "");
+        wcaiTrace("media send begin b64Len=" + (b64 == null ? -1 : b64.length()));
         if (b64 == null || b64.length() == 0 || b64.length() > 900000) {
             log("WeChatAI 重发媒体跳过: b64 长度异常");
             return;
         }
         byte[] data = android.util.Base64.decode(b64, android.util.Base64.DEFAULT);
+        wcaiTrace("media decoded len=" + (data == null ? -1 : data.length));
         if (data == null || data.length == 0 || data.length > 700000) {
             log("WeChatAI 重发媒体跳过: 字节异常");
             return;
@@ -474,13 +477,16 @@ void wcaiSendAppMedia(String talker, JSONObject media) {
         } finally {
             try { os.close(); } catch (Throwable t2) {}
         }
+        wcaiTrace("media file=" + f.getAbsolutePath() + " exists=" + f.isFile() + " len=" + f.length());
         if (!f.isFile() || f.length() <= 0) {
             log("WeChatAI 重发媒体写入失败");
             return;
         }
         sendImage(talker, f.getAbsolutePath());
+        wcaiTrace("media sendImage ok talker=" + talker);
         log("WeChatAI 已重发媒体: " + name + " · " + f.length() + "B · kind=" + media.optString("kind", "image"));
     } catch (Throwable t) {
+        wcaiTrace("media send EX: " + t);
         log("WeChatAI 重发媒体失败: " + t);
     }
 }

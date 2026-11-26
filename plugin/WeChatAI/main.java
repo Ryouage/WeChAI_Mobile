@@ -1,4 +1,4 @@
-// build 20261126e (Phase C3: send media from app reply via sendImage)
+// build 20261126g (C3 fix: chunked http response read for large media reply)
 // WeChatAI - WAuxiliary 插件入口
 // 只保留模块加载与宿主回调；业务逻辑在 src/ 下的模块中。
 
