@@ -5,7 +5,7 @@
 - 鉴权：请求头 `X-WCAI-Token: <token>`（App 首次启动生成；可在设置中关闭鉴权）
 - 超时：插件连接 5s、读 180s（LLM 可能慢）；App 侧 LLM 超时默认 60s
 - 重试：插件失败不重试发送，只记录；对于 `/v1/ping` 可重试 2 次
-- 版本：协议 **v1**；当前交付 App **1.2.0**（versionCode 5，debug）/ 插件 **1.2.3**。Phase B 的图片字段与 Phase C1 的表情包语义字段全部可选，`protocol` 仍为 **1**，新旧 App/插件可互相兼容（兼容矩阵见 §3.1）。
+- 版本：协议 **v1**；当前交付 App **1.3.0**（versionCode 6，debug）/ 插件 **1.3.2**。Phase B 的图片字段、Phase C1 的表情包语义字段与 Phase C3 的回复媒体 `reply.media` 全部可选，`protocol` 仍为 **1**，新旧 App/插件可互相兼容（兼容矩阵见 §3.1 / §3.2）。
 
 ## 1. GET /v1/ping
 
@@ -15,7 +15,7 @@
 {
   "ok": true,
   "name": "WeChatAI",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "protocol": 1,
   "engine": "ready",
   "paused": false,
@@ -59,7 +59,7 @@
 - `trigger_mode`（私聊）：`all` | `whitelist` | `keyword` | `prefix`
 - `group_trigger_mode`：`at_me` | `all` | `keyword` | `prefix`
 - 插件在 `onLoad` 与每 30 分钟异步刷新；离线时使用 config.prop 缓存。
-- Phase B/C1 未新增插件 config 键；视觉模型配置只存在于 App 设置，插件不感知（表情包字段随事件上报，不走 config）。
+- Phase B/C1/C3 均未新增插件 config 键；视觉模型配置只存在于 App 设置，插件不感知（表情包字段随事件上报；C3 的待重发媒体随回复 JSON 下发，均不走 config）。
 
 ## 3. POST /v1/event （核心）
 
@@ -69,7 +69,7 @@
 {
   "protocol": 1,
   "event_id": "evt-1763900000123-8891",
-  "plugin_version": "1.2.3",
+  "plugin_version": "1.3.2",
   "host": {
     "ver_name": "8.0.71",
     "ver_code": 3080,
@@ -96,7 +96,7 @@
 
 ### 3.1 图片 / 表情包消息（Phase B 起；Phase C1 补表情包语义；可选字段，向后兼容）
 
-插件 **v1.1.x** 起，图片与表情包也会作为事件上报；图片消息如拿到本地已解密的缩略图字节，会附带 Base64。**插件 v1.2.3（Phase C1）** 起，表情包消息额外从原始 XML 提取表情 `md5` 与可直接下载的 `cdnurl`，复用同一组可选字段上报，使 App 能下载表情图片并交给视觉模型识别图案含义。
+插件 **v1.1.x** 起，图片与表情包也会作为事件上报；图片消息如拿到本地已解密的缩略图字节，会附带 Base64。**插件 v1.2.3（Phase C1）** 起，表情包消息额外从原始 XML 提取表情 `md5` 与可直接下载的 `cdnurl`，复用同一组可选字段上报，使 App 能下载表情图片并交给视觉模型识别图案含义。**Phase C3 未新增事件字段**：C3 的媒体是反方向 `reply.media`（见 §3.2），事件字段与 C1 相同。
 
 `message` 增加以下**全部可选**的字段（缺失/空白时 App 按 null 处理）：
 
@@ -194,11 +194,13 @@ App 侧处理规则（B1 + C1）：
 
 | 组合 | 行为 |
 |---|---|
-| 新 App（1.2.x）+ 旧插件（1.1.2/1.0.x） | 旧插件不带 C1 表情字段，emoji 按 Phase A 占位处理；图片链路照旧（新 App 仍接受 B1 的 `image_b64`） |
-| 旧 App（1.1.x 及更早）+ 新插件（1.2.3） | 旧 App 忽略 emoji 的 `image_md5`/`image_url`（`image_url` 对旧 App 无意义，不会误下载）；`text` 占位仍满足必填校验，按占位链路回复 |
+| 新 App（1.3.0）+ 旧插件（≤1.2.3） | 旧插件**忽略 `reply.media` 未知字段**：重发请求只发文字、不报错；事件方向按旧插件能力处理（≤1.1.2 不带 C1 表情字段、emoji 按 Phase A 占位） |
+| 旧 App（≤1.2.0）+ 新插件（1.3.2） | 旧 App 不产生 `reply.media`，插件只发文字；事件方向按旧 App 能力解析，不会误用 |
 | 新 App + 新插件（表情包下载成功且视觉已配置） | App 下载 → 私有缓存 → 视觉识别图案含义 → 描述注入系统提示词与当前消息文本 → 主模型自然回应 |
 | 新 App + 新插件（表情包无 url/下载失败/白名单拒绝/视觉未配置或失败） | App 记 WARN 并保持 `mediaPath=null`，回落 Phase A 占位提示词，不阻塞回复 |
 | 新 App + 新插件（图片缓存成功） | 沿用 Phase B：视觉已配置 → 先视觉识别、再把描述注入主模型提示词；视觉未配置/失败 → 占位提示词 |
+| 新 App + 新插件（重发媒体） | App 输出 `reply.media` → 插件写 `wcai_send_<md5>.<ext>` → 调用 WA `sendImage`；文字先发、300ms 后发媒体；一次最多 1 张 |
+| 新 App + 新插件（重发失败/超限/文件缺失） | App 侧文件缺失或超 500KB 时不带 media（文字照发）；插件 b64/字节超限、写文件或 `sendImage` 失败只记日志，**不重试、不影响文字** |
 | 任意版本 + `protocol != 1` | 拒绝（400 `bad_request`），协议只做同版本向后兼容 |
 
 成功响应：
@@ -222,6 +224,8 @@ App 侧处理规则（B1 + C1）：
 }
 ```
 
+Phase C3 起，`action=reply` 的 `reply` 对象可带**可选的 `media` 数组**（最多 1 项；无媒体时不输出该字段，旧插件忽略）。字段定义、触发条件与兼容性见 §3.2。
+
 跳过响应（不回复）：
 
 ```json
@@ -236,13 +240,66 @@ App 侧处理规则（B1 + C1）：
 
 插件行为：
 - `action=reply`：按 `delay_ms` 延迟后依次发送 `parts`（若 parts 为空则发 `text`）。每部分之间间隔 400~900ms。
+- `action=reply` 且 `reply.media` 非空（Phase C3）：先发完文字，再间隔 300ms 发送第 1 项媒体（定义见 §3.2）；b64 > 900,000 字符或解码后 > 700,000 字节跳过；写入/`sendImage` 失败只记插件日志，**不重试、不影响已发送文字**。
 - `action=skip`：不发送。
 - `action=error`/`ok=false`：记录插件日志；首次错误可 `notify` 提醒；若配置了 `error_reply` 且开启则发送兜底文案。
 - 任何情况下都不得因为桥接异常而阻塞微信 UI。
 
+### 3.2 回复媒体 reply.media（Phase C3，App → 插件，可选）
+
+Phase C3 起，App 在 `action=reply` 的 `reply` 对象里可带**可选数组 `media`**（目前最多 **1 项**），用于「AI 主动重发本会话最近一次缓存的图片/表情包」。**无媒体时不输出该字段**；旧插件忽略它，文本链路不受影响。
+
+字段：
+
+| 字段 | 类型 / 上限 | 说明 |
+|---|---|---|
+| `kind` | string | `image` / `emoji`，标识重发的是图片还是表情包 |
+| `mime` | string | `image/jpeg` / `image/png` / `image/gif` / `image/webp`；App 按缓存文件扩展名推断（扩展名来自字节魔数嗅探） |
+| `md5` | string | 来源媒体 MD5；取不到时 App 用缓存文件名兜底（此时可能不是 32 位 hex）；插件只用于生成文件名/日志，不做校验 |
+| `b64` | string | 媒体文件字节的标准 Base64（无换行）。App 只重发本地缓存文件且源文件 **≤500KB**；插件侧硬上限 **b64 ≤900,000 字符且解码后 ≤700,000 字节**（700,000 为解码后字节数，不是 Base64 字符数），超限跳过 |
+
+C3 由模型输出标记 + App 意图兜底共同触发：
+
+1. **提示词与模型标记**：当该会话存在最近已缓存媒体（`PromptContext.hasCachedMedia=true`）时，App 系统提示词新增「## 重发媒体（可选；用户明确要求时必须执行）」段，要求模型在用户明确要求「再发一遍/重发刚才那张图或表情」时，于 reply JSON 输出 `"resend_last_media": true`，并明确「只在文字里答应而不加该字段，系统不会发图」。该标记只是 App 内部协议，**不传给插件**。
+2. **App 附加媒体**：`ToolProtocol` 解析 reply 的 `resend_last_media`；命中且缓存文件有效（`isFile`、`0 < size ≤ 500KB`）时，App 重新读取该文件并 Base64 编码为 `reply.media`（最多 1 项）。文件缺失/为空/超限/读取异常时**不带 media、文字照发**，App 日志记 `重发媒体失败或缺失（忽略）`。
+3. **意图兜底**：模型未输出标记、但用户文本含「再发 / 重发 / 复读 / 再来一次 / 再来一张」时，App 也自动附加最近媒体，日志 `命中重发意图（模型未加标记，兜底附加媒体）`，避免「只说不做」。该兜底是关键词匹配，属可接受取舍（见 `docs/07-limitations.md` §4.3）。
+4. **插件发送**：插件（**v1.3.2**）解析 `reply.media`，先按 `parts`/`text` 发送文字，再间隔 **300ms** 将第 1 项 media 的 `b64` 解码写入插件 `cacheDir/wcai_send_<md5>.<ext>`，调用 WA `sendImage(talker, path)` 发出；日志 `已重发媒体: wcai_send_….png · N B · kind=emoji`。b64/字节超限、解码失败、写文件失败、`sendImage` 异常都**只记日志，不重试、不影响已发送文字**。
+5. **大响应读取修复**：插件 v1.3.2 同时修复 `Http.java` 的 HTTP 响应读取——原实现逐字符解释执行，遇到约 188KB 的含媒体响应会卡死 worker（真实微信侧表现为完全不回复）；改为**分块字节读取（局部 `byte[16KB]`）+ 一次性 UTF-8 解码**后，188,439 字节响应约 90ms 读完，4MB 上限不变。该修复对今后所有大响应生效。
+
+带重发媒体的成功响应示例（与上面成功响应同结构，仅 `reply` 多一个 `media`）：
+
+```json
+{
+  "ok": true,
+  "request_id": "req-...",
+  "action": "reply",
+  "reply": {
+    "text": "好，再发一次～",
+    "parts": ["好，再发一次～"],
+    "delay_ms": 900,
+    "media": [
+      {
+        "kind": "emoji",
+        "mime": "image/png",
+        "md5": "78c34c56324a85f32a983c9a3a12074b",
+        "b64": "<PNG 字节的 Base64，约 138KB 原始字节>"
+      }
+    ]
+  },
+  "engine": {"provider": "deepseek", "model": "deepseek-flash", "latency_ms": 1484}
+}
+```
+
+兼容性：
+
+- **旧插件（≤1.2.3）忽略 `reply.media` 未知字段**：只发文字，用户收不到重发媒体，但不报错、不影响回复。
+- **新插件 + 旧 App（≤1.2.0）**：旧 App 不会输出 `reply.media`，插件只发文字，行为与旧版一致。
+- 一次回复插件最多发 **1 张**；App 侧只重发**本会话最近一次**缓存的媒体，缓存被 trim 或系统清理后回落到纯文字。
+- 插件发送失败只记日志，**不重试、不影响文字回复**；插件 trace（`wcai_trace_enabled=true`，默认关闭）会记录 `resp media n=…`、`media decoded len=…`、`media file=…`、`media sendImage ok` 等诊断行（开启会增加 sdcard I/O）。
+
 ## 4. POST /v1/heartbeat（可选）
 
-插件每 10 分钟上报一次：`{"login_wxid":"...","plugin_version":"1.2.3","host_ver":"8.0.65","last_event_at":...}`，用于 App 展示"插件在线"。
+插件每 10 分钟上报一次：`{"login_wxid":"...","plugin_version":"1.3.2","host_ver":"8.0.65","last_event_at":...}`，用于 App 展示"插件在线"。
 
 ## 5. 错误码
 
@@ -261,4 +318,4 @@ App 侧处理规则（B1 + C1）：
 
 - `protocol` 字段必须为 1；后续协议只做向后兼容的字段扩展。
 - 插件忽略未知字段；App 对缺失的可选字段给默认值。
-- Phase B 只新增可选字段，未改变既有字段含义；Phase C1 对表情包复用 `image_md5`/`image_url`（旧 App 会忽略 emoji 事件里的这两个字段，不会误用），均为向后兼容扩展。旧 App/旧插件组合见 §3.1 兼容矩阵。
+- Phase B 只新增可选字段，未改变既有字段含义；Phase C1 对表情包复用 `image_md5`/`image_url`（旧 App 会忽略 emoji 事件里的这两个字段，不会误用）；Phase C3 只新增 App→插件的可选 `reply.media` 与模型侧内部标记 `resend_last_media`（不进插件协议）。均为向后兼容扩展，旧 App/旧插件组合见 §3.1 / §3.2 兼容性。

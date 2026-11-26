@@ -1,8 +1,8 @@
-# WeChatAI 项目交接文档（Phase C1 已交付：表情包语义）
+# WeChatAI 项目交接文档（Phase C3 已交付：AI 主动重发最近媒体）
 
-> 版本：**2026-11-26 18:50**（Phase C1 完成并真机验收；App 1.2.0 / 插件 1.2.3）
+> 版本：**2026-11-26 23:20**（Phase C3 完成并真机验收；App 1.3.0 / 插件 1.3.2）
 > 用途：新会话开发者 + 代码审查 agent 的**唯一入口文档**。先读完本文，再按 §1.2「必读文件」清单定点阅读；**不要遍历整个仓库**。
-> 上一阶段提示词 `docs/prompts/phase-b-dev.md` 已完成，仅作历史参考；Phase C1 提示词尚未归档，Phase C2 建议按 §7.2 先规划。
+> 上一阶段提示词 `docs/prompts/phase-b-dev.md` 已完成，仅作历史参考；Phase C1/C3 提示词尚未归档；C3 已交付，下一优先项是 C2（wxgf 原图解码），建议按 §7.2/§7.2.1 先规划。
 > 本文之外不需要读的材料：`app/build/`（构建产物）、`.gradle/`、`.kotlin/`、`toolchain/`、`reports/`（历史截图，gitignored）、`research/`、工作区根目录点文件、旧 `HANDOFF.md`（Phase A 之前的旧交接，已被本文取代）。
 
 ---
@@ -17,14 +17,20 @@
 1. **B1 图片传输**：插件在图片消息时读取微信**进程内已解密的缩略图 JPEG**（`THUMBNAIL_DIRPATH://th_<hash>`），流式读取 ≤900KB、校验魔数后 Base64 作为可选字段 `image_b64`/`image_mime` 上报；**不调用 WA `downloadImg`、不联网、不新增线程**。App 解码 → 魔数/大小校验 → 原子写入私有 `cache/media/` → `media_path`；失败回落占位。
 2. **B2 视觉模型**：`LlmMessage` 扩展为多模态；新增 `VisionConfig`（**双开关**：启用 + 同意上传图片）；图片消息且视觉已配置时走**两段式**（视觉模型生成客观描述 → 描述注入主模型系统提示词 → 主模型用原 provider/人格回复）；任何失败回落 Phase A 占位。OpenAI 兼容（DeepSeek `deepseek-flash` 实测）、Anthropic、Gemini 均支持。
 
-**Phase C1（本次已完成，2026-11-26 真机验收）**：表情包语义。
+**Phase C1（已完成，2026-11-26 真机验收）**：表情包语义。
 1. **插件 1.2.3**：emoji 消息时读取原始 XML，提取表情 `md5` 与 `cdnurl`，清洗后复用可选字段 `image_md5`/`image_url` 上报；**不下载、不联网、不调用 `downloadImg`、不读本地加密 emoji 缓存**。
 2. **App 1.2.0**：新增 `MediaFetcher`（`HttpURLConnection` + **SSRF 白名单**，仅腾讯系域名、建连 4s/读 6s、≤1.2MB）与 `MediaCache.storeBytes`；表情包优先 `image_b64`，无则按 `image_url` 下载 → 私有缓存 → 视觉识别图案 → 描述注入系统提示词与当前消息文本；**图片消息的 `image_url`（CDN key）永不下载**。
 3. **提示词**：新增表情包有/无视觉描述两态（+图片两态 = 四态）；任何失败回落 Phase A 占位文案。
 
-**验收**：App JVM 单测 **83/83**、插件 harness **59/59**、真机 C1 通过（证据见 §5）。
+**Phase C3（本次已完成，2026-11-26 真机验收）**：AI 主动发图/表情（重发最近媒体）。用户明确要求「再发一遍/重发刚才那张图或表情」时：
+1. **App 记忆与提示词**：成功缓存图片/表情后把 `CachedMedia(path,kind,mime,md5,at)` 写入 DB `kv` 的 `media_last_<talker>`；`hasCachedMedia=true` 时系统提示词新增「## 重发媒体（可选；用户明确要求时必须执行）」段，要求模型在 reply JSON 输出 `resend_last_media:true`；模型漏标记但用户文本含「再发/重发/复读/再来一次/再来一张」时兜底附加（日志 `命中重发意图（模型未加标记，兜底附加媒体）`）。
+2. **App → 插件**：本地缓存文件有效（`isFile`、0<size≤500KB）时把文件 Base64 编入 `reply.media:[{kind,mime,md5,b64}]`（最多 1 项）；普通文本回复不带该字段。
+3. **插件 1.3.2**：解析 `reply.media` → 解码写插件 `cacheDir/wcai_send_<md5>.<ext>` → WA `sendImage`；文字先发、300ms 后发媒体；失败只记日志、不影响文字。
+4. **重要修复**：插件 `Http.java` 原逐字符解释执行读响应，含媒体 base64 的大响应（约 188KB）会卡死 worker（微信侧表现为完全不回复）；改为分块字节读取（局部 `byte[16KB]`）+ 一次性 UTF-8 解码，188,439B 约 90ms 读完，4MB 上限不变。
 
-**版本**：App **1.2.0**（versionCode 5，debug，minSdk 26 / targetSdk 34）/ 插件 **1.2.3**（构建标记 `emoji-c1`）/ 桥接协议 **v1**（Phase B/C1 新增字段全部可选，向后兼容）。
+**验收**：App JVM 单测 **97/97**、插件 harness **67/67**、真机 C3 通过（两次 E2E + 发送文件 sha256 校验，证据见 §5.4）。
+
+**版本**：App **1.3.0**（versionCode 6，debug，minSdk 26 / targetSdk 34）/ 插件 **1.3.2**（构建标记 `c3-media2`）/ 桥接协议 **v1**（Phase B/C1/C3 新增字段全部可选，向后兼容）。
 
 ---
 
@@ -38,43 +44,46 @@
 |---|---|---|
 | `HANDOVER_NEXT.md` | 本文 | 必读 |
 | `app/` | Android App（Kotlin/Compose） | 必读关键文件见下 |
-| `app/src/main/java/com/wechatai/app/core/media/` | **Phase B/C1**：图片缓存/解析/视觉描述 + `MediaFetcher`（表情包 URL 下载/SSRF 白名单） | 改图片/表情包链路时必读 |
+| `app/src/main/java/com/wechatai/app/core/media/` | **Phase B/C1/C3**：图片缓存/解析/视觉描述 + `MediaFetcher`（表情包 URL 下载/SSRF 白名单）+ `LastMedia`（最近媒体指针/重发） | 改图片/表情包/重发链路时必读 |
 | `plugin/WeChatAI/` | WAuxiliary 插件（BeanShell：main.java + src/*.java） | 必读 |
-| `test/plugin-harness/` | 插件 JVM 仿真测试（BeanShell + MockHost，**59 断言**） | 改插件时读 |
+| `test/plugin-harness/` | 插件 JVM 仿真测试（BeanShell + MockHost，**67 断言**） | 改插件时读 |
 | `tools/` | 构建/部署/测试脚本、Mock LLM（含视觉模式） | 用到时读 |
 | `docs/` | 01 架构、02 桥接协议、03 安装、04 记忆人格、05 工具安全、06 测试、07 限制 | 选读（细节权威文档） |
-| `dist/` | 交付物：App 1.2.0 APK + 插件 1.2.3 zip（历史版本保留） | 发布时更新 |
+| `dist/` | 交付物：App 1.3.0 APK + 插件 1.3.2 zip（历史版本保留） | 发布时更新 |
 | `reports/` | 真机验收截图证据（gitignored） | 只看证据，不要读 |
 | `resume.sh` | 一键构建+单测+插件打包 | 必读命令 |
 
 ### 1.2 必读文件（按阅读顺序）
 
-1. `app/build.gradle.kts`（版本 1.2.0/versionCode 5、SDK、依赖、preBuild 同步插件 assets）
+1. `app/build.gradle.kts`（版本 1.3.0/versionCode 6、SDK、依赖、preBuild 同步插件 assets）
 2. `app/src/main/AndroidManifest.xml`（FGS、权限、WakeReceiver/WakeService、BootReceiver）
-3. `app/src/main/java/com/wechatai/app/core/model/Models.kt`（**ChatEvent 的 msgType/mediaPath/imageMd5/imageUrl/imageKey/imageB64/imageMime**）
-4. `app/src/main/java/com/wechatai/app/core/bridge/BridgeJson.kt`（**协议解析：Phase B/C1 媒体可选字段与长度上限**）
+3. `app/src/main/java/com/wechatai/app/core/model/Models.kt`（**ChatEvent 的 msgType/mediaPath/imageMd5/imageUrl/imageKey/imageB64/imageMime；ReplyMedia 与 AgentReply.media（C3）**）
+4. `app/src/main/java/com/wechatai/app/core/bridge/BridgeJson.kt`（**协议解析：Phase B/C1 媒体可选字段与长度上限；C3 `replyResponse` 输出 `reply.media`**）
 5. `app/src/main/java/com/wechatai/app/core/media/MediaCache.kt`（**B1：base64→魔数→大小→.part→rename→trim 40 文件/32MB；C1：`storeBytes` 字节落盘入口**）
-6. `app/src/main/java/com/wechatai/app/core/media/ImageMediaResolver.kt`（事件→缓存；**C1：image 只用 b64、emoji 优先 b64 否则白名单 URL 下载**）
-7. `app/src/main/java/com/wechatai/app/core/media/MediaFetcher.kt`（**C1 新增：`MediaFetcher`/`HttpMediaFetcher` + `isAllowedUrl` SSRF 白名单**）
-8. `app/src/main/java/com/wechatai/app/core/media/ImageDescriber.kt`（**B2：LlmVisionDescriber，视觉提示词与失败返回 null**）
-9. `app/src/main/java/com/wechatai/app/core/agent/AgentEngine.kt`（**事件处理主流程 + resolveImageDescription（image/emoji 都适用）+ 当前消息文本附带识别结果**）
-10. `app/src/main/java/com/wechatai/app/core/agent/PromptBuilder.kt`（**媒体说明 Phase B/C1 四态**：图片有/无描述、表情包有/无描述）
-11. `app/src/main/java/com/wechatai/app/AppContainer.kt`（**mediaCache/mediaResolver(HttpMediaFetcher)/视觉 describer 注入、运行日志、resolveMedia**）
-12. `app/src/main/java/com/wechatai/app/BridgeController.kt`（HTTP 路由/鉴权；**debug/logs、debug/state.media、apiKey/token 掩码**）
-13. `app/src/main/java/com/wechatai/app/core/llm/Llm.kt`（**多模态：LlmImage/LlmMessage.images，OpenAI/Anthropic/Gemini 序列化**）
-14. `app/src/main/java/com/wechatai/app/core/config/Config.kt`（**VisionConfig(enabled/consent/provider/maxTokens/timeout)** + AppSettings）
-15. `app/src/main/java/com/wechatai/app/core/agent/Consolidator.kt`（L1 提取跳过纯占位消息）
-16. `app/src/main/java/com/wechatai/app/data/WeChatAiDb.kt`（SQLite schema **v1**，onUpgrade 为空；媒体不落库）
-17. `plugin/WeChatAI/main.java`（入口回调 + 构建注释行，配合版本强制重编译；当前 build 20261126c）
-18. `plugin/WeChatAI/src/Service.java`（**消息入口/非文本分流/单 worker/B1 缩略图解析与 base64/C1 表情 XML md5+cdnurl 解析/定时 tick**）
-19. `plugin/WeChatAI/src/Bridge.java`（事件组装：**image_md5/image_url/image_key/image_b64/image_mime 可选字段**（C1 中 image_md5/image_url 复用为表情语义）、HTTP、回复处理、history 归一化）
-20. `plugin/WeChatAI/src/Config.java`（插件 config.prop 键；Phase B/C1 未新增键）
-21. `plugin/WeChatAI/src/Http.java`（纯文本 HTTP 客户端；BeanShell 兼容注意点）
-22. `test/plugin-harness/src/harness/MockMsg.java`（测试用消息对象：text/image/emoji/**imgPath/imageMsgNull**；C1 表情用例直接用 `content` 传入原始 XML）
-23. `test/plugin-harness/src/harness/Harness.java`（插件仿真测试入口/**59 断言**，Phase B 用例在 #12 附近、C1 表情 XML 用例在其后）
-24. `test/plugin-harness/src/android/os/PowerManager.java`（JVM stub；缺它 harness 会 loadJava 失败）
-25. `app/src/test/java/com/wechatai/app/core/MediaFetcherTest.kt`（**C1 新增：SSRF 白名单 + HttpMediaFetcher 失败语义，纯 JVM 不联网**）
-26. `tools/install_on_target.sh`（默认 APK 仍为 1.1.1，需用 `APK=` 覆盖）、`tools/build_plugin.py`、`tools/check_target.sh`、`tools/mock_llm.py`（**视觉模式**）
+6. `app/src/main/java/com/wechatai/app/core/media/LastMedia.kt`（**C3 新增：`CachedMedia(path,kind,mime,md5,at)` + JSON 往返/容错；DB kv `media_last_<talker>` 的载体**）
+7. `app/src/main/java/com/wechatai/app/core/media/ImageMediaResolver.kt`（事件→缓存；**C1：image 只用 b64、emoji 优先 b64 否则白名单 URL 下载**）
+8. `app/src/main/java/com/wechatai/app/core/media/MediaFetcher.kt`（**C1 新增：`MediaFetcher`/`HttpMediaFetcher` + `isAllowedUrl` SSRF 白名单**）
+9. `app/src/main/java/com/wechatai/app/core/media/ImageDescriber.kt`（**B2：LlmVisionDescriber，视觉提示词与失败返回 null**）
+10. `app/src/main/java/com/wechatai/app/core/agent/ToolProtocol.kt`（**C3：解析 reply JSON 的 `resend_last_media` 标记（缺省 false）**）
+11. `app/src/main/java/com/wechatai/app/core/agent/AgentEngine.kt`（**事件处理主流程 + resolveImageDescription + 当前消息文本附带识别结果；C3：lastMediaProvider / hasCachedMedia / 意图兜底 / `buildResendMedia`（≤500KB）**）
+12. `app/src/main/java/com/wechatai/app/core/agent/PromptBuilder.kt`（**媒体说明 Phase B/C1 四态 + C3「重发媒体」条件段（`hasCachedMedia`）**）
+13. `app/src/main/java/com/wechatai/app/AppContainer.kt`（**mediaCache/mediaResolver(HttpMediaFetcher)/视觉 describer 注入、resolveMedia；C3：`rememberLastMedia`/`lastMedia` kv 持久化**）
+14. `app/src/main/java/com/wechatai/app/BridgeController.kt`（HTTP 路由/鉴权；**debug/logs、debug/state.media、apiKey/token 掩码**）
+15. `app/src/main/java/com/wechatai/app/core/llm/Llm.kt`（**多模态：LlmImage/LlmMessage.images，OpenAI/Anthropic/Gemini 序列化**）
+16. `app/src/main/java/com/wechatai/app/core/config/Config.kt`（**VisionConfig(enabled/consent/provider/maxTokens/timeout)** + AppSettings）
+17. `app/src/main/java/com/wechatai/app/core/agent/Consolidator.kt`（L1 提取跳过纯占位消息）
+18. `app/src/main/java/com/wechatai/app/data/WeChatAiDb.kt`（SQLite schema **v1**，onUpgrade 为空；媒体不落库，仅 `kv` 表存 `media_last_*` 指针）
+19. `plugin/WeChatAI/main.java`（入口回调 + 构建注释行，配合版本强制重编译；当前 build 20261126g）
+20. `plugin/WeChatAI/src/Service.java`（**消息入口/非文本分流/单 worker/B1 缩略图解析与 base64/C1 表情 XML md5+cdnurl 解析/定时 tick；加载日志 `构建 c3-media2`**）
+21. `plugin/WeChatAI/src/Bridge.java`（事件组装：**image_md5/image_url/image_key/image_b64/image_mime 可选字段**（C1 中 image_md5/image_url 复用为表情语义）、HTTP、回复处理、history 归一化；**C3：`wcaiSendAppMedia` 解析 reply.media → 写文件 → sendImage**）
+22. `plugin/WeChatAI/src/Config.java`（插件 config.prop 键；Phase B/C1/C3 未新增键；`wcai_trace_enabled` 默认 false）
+23. `plugin/WeChatAI/src/Http.java`（**v1.3.2 重写响应读取：分块 byte[16KB] + 一次性 UTF-8 解码；4MB 上限；不得回退逐字符读**）
+24. `test/plugin-harness/src/harness/MockMsg.java`（测试用消息对象：text/image/emoji/**imgPath/imageMsgNull**；C1 表情用例直接用 `content` 传入原始 XML）
+25. `test/plugin-harness/src/harness/MockHost.java`（**C3：`sentImages`、`MOCK_MEDIA_BYTES`、`replyMode=media/media-bad`**）
+26. `test/plugin-harness/src/harness/Harness.java`（插件仿真测试入口/**67 断言**，Phase B 用例在 #12 附近、C1 表情 XML 用例在其后、C3 媒体回复用例在 #14）
+27. `test/plugin-harness/src/android/os/PowerManager.java`（JVM stub；缺它 harness 会 loadJava 失败）
+28. `app/src/test/java/com/wechatai/app/core/MediaFetcherTest.kt`（**C1 新增：SSRF 白名单 + HttpMediaFetcher 失败语义，纯 JVM 不联网**）
+29. `tools/install_on_target.sh`（脚本内置默认 APK 仍为 1.2.0，需用 `APK=dist/WeChatAI-App-1.3.0-debug.apk` 覆盖）、`tools/build_plugin.py`、`tools/check_target.sh`、`tools/mock_llm.py`（**视觉模式 + C3 重发意图 mock**）
 
 ### 1.3 App 其余文件的职责（无需全读）
 
@@ -114,12 +123,15 @@ App(com.wechatai.app, FGS 常驻)
        → AppContainer.resolveMedia：ImageMediaResolver
             ├─ image：只用 image_b64 → MediaCache.storeBase64 → mediaPath
             └─ emoji：优先 image_b64，否则 SSRF 白名单 → HttpMediaFetcher（4s/6s/≤1.2MB）→ MediaCache.storeBytes → mediaPath
+       → Phase C3：AppContainer.rememberLastMedia → DB kv `media_last_<talker>`（只存路径/kind/mime/md5/时间，不含字节）
        → AgentEngine.handleEvent：去重→存 L0→检索记忆/摘要/态度
             ├─ 视觉未配置：PromptBuilder 占位提示词（看不到画面/不要编造）
-            └─ 视觉已配置（image/emoji）：ImageDescriber 调视觉 API → 描述注入系统提示词 + 当前消息文本
-                 → PromptBuilder 四态（图片有/无描述、表情包有/无描述）→ 主模型
-       → LLM(OpenAI/Anthropic/Gemini) → 回复 → JSON action=reply
+            ├─ 视觉已配置（image/emoji）：ImageDescriber 调视觉 API → 描述注入系统提示词 + 当前消息文本
+            ├─ C3：lastMediaProvider 取该会话最近媒体 → PromptBuilder 追加「重发媒体」段（hasCachedMedia=true 时）
+            └─ PromptBuilder 四态（图片有/无描述、表情包有/无描述）→ 主模型
+       → LLM(OpenAI/Anthropic/Gemini) → 回复 → JSON action=reply（C3：可能带 reply.media[]）
        → 插件解析 reply → sendText(talker, text) → 微信
+            └─ C3：reply.media 非空 → 解码写 cacheDir/wcai_send_<md5>.<ext> → sendImage(talker, path)
 ```
 
 ### 2.1 HTTP 协议（v1）
@@ -129,7 +141,7 @@ App(com.wechatai.app, FGS 常驻)
 - 事件 JSON（插件端组装在 `Bridge.wcaiBuildEvent`）：
 
 ```json
-{"protocol":1,"event_id":"evt-<msgId>-<createTime>","plugin_version":"1.2.3",
+{"protocol":1,"event_id":"evt-<msgId>-<createTime>","plugin_version":"1.3.2",
  "host":{"ver_name":"8.0.65","ver_code":"2940","login_wxid":"...","device":"..."},
  "message":{"msg_id":123,"talker":"wxid_xxx","sender":"wxid_xxx","sender_name":"昵称",
             "is_group":false,"is_at_me":false,"text":"[图片]","msg_type":"image",
@@ -143,7 +155,7 @@ App(com.wechatai.app, FGS 常驻)
 表情包事件（C1；同一组字段，`image_url` 语义不同）：
 
 ```json
-{"protocol":1,"event_id":"evt-124-1795...","plugin_version":"1.2.3",
+{"protocol":1,"event_id":"evt-124-1795...","plugin_version":"1.3.2",
  "message":{"msg_id":124,"talker":"wxid_xxx","sender":"wxid_xxx","sender_name":"昵称",
             "is_group":false,"is_at_me":false,"text":"[表情包]","msg_type":"emoji",
             "image_md5":"78c34c56324a85f32a983c9a3a12074b",
@@ -156,19 +168,20 @@ App(com.wechatai.app, FGS 常驻)
   - `image_url`（≤4096）：图片消息 = **新版 CDN key（不是 http URL，App 永不下载）**；**表情包消息 = 清洗后的 cdnurl http 直链（App 按白名单下载）**
   - `image_key`（≤128，AES key，仅图片消息、仅保存备用）/ `image_b64`（≤1,600,000 字符，图片缩略图 base64；表情包一般不带）/ `image_mime`（当前固定 image/jpeg，App 以魔数为准）
   - `media_path`：**App 侧产物，插件不上报**；插件事件中不出现（仅 App 内部 ChatEvent 使用）
-- 兼容矩阵：新 App+旧插件=占位；旧 App+新插件=忽略未知字段（emoji 的 image_url 不会被旧 App 下载）按占位；新 App+新插件（emoji）=下载/可选视觉；新 App+新插件（image）=b64 缓存+可选视觉；`protocol` 仍为 1。
+- 兼容矩阵：新 App+旧插件=占位（旧插件同时忽略 `reply.media`，只发文字）；旧 App+新插件=忽略未知字段（emoji 的 image_url 不会被旧 App 下载）按占位（旧 App 无 `reply.media`）；新 App+新插件（emoji）=下载/可选视觉；新 App+新插件（image）=b64 缓存+可选视觉；新 App+新插件（C3）= `reply.media` → 插件 `sendImage`，失败只记日志；`protocol` 仍为 1。
 - 回复 JSON：`{"ok":true,"action":"reply|skip|error","reply":{"text":"...","parts":["..."],"delay_ms":600},"engine":{...}}`；`skip` 带 `reason`（duplicate/paused/rate_limited…）。
+- **C3 回复媒体**：`action=reply` 且重发命中时 `reply` 多一个可选数组 `media`（最多 1 项）：`{"media":[{"kind":"emoji","mime":"image/png","md5":"<32hex>","b64":"<base64>"}]}`；无媒体时不输出。插件 v1.3.2 解码写 `cacheDir/wcai_send_<md5>.<ext>` 并 `sendImage`，失败只记日志；旧插件忽略该字段。触发：模型输出 `resend_last_media:true`，或用户文本含「再发/重发/复读/再来一次/再来一张」的 App 兜底。
 - **兼容性原则**：新增字段必须可选；旧 App 忽略未知字段，旧插件不带字段时 App 按文本处理；不要破坏文本链路。
 
 ### 2.2 插件配置（config.prop）
 
-键：`wcai_bridge_host/port/token`、`wcai_enabled`、`wcai_trigger_mode`（all/keyword/whitelist/prefix）、`wcai_whitelist_users`、`wcai_keyword`、`wcai_group_enabled`、`wcai_group_trigger_mode`（at_me/all…）、`wcai_rate_limit`、`wcai_blacklist_*`、`wcai_sync_from_app`、`wcai_trace_enabled`（默认 false）、`wcai_selftest_send` 等；App 设置里的 triggers 会通过 `/v1/plugin/config` 同步覆盖（除 trace/selftest 等本地键）。**Phase B/C1 未新增 config 键**（视觉配置只在 App 设置里，插件不感知；表情包字段随事件上报）。
+键：`wcai_bridge_host/port/token`、`wcai_enabled`、`wcai_trigger_mode`（all/keyword/whitelist/prefix）、`wcai_whitelist_users`、`wcai_keyword`、`wcai_group_enabled`、`wcai_group_trigger_mode`（at_me/all…）、`wcai_rate_limit`、`wcai_blacklist_*`、`wcai_sync_from_app`、`wcai_trace_enabled`（默认 false）、`wcai_selftest_send` 等；App 设置里的 triggers 会通过 `/v1/plugin/config` 同步覆盖（除 trace/selftest 等本地键）。**Phase B/C1/C3 未新增 config 键**（视觉配置只在 App 设置里，插件不感知；表情包字段随事件上报；C3 媒体随回复 JSON 下发；`wcai_trace_enabled` 仍默认 false）。
 
 ### 2.3 App 数据库与媒体缓存
 
-表：`messages`（_id,msg_id,talker,sender,sender_name,is_self,text,create_time,event_id）、`memories`、`summaries`、`persona`、`evolutions`、`attitudes`、`tool_audit`、`kv`。**schema 仍为 v1，onUpgrade 为空**：图片/表情包只以占位文本入库，`msg_type/media_path/image_*` 不落库。若要持久化媒体，需要 DB_VERSION+1 并写迁移。
+表：`messages`（_id,msg_id,talker,sender,sender_name,is_self,text,create_time,event_id）、`memories`、`summaries`、`persona`、`evolutions`、`attitudes`、`tool_audit`、`kv`。**schema 仍为 v1，onUpgrade 为空**：图片/表情包只以占位文本入库，`msg_type/media_path/image_*` 不落库。若要持久化媒体，需要 DB_VERSION+1 并写迁移。**C3 起 `kv` 表额外保存 `media_last_<talker>` 最近媒体指针**（路径/kind/mime/md5/时间，不含字节），用于重发。
 
-媒体缓存（不入库）：`<cacheDir>/media/img_<md5或eventId>.<jpg|png|gif|webp>`（`/data/user/0/com.wechatai.app/cache/media/`）；先写 `.part` 再 rename；trim：最多 40 个文件且总量 ≤32MB，按修改时间删旧；系统清缓存/卸载会删除。C1 起表情包下载的字节也走 `MediaCache.storeBytes`（同一套魔数校验/原子写/trim），文件名优先用表情 md5。
+媒体缓存（不入库）：`<cacheDir>/media/img_<md5或eventId>.<jpg|png|gif|webp>`（`/data/user/0/com.wechatai.app/cache/media/`）；先写 `.part` 再 rename；trim：最多 40 个文件且总量 ≤32MB，按修改时间删旧；系统清缓存/卸载会删除。C1 起表情包下载的字节也走 `MediaCache.storeBytes`（同一套魔数校验/原子写/trim），文件名优先用表情 md5。**C3 重发直接读取该目录中最近一张缓存文件**（不复制、不重新下载），文件被 trim/清理后重发失效。
 
 ---
 
@@ -179,38 +192,38 @@ App(com.wechatai.app, FGS 常驻)
 - Python：`D:/Python/python.exe`（或 `python`）
 - adb 已加入 PATH；目标设备序列号 `8d70e509`（USB；**设备有锁屏密码，真机操作前确认已解锁**）
 - 目标机：OnePlus PJZ110 / Android 17 (SDK 37) / KernelSU + Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7.r1499.4dcd678
-- App 包名：`com.wechatai.app`；**App 1.2.0（versionCode 5，targetSdk 34，minSdk 26，debug）**
-- 插件目录：`/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`；**插件 1.2.3**
+- App 包名：`com.wechatai.app`；**App 1.3.0（versionCode 6，targetSdk 34，minSdk 26，debug）**
+- 插件目录：`/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`；**插件 1.3.2**
 - 交付物与 sha256：
-  - `dist/WeChatAI-App-1.2.0-debug.apk` = `1ed2ad0008bbf0f2856b1df5680955f33025b995b9275d3f7acfe2fb2df1488c`
-  - `dist/WeChatAI-Plugin-1.2.3.zip` = `1376c9e7fa3cce81d27246db5e015c638c330db89e82d4cd6dc3f45b5d6cf85a`
-  - 历史产物保留：App 1.0.1 / 1.1.0 / 1.1.1，插件 1.0.8 / 1.1.2（Phase A/B 验收见 `docs/06-testing.md` §10/§11）
-  - 插件 1.2.1 / 1.2.2 为 C1 开发中间版本（未保留独立 zip）；最终交付 zip 为 1.2.3，App 1.2.0 APK 的 assets 内置副本已与之一致
+  - `dist/WeChatAI-App-1.3.0-debug.apk` = `56ba67533a14f51d8ea16549cb37d98b08db2005915d7aa0cfc6651716bf645b`
+  - `dist/WeChatAI-Plugin-1.3.2.zip` = `b82e43787108906868cb5933fa5fc45c47329c2b925e81383f2a05a5ba33e29f`
+  - 历史产物保留：App 1.0.1 / 1.1.0 / 1.1.1 / 1.2.0，插件 1.0.8 / 1.1.2 / 1.2.3（Phase A/B/C1 验收见 `docs/06-testing.md` §10/§11/§12）
+  - 插件的 1.2.1 / 1.2.2（C1）、1.3.0 / 1.3.1（C3）为开发中间版本（未保留独立 zip）；最终交付为 App 1.3.0 + 插件 1.3.2，App 1.3.0 APK 的 assets 内置副本已与 1.3.2 一致
 
 构建 + 单测 + 打包（等价 resume.sh）：
 ```bash
 cd D:/WeChatAI_Mobile
 export JAVA_HOME='C:/Program Files/HBuilderX.4.76.2025082103/HBuilderX/plugins/amazon-corretto'
 export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
-./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon   # App 单测 83 项应全绿（构建会 preBuild 同步插件 assets）
+./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon   # App 单测 97 项应全绿（构建会 preBuild 同步插件 assets）
 python tools/build_plugin.py                                      # 生成 dist/WeChatAI-Plugin-<version>.zip
 ```
 
-插件仿真测试（改插件必跑，当前 **59/59**）：
+插件仿真测试（改插件必跑，当前 **67/67**）：
 ```bash
-bash test/plugin-harness/run.sh mock                  # BeanShell JVM 仿真（Harness 59 项断言）
+bash test/plugin-harness/run.sh mock                  # BeanShell JVM 仿真（Harness 67 项断言）
 bash test/plugin-harness/run.sh real 18765 <token>    # 真实 App 桥接（可选）
 ```
 
 真机部署：
 ```bash
 bash tools/check_target.sh        # 只读检查（PASS/WARN/FAIL）
-APK=dist/WeChatAI-App-1.2.0-debug.apk bash tools/install_on_target.sh   # 安装 App 1.2.0 + 推送插件（脚本默认 APK 仍是 1.1.1，用 APK= 覆盖；失败按 docs/03 手动）
+APK=dist/WeChatAI-App-1.3.0-debug.apk bash tools/install_on_target.sh   # 安装 App 1.3.0 + 推送插件（脚本内置默认 APK 仍为 1.2.0，用 APK= 覆盖；失败按 docs/03 手动）
 ```
 
 **插件更新（关键坑，实测多次踩中）**：
 WAuxiliary **按 `info.prop` 的 version 缓存已编译插件**。只改 `src/*.java` 或 `main.java` 不升版本，重启微信后仍运行旧代码。必须：
-1) 升 `info.prop` 的 version；2) 改 `main.java`（加/改一行注释即可，当前 build 20261126c）；3) 整目录重推（或 `tools/install_on_target.sh`）；4) 强制停止并重启微信；5) 确认 plugin.log 出现新版本号（`v1.2.3 已加载 · 构建 emoji-c1`）与心跳/配置同步。
+1) 升 `info.prop` 的 version；2) 改 `main.java`（加/改一行注释即可，当前 build 20261126g）；3) 整目录重推（或 `tools/install_on_target.sh`）；4) 强制停止并重启微信；5) 确认 plugin.log 出现新版本号（`v1.3.2 已加载 · 构建 c3-media2`）与心跳/配置同步。
 
 微信侧还需：微信→设置→WAuxiliary→插件→插件设置，打开「插件总开关」，再单独启用 WeChatAI，重启微信。
 
@@ -227,21 +240,23 @@ curl -H "X-WCAI-Token: <TOKEN>" "http://127.0.0.1:18765/v1/debug/logs?limit=50"
 
 外部 Mock LLM（PC 上；需要时启动）：
 ```bash
-python tools/mock_llm.py 19090        # OpenAI 兼容 mock：工具/巩固/反思 + 视觉模式（C1 表情包复用）
+python tools/mock_llm.py 19090        # OpenAI 兼容 mock：工具/巩固/反思 + 视觉模式（C1 复用）+ C3 重发意图
 adb reverse tcp:19090 tcp:19090
 # 然后 POST /v1/debug/settings 把 provider 指向 http://127.0.0.1:19090/v1
 # 视觉模式：请求含 OpenAI image_url / Anthropic image / Gemini inline_data 时返回固定描述；
-#           GET http://127.0.0.1:19090/__stats 可看 requests/tool_calls/consolidations/reflections/vision
+# C3：用户文本含「再发/重发/复读/再来一次/再来一张」时返回带 resend_last_media:true 的回复；
+# GET http://127.0.0.1:19090/__stats 可看 requests/tool_calls/consolidations/reflections/vision
 ```
 真机 E2E（需要 App 已安装、adb forward、mock）：
 ```bash
-python tools/e2e_test.py     # 33 项检查（含插件↔App 集成；**不含视觉/表情断言**，Phase B/C1 由单测/harness/专项验收覆盖）
+python tools/e2e_test.py     # 33 项检查（含插件↔App 集成；**不含视觉/表情/重发断言**，Phase B/C1/C3 由单测/harness/专项验收覆盖）
 ```
 
 日志：
 - 插件日志：`/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/plugin.log`（WA 写，可能延迟刷盘）
 - 插件 trace：`.../WAuxiliary/Cache/wcai_trace.log`（需 config.prop `wcai_trace_enabled=true`，默认关闭；`[IMG]` 诊断在此）
 - 表情包诊断（C1）：插件 `plugin.log` 一行 `[EMOJI] rawLen=... md5=... urlLen=... urlHost=...`（不打印完整 URL）；App 日志 `表情包缓存成功: path · N B · ext` / WARN `表情包缓存失败（回落占位）`
+- 重发媒体诊断（C3）：App 日志 `已附加重发媒体: <kind> <N>B`、`命中重发意图（模型未加标记，兜底附加媒体）`、`重发媒体失败或缺失（忽略）`；插件 `plugin.log` `已重发媒体: wcai_send_<md5>.<ext> · N B · kind=…` / `重发媒体失败…`；trace（默认关）含 `resp media n=…`、`media decoded len=…`、`media file=…`、`media sendImage ok`
 - App 日志：App 内「运行日志」；debug 接口 `GET /v1/debug/logs?limit=`（默认 100，1..500）
 - DB：`adb exec-out run-as com.wechatai.app cat databases/wechatai.db > wechatai.db`（注意 `adb shell cat` 会被 CRLF 破坏二进制）
 - 线程栈：`kill -3` 抓 `/data/anr/trace_*`
@@ -258,7 +273,7 @@ python tools/e2e_test.py     # 33 项检查（含插件↔App 集成；**不含�
   - `m.isImage()` → `msg_type=image`、content=`[图片]`，并提取图片字符串字段（见 B1）；`m.isEmoji()` → `msg_type=emoji`、content=`[表情包]`，并解析 XML 的 md5/cdnurl（见 C1）；
   - 其他（voice/file/video）→ 只 trace 打标、不触发；
   - 触发规则：非文本走 `wcaiShouldTrigger(..., isMedia=true)`：私聊沿用 whitelist/all；群聊**仅 @我**（微信图片消息本身无法携带 @，实际基本不触发）；`/ai` 命令仍只对文本生效；自己发出的媒体直接忽略。
-- **单线程 worker（v1.0.8 起）**：onLoad 只启动一个 worker 线程；worker 用 `LinkedBlockingQueue.poll(60s)` 取任务，空闲 tick 时执行心跳/配置同步（`wcaiRunPeriodicTick`）。**不要新增第二个脚本线程/定时器**——BeanShell 解释器锁在脚本方法执行期间持有，多线程会互相永久阻塞（v1.0.4~1.0.7 实测 scheduler sleep 60s 持锁导致 worker 卡死/延迟）。C1 表情 XML 解析放在既有回调/worker 路径内，未新增线程。
+- **单线程 worker（v1.0.8 起）**：onLoad 只启动一个 worker 线程；worker 用 `LinkedBlockingQueue.poll(60s)` 取任务，空闲 tick 时执行心跳/配置同步（`wcaiRunPeriodicTick`）。**不要新增第二个脚本线程/定时器**——BeanShell 解释器锁在脚本方法执行期间持有，多线程会互相永久阻塞（v1.0.4~1.0.7 实测 scheduler sleep 60s 持锁导致 worker 卡死/延迟）。C1 表情 XML 解析、C3 回复媒体写文件与 `sendImage` 都在既有回调/worker 路径内完成，未新增线程。
 - **B1 图片通道（v1.1.2，worker 内完成）**：
   1. 事件入队前（onHandleMsg 内）提取 `imageMd5=getImageMsg().getMd5()`、`imageUrl=bigImgUrl 空则 midImgUrl`、`imageKey=getKey()`、`imageLocalPath=getImgPath()`；`ImageMsg=null` 或异常时字段留空；
   2. worker 中 `wcaiResolveImageFile(localPath, md5)`：`THUMBNAIL_DIRPATH://th_<hash>` → 枚举 `/data/data/com.tencent.mm/MicroMsg/*/image2` 账号目录，拼 `<hash前2>/<hash3-4>/th_<hash>`，最多 **6 次 × 250ms** 重试；找不到再用 `md5` 找原图 `<md5>.jpg`（原图多为 wxgf，会被魔数拒绝）；
@@ -271,26 +286,36 @@ python tools/e2e_test.py     # 33 项检查（含插件↔App 集成；**不含�
   4. 复用事件可选字段上报：`image_md5`=表情 md5、`image_url`=清洗后 cdnurl；不带 `image_key`/`image_b64`/`media_path`；
   5. 诊断日志一行 `[EMOJI] rawLen=... md5=... urlLen=... urlHost=...`（`wcaiUrlHost` 只取 host 且 ≤80 字符，**绝不打印完整 URL/filekey**）；
   6. **不读取/不解密** `/data/data/com.tencent.mm/MicroMsg/<账号>/emoji/<md5>`（真机确认文件头随机、加密），**不联网、不调用 `downloadImg`**；下载与视觉识别全部在 App 侧。
+- **C3 回复媒体发送（v1.3.2，worker 内完成）**：
+  1. `Bridge.wcaiHandleAppResponse` 解析成功回复后，先按 `parts`/`text` 发送文字（与原逻辑一致）；若 `reply.media` 非空，`Thread.sleep(300)` 后调 `wcaiSendAppMedia(talker, mediaArr.optJSONObject(0))`（**只取第 1 项**）；
+  2. 校验 `b64` 非空且 ≤**900,000** 字符 → `android.util.Base64.decode` → 校验解码后非空且 ≤**700,000** 字节；
+  3. 按 `mime` 推断扩展名（png/gif/webp，默认 jpg），文件名 `wcai_send_<md5>.<ext>`（md5 为空时用时间戳），写入插件 `cacheDir`；
+  4. 确认文件存在且长度 >0 后调用 WA `sendImage(talker, f.getAbsolutePath())`；成功日志 `已重发媒体: <name> · <N>B · kind=…`；任何异常只 trace/log，**不重试、不影响已发文字**；
+  5. 全部动作在发送回复的既有 worker 线程内完成，**不新增线程/定时器**；`reply.media` 最多 1 项，第 2 项起忽略。
 - **WA `downloadImg` 不可用（禁止项）**：同步调用会永久阻塞（图片文件写入 WA Cache 但调用不返回）；后台线程调用会卡在 BeanShell 解释器锁（ANR trace：`Thread-6 Blocked waiting to lock held by Thread-5`），拖死 worker 甚至微信。**任何线程都不要调用它**。
 - **wxgf 发现（B1 探针，2026-11-25 21:26）**：图片消息 XML 的 `cdnbigimgurl/cdnmidimgurl` 是新版 CDN **key**（形如 `305f0201...`），不是 http URL；`getKey()` 返回 32hex AES key；`getImgPath()` 返回 `THUMBNAIL_DIRPATH://th_<hash>`；微信原图 `<md5>.jpg` 是 wxgf 私有 HEVC（38 字节头 + 标准 HEVC Annex-B：VPS/SPS/PPS/IDR），本阶段不解码；缩略图 `th_<hash>` 是已解密 JPEG（约 120~180px）。
-- **BeanShell 兼容禁忌（踩过坑）**：方法参数不能加 `final`；不要用 `try { return ...; } finally {}`；**不要用 `byte[]`/`char[]` 作为脚本方法参数/返回值**（ClassCastException，`byte[]` 只能作局部变量，方法间传 base64 `String`）；**不要用 `java.nio.file.Paths.get`**（插件环境不可用，统一 `java.io.File`）；`hostContext.sendBroadcast` 可能卡住，需异步 + 限时 join；HTTP 客户端保持纯文本逐字符读写。
-- `cacheDir` 是 WA 插件缓存目录（`/sdcard/Android/media/com.tencent.mm/WAuxiliary/Cache`），B1/C1 均未使用；历史遗留的 `wcai_img_*.jpg` 可清理。
-- **C1 代码清理项（非阻塞）**：`Service.java` 末尾有**重复的 `wcaiExtractXmlAttr` 定义**，以及未使用的探针 helper `wcaiFindEmojiCacheFile`/`wcaiReadMagicHex`（`main.java` 注释写"probe helpers removed"但实际未删）；当前插件加载/运行正常（harness 59/59 与 C1 真机均通过），后续清理时删除重复块与死代码即可，**不要动 `wcaiNormalizeCdnUrl`/`wcaiUrlHost`**。
+- **BeanShell 兼容禁忌（踩过坑）**：方法参数不能加 `final`；不要用 `try { return ...; } finally {}`；**不要用 `byte[]`/`char[]` 作为脚本方法参数/返回值**（ClassCastException，`byte[]` 只能作局部变量，方法间传 base64 `String`）；**不要用 `java.nio.file.Paths.get`**（插件环境不可用，统一 `java.io.File`）；`hostContext.sendBroadcast` 可能卡住，需异步 + 限时 join；HTTP 请求仍用 UTF-8 字符串拼接发送，**响应读取必须用分块字节读取（局部 `byte[16KB]`）+ 一次性 UTF-8 解码**（v1.3.2 修复：逐字符解释执行读含媒体 base64 的大响应会卡死 worker）。
+- `cacheDir` 是 WA 插件缓存目录（`/sdcard/Android/media/com.tencent.mm/WAuxiliary/Cache`）；B1/C1 不使用，**C3 把待重发媒体写成 `wcai_send_<md5>.<ext>`**（发送后未主动删除，量小可手动清理）；历史遗留的 `wcai_img_*.jpg` 可清理。
+- **C1 代码清理项（已处理）**：`Service.java` 的重复 `wcaiExtractXmlAttr` 定义与未使用探针 helper 已在 `564234d` 清理；当前仅保留一份定义，**不要动 `wcaiNormalizeCdnUrl`/`wcaiUrlHost`**。
 
 ### 4.2 App 侧
 
 - `BridgeJson.eventFromRoot` 解析 `message.*` 到 `ChatEvent`：`msgType`（text/image/emoji，非法回落 text）、`mediaPath`（可选）、媒体可选字段（空串→null；`image_b64` >1,600,000 字符 / `image_url` >4096 / md5/key >128 丢弃）；媒体消息若 `text` 为空用占位兜底。**`image_url` 语义随 `msgType` 变化（image=CDN key；emoji=可下载直链），解析层只透传、不下载。**
+- `BridgeJson.replyResponse`（C3 扩展）：`action=reply` 且 `reply.media` 非空时输出 `reply.media:[{kind,mime,md5,b64}]`（b64 不截断）；无媒体时**不输出**该字段，普通文本回复结构不变。
 - `MediaFetcher.kt`（C1 新增）：`fun interface MediaFetcher.fetch(url, maxBytes): ByteArray?` + `HttpMediaFetcher`。`MediaFetcher.isAllowedUrl` 做 **SSRF 白名单**：仅 http/https、URL ≤4096、host 以 `.qq.com`/`.qpic.cn`/`.weixin.qq.com`/`.wechat.com`/`.gtimg.cn`/`.tencent.com` 结尾（含前导点），拒绝 localhost、IPv4/IPv6 字面量、file/ftp 等协议与超长 URL。`HttpMediaFetcher`：connect **4s** / read **6s**、followRedirects、微信 UA、仅 2xx、分块读取 >`maxBytes` 放弃、任何异常返回 null；**非法 URL 直接返回 null，不发起网络请求**。
 - `ImageMediaResolver.kt`（C1 扩展）：`image` 事件**只用 `image_b64`** → `storeBase64`（`image_url` 是 CDN key，绝不下载）；`emoji` 事件优先 `image_b64`，否则 `isAllowedUrl(image_url)` 通过后 `fetcher.fetch(url, MediaCache.MAX_BYTES)` → `cache.storeBytes(bytes, imageMd5 ?: eventId)`；任一步失败/异常返回 null。
 - `MediaCache.storeBytes`（C1 新增）：非空、≤`MAX_BYTES`（1,200,000）、魔数校验（JPEG/PNG/GIF/WEBP）、原子写 `.part`→rename、trim 40 文件/32MB；`storeBase64` 解码后委托 `storeBytes`（单一落盘路径）。
-- `AppContainer.resolveMedia`（在 `BridgeController.handleEventBody` 里、送 engine 之前）：`ImageMediaResolver` 处理 image/emoji → 更新 debug state `media.last_*` 并记日志：image 成功 INFO `图片缓存成功: path · N B · ext`、失败 WARN `图片缓存失败（回落占位）`；**emoji 成功 INFO `表情包缓存成功: path · N B · ext`、失败 WARN `表情包缓存失败（回落占位）`** → 用 `event.copy(mediaPath=...)` 交给引擎。
+- `LastMedia.kt`（C3 新增）：`data class CachedMedia(path, kind, mime, md5, at)` + `toJson/fromJson`（空白/非法 JSON/缺 path 返回 null，不抛异常）；只存指针元信息，**不含媒体字节**。
+- `AppContainer.resolveMedia`（在 `BridgeController.handleEventBody` 里、送 engine 之前）：`ImageMediaResolver` 处理 image/emoji → 更新 debug state `media.last_*` 并记日志：image 成功 INFO `图片缓存成功: path · N B · ext`、失败 WARN `图片缓存失败（回落占位）`；**emoji 成功 INFO `表情包缓存成功: path · N B · ext`、失败 WARN `表情包缓存失败（回落占位）`** → 用 `event.copy(mediaPath=...)` 交给引擎。**C3：成功时 `rememberLastMedia` 把 `CachedMedia` 写入 DB kv `media_last_<talker>`；`lastMedia(talker)` 供引擎读取（文件失效时返回 null）。**
 - `AgentEngine.handleEvent`：paused/configured/dedupe → 存 L0（占位文本，media_path 不落库）→ 检索 memory/summary/attitude → **`resolveImageDescription`**：**image 或 emoji** + vision.isConfigured + mediaPath 非空 + describer 存在时调用视觉；成功记 INFO `视觉识别成功: <前100字>`，失败/null 记 `视觉识别失败（回落占位）` → **当前消息文本附带识别结果**（`event.text + "（图片内容：" + desc.take(800) + "）"`，emoji 即 `[表情包]（图片内容：…）`）→ `PromptBuilder.buildSystem`（`PromptContext.msgType/mediaPath/imageDescription`）→ LLM → 存回复。
+- **C3：`AgentEngine` 重发媒体**：构造提示词前 `lastMediaProvider(talker)` 取最近媒体，`hasCachedMedia` 传入 `PromptBuilder`；循环中 `ToolProtocol` 解析每次模型输出的 `resend_last_media`，命中记 `pendingResend=true`；最终回复前若未命中但用户文本含「再发/重发/复读/再来一次/再来一张」，`autoResend=true` 并记 `命中重发意图（模型未加标记，兜底附加媒体）` → `buildResendMedia` 校验 `isFile`、`0<size≤MAX_RESEND_BYTES=500_000`，读文件 Base64 成 `ReplyMedia(kind,mime=按扩展名,md5,b64)`（最多 1 项）；失败记 `重发媒体失败或缺失（忽略）`、文字照发。
 - `PromptBuilder` 四态：image+有描述 →「通过视觉模型看到了画面内容：<描述>」+「只能依据识别结果，不要编造」；image+无描述 → 原占位文案（看不到画面/不要编造/可请对方文字说明）；**emoji+有描述（C1）** →「对方刚发来一个微信表情包，你通过视觉模型看到了图案内容…可以在回应里体现含义/氛围，但只能依据识别结果、不要编造」+ 禁说「看不到/表情包是空的/没加载出来」+ 历史占位与本条无关；**emoji+无描述** → Phase A 占位文案（无法读取表情包画面与含义/禁止编造）。文本消息不插入媒体段。
+- **C3：`PromptContext.hasCachedMedia`** 为 true 时追加「## 重发媒体（可选；用户明确要求时必须执行）」段：说明本会话有最近缓存媒体、用户明确要求重发时**必须**在 reply JSON 输出 `"resend_last_media": true`（否则系统不会发图）、一次最多一张、用户没要求不得主动重发、历史重发过仍要响应再次要求，并给示例；无缓存媒体时该段完全不出现。
 - `Llm.kt`：`LlmImage(base64, mime)`、`LlmMessage(role, content, images=emptyList())`；**无图时请求体与改造前完全一致**（OpenAI content 仍是 String）；有图时 OpenAI `content:[{type:"text"},{type:"image_url",image_url:{url:"data:<mime>;base64,..."}}]`、Anthropic `{type:"image",source:{type:"base64",media_type,data}}`、Gemini `inline_data:{mime_type,data}`；Anthropic/Gemini 原有 role 合并逻辑保留并拼接 images。
 - `VisionConfig`（AppSettings.vision）：`enabled=false`、`consent=false`、`provider`、`maxTokens=900`、`timeoutMs=60000`；`isConfigured() = enabled && consent && provider.isConfigured()`（双开关，隐私同意必须显式打开）。UI 在「模型」页视觉区（启用/同意/BaseURL/Key/模型/maxTokens/复用上方配置/DeepSeek Flash 预设/测试视觉-内联 PNG）。
 - `ImageDescriber.kt`：`LlmVisionDescriber` 用 `LlmClientFactory` + 视觉 provider 发单条 user 消息（temperature 0.2，maxTokens=config.maxTokens）；提示词只描述看到的主体/场景/颜色风格/文字，不确定就说不确定；文件 >2MB/非图片/HTTP 错误/空文本 → null。**任何失败都回落占位**。
 - debug：`GET /v1/debug/logs?limit=` 返回内存日志；`/v1/debug/state` 增加 `media{last_at,last_path,last_bytes,last_ok}` 并对三个密钥字段掩码。
-- `WeChatAiDb`：schema v1，Phase B/C1 未迁移；媒体不落库，历史图片/表情包仍为占位。
+- `WeChatAiDb`：schema v1，Phase B/C1/C3 未迁移；媒体不落库（C3 仅在 `kv` 表存 `media_last_*` 指针，不含字节），历史图片/表情包仍为占位。
 
 ### 4.3 触发/安全现状态
 
@@ -300,13 +325,23 @@ python tools/e2e_test.py     # 33 项检查（含插件↔App 集成；**不含�
 - 模型配置：设备当前配置以 `/v1/debug/state` 为准；**不要把任何 API Key/token 写入仓库/文档/日志/截图/提交信息**（文档一律用 `sk-***` 占位）。B2 真机验收时曾临时在设备填入用户真实 DeepSeek Key（含 `deepseek-flash` 视觉配置），后续新会话先检查/清理，不要把 Key 带出设备。
 - 视觉隐私：必须 enabled+consent 双开才会上传图片/表情包；插件不联网、不调用视觉 API。
 - **下载边界（C1）**：只有 `msg_type=emoji` 允许 App 按 `image_url` 下载，且必须过 `MediaFetcher.isAllowedUrl`（腾讯系域名白名单）；图片消息的 `image_url` **永不下载**；不打印完整 `cdnurl`（含 filekey）或 `image_key`。
-- **测试账号**：仅 `wxid_lj6mn43zqmhi29`；C1 真机验收 2026-11-26 18:49 使用该账号发表情包。
+- **重发边界（C3）**：只重发本会话 `media_last_<talker>` 指向的最近一张缓存媒体（源文件 ≤500KB、插件 b64≤900,000 字符/解码≤700KB）；不重发未缓存/更早历史媒体、不跨会话；`reply.media` 一次最多 1 项；插件发送失败只记日志、不重试；不新增插件 config 键。
+- **测试账号**：仅 `wxid_lj6mn43zqmhi29`；C1 真机验收 2026-11-26 18:49 使用该账号发表情包；C3 真机验收 2026-11-26 23:09/23:15 同一账号发送「再发一遍刚才那个表情」。
+
+### 4.4 Phase C3 链路速查（重发媒体）
+
+1. 服务端**只存指针**：`media_last_<talker>` 在 DB kv，值 = `CachedMedia` JSON（path/kind/mime/md5/at）；文件在私有 `cache/media/`。
+2. 提示词：`hasCachedMedia=true` → 追加「重发媒体」段；`resend_last_media:true` 是模型→App 的内部标记，**不出现在桥接协议**。
+3. 回复：`AgentEngine` 命中标记或意图兜底 → `buildResendMedia`（文件 ≤500KB）→ `reply.media`（1 项）；无媒体不输出字段。
+4. 插件：`reply.media[0]` → 解码（b64≤900,000 字符、解码≤700KB）→ `cacheDir/wcai_send_<md5>.<ext>` → `sendImage`；文字先发、300ms 后发媒体；失败只记录；trace 埋点保留但**默认关闭**（`wcai_trace_enabled=false`，开启会增加 sdcard I/O）。
+5. 兼容：旧插件忽略 `reply.media`；旧 App 不产生 `reply.media`；`protocol` 仍为 1；不新增插件 config 键。
+6. 回归红线：不能回退「逐字符读 HTTP 响应」（v1.3.2 已修）；不能在插件新增线程；不能因为重发失败影响文字回复。
 
 ---
 
-## 5. Phase B/C1 真机验收证据（2026-11-25 / 2026-11-26）
+## 5. Phase B/C1/C3 真机验收证据（2026-11-25 / 2026-11-26）
 
-自动化基线：Phase B 时 App **63/63**、插件 **54/54**；Phase C1 后 App **83/83**、插件 **59/59**（2026-11-26 复跑，详见 `docs/06-testing.md` §2/§3/§12）。
+自动化基线：Phase B 时 App **63/63**、插件 **54/54**；Phase C1 后 App **83/83**、插件 **59/59**；Phase C3 后 App **97/97**、插件 **67/67**（2026-11-26 复跑，详见 `docs/06-testing.md` §2/§3/§12/§13）。
 
 ### 5.1 B1 图片传输（2026-11-25 21:26 探针 + 21:44 验收）
 
@@ -372,11 +407,52 @@ media.last_ok=true
 - 降级路径（视觉未配置/下载失败/白名单拒绝/GIF 不被 provider 支持）由单测与 harness 覆盖，回落 Phase A 占位文案。
 - **真实视觉 API 复测通过（2026-11-26）**：用户临时提供 DeepSeek Key（不写入仓库/文件，测试后已从设备清除）；合成表情事件（真实表情包 PNG）→ 视觉准确识别「中老年男性、黑络腮胡、白色圆环头箍、紫色外衣」→ 主模型回复「这是好事啊——所以是什么好事，说来听听？」，端到端 5.35s。
 
-### 5.4 回归
+### 5.4 Phase C3 AI 主动重发最近媒体（2026-11-26 23:09 / 23:15）
+
+真机（同 §5.1 设备），App 1.3.0 + 插件 1.3.2（`构建 c3-media2`），第二账号先发表情包（App 缓存成功），再发「再发一遍刚才那个表情」：
+
+```text
+插件 trace / 插件日志（Mock 视觉+主模型，23:09）:
+POST /v1/event
+resp bytes=188310（约 90ms）
+resp media n=1
+sendText ok
+media decoded len=138429
+media file=…/Cache/wcai_send_041e65dd….png exists=true len=138429
+media sendImage ok
+WeChatAI 已回复 渚 · 1 段 · 93ms
+WeChatAI 已重发媒体: wcai_send_041e65dd….png · 138429B · kind=emoji
+```
+
+真实 DeepSeek 主模型 + 真实微信（23:15）：
+
+```text
+App:
+已附加重发媒体: emoji 138429B
+回复(DeepSeek/deepseek-flash, 1484ms)（2 段：好，再发一次～ / 这是最后一遍啦…）
+
+插件 trace:
+resp bytes=188439
+resp media n=1
+sendText ok 0/1
+media sendImage ok
+
+插件日志:
+WeChatAI 已回复 渚 · 2 段 · 1534ms
+WeChatAI 已重发媒体: … · 138429B
+```
+
+- 发送文件 sha256 与源表情包完全一致（`87cf8c54…`）；微信侧先收到文字、随后收到同一张表情。
+- **真实 API 合成事件兜底**：模型未输出 `resend_last_media` 时 App 命中意图兜底并附加媒体（media_count=1），日志 `命中重发意图（模型未加标记，兜底附加媒体）`。
+- **验收中发现并修复的 bug**：插件 `Http.java` 原逐字符解释执行读取响应，188KB 含媒体响应会卡死 worker（真实微信侧完全不回复）；v1.3.2 改为分块字节读取（局部 `byte[16KB]`）+ 一次性 UTF-8 解码，188,439B 约 90ms 读完，4MB 上限不变。详见 `docs/06-testing.md` §13。
+- 本次未收集截图/未做用户确认；插件 trace 与日志为证据；测试后已恢复 Mock 配置、关闭 trace、清除临时 Key。
+
+### 5.5 回归
 
 - 文本消息：正常回复（652ms），工具/记忆/人格链路未改动；
 - 图片消息：B1 缓存 + B2 视觉不回归；`image_url`（CDN key）仍**永不下载**（`MediaFetcher` 单测 + resolver 规则覆盖）；
 - 表情包：C1 后可下载+视觉识别（见 §5.3）；下载/识别失败仍回落 Phase A 占位，不阻塞文本链路；
+- C3 重发：文字照发、媒体后发；旧插件忽略 `reply.media` 只发文字（兼容）；文件缺失/超限/解码失败均只记日志，不影响文字；
 - 旧协议事件（无 image_* 字段）：解析为 null，按占位处理（单测覆盖）；
 - 群聊媒体：仍仅 @我 触发（图片无法携带 @，实际基本不触发）。
 
@@ -384,49 +460,55 @@ media.last_ok=true
 
 ## 6. 限制与风险（当前）
 
-- **图片只到缩略图**：视觉输入是微信已解密的 `th_<hash>` JPEG（约 120~180px），大图/文字截图识别质量有限；**原图 wxgf/HEVC 不解码（C2 待做）**；图片消息的 `image_url` 是 CDN key 不是 URL，**App 永不下载**；AES 解密（AES-128-ECB/PKCS7，key=32hex）本阶段未走通（无可用密文），`image_url/image_key` 仅保存备用。
+- **图片只到缩略图**：视觉输入是微信已解密的 `th_<hash>` JPEG（约 120~180px），大图/文字截图识别质量有限；**原图 wxgf/HEVC 不解码（C2 待做）**；注意原图只在用户**点开/查看过**后才出现在 `image2/<md5前2>/<md5第3-4>/<md5>.jpg`，**C3 验收时点开图片未出现原图、需再验证**；图片消息的 `image_url` 是 CDN key 不是 URL，**App 永不下载**；AES 解密（AES-128-ECB/PKCS7，key=32hex）本阶段未走通（无可用密文），`image_url/image_key` 仅保存备用。
 - **表情包下载（C1）**：仅 `msg_type=emoji` 允许按 `cdnurl` 联网下载，且 host 必须在腾讯系白名单内；cdnurl 是 http 直链，**有时效性/可能失效**；超时 4s/6s、>1.2MB 放弃；任一失败回落占位（不重试、不阻塞）。
 - **GIF/动图表情**：以原始字节交视觉 API，部分 provider 不支持 → 按失败降级；静态 PNG/JPEG 已真机实测。
 - **本地 emoji 缓存不可用**：`MicroMsg/<账号>/emoji/<md5>` 是加密文件（文件头随机），C1 不使用；插件不读该目录、不调 `downloadImg`、不联网。
 - **依赖微信已缓存缩略图**：聊天记录被清理、缩略图未落盘或文件 >900KB 时插件不带 b64，App 回落占位（不报错；插件最多 6 次×250ms 重试）。
-- **媒体不落库**：DB schema v1；历史图片/表情包仍为占位；`cache/media/` 会被 trim（40 文件/32MB）或系统清理。
+- **媒体不落库**：DB schema v1；历史图片/表情包仍为占位；`cache/media/` 会被 trim（40 文件/32MB）或系统清理。C3 仅在 `kv` 表存 `media_last_<talker>` 指针（不含字节），清数据/缓存清理后重发失效。
+- **AI 重发媒体（C3）**：一次回复最多 1 张；App 源文件 ≤500KB（插件 b64≤900,000 字符、解码≤700KB，超限跳过）；只重发本会话最近一次缓存媒体，不重发未缓存/更早历史媒体、不跨会话；意图兜底为关键词匹配（再发/重发/复读/再来一次/再来一张），其它语义下可能误触发；插件发送失败只记日志、不重试、不影响文字回复；trace 默认关闭。
 - **请求体/大小上限**：桥接请求体 2MB；插件原始图片 ≤900KB；App 解码/下载后 ≤1.2MB；`image_b64` >1,600,000 字符、`image_url` >4096、md5/key >128 丢弃；超限回落占位。
 - **视觉 API 费用/延迟**：图片/表情包上传用户配置的视觉服务，费用自担；`deepseek-flash` 有 reasoning，单张约 1~5s，maxTokens 建议 ≥900；`deepseek-chat` 不支持图片。
 - **隐私**：视觉必须 enabled+consent 双开；Key 只存设备 shared_prefs；debug 构建可被同机 root/调试读取，release 需关闭 `/v1/debug/*`；表情包图片由 App 直接向腾讯 CDN 取图（不经第三方），日志不打印完整 URL/Key。
 - **BeanShell 雷区**：单 worker 线程不可加线程/定时器；不调用 WA `downloadImg`；插件按 version 缓存脚本，改插件必须升版本+改 main.java+整目录重推+重启微信。
 - **微信风控**：仅白名单测试联系人，避免高频/群发。
 - **已知历史问题**：极短时间连发多条（~1s 4 条）WA 回调可能丢个别消息；插件 log 刷盘有延迟；L1 记忆偶发漏（摘要能包含）；release 打包/签名未做；`docs/08-final-report.md` 未写。
-- **交付遗留（非阻塞）**：无（C1 真实视觉复测已通过；`tools/install_on_target.sh` 默认 APK 已更新为 1.2.0；插件 helper 重复/未使用项已清理）。
+- **交付遗留（非阻塞）**：无阻塞项（C3 真机验收通过；C1/C3 真实视觉/真实主模型复测均通过；临时 API Key 已从设备清除；插件 helper 重复/未使用项已清理）。`tools/install_on_target.sh` 内置默认 APK 仍为 1.2.0，安装时需 `APK=dist/WeChatAI-App-1.3.0-debug.apk` 覆盖。
 - **触发白名单未变**：仅 `wxid_lj6mn43zqmhi29`；语音/文件/视频不触发；`/ai` 只对文本。
 
 ---
 
 ## 7. 新功能状态与下一阶段
 
-### 7.1 Phase B/C1 已交付（不要重做）
+### 7.1 Phase B/C1/C3 已交付（不要重做）
 
 - **B1**：插件读本地缩略图 → `image_b64` → App `cache/media` → `media_path`；失败降级占位。**不下载原图、不联网、不新增线程。**
 - **B2**：`LlmMessage` 多模态 + `VisionConfig` 双开关 + `ImageDescriber` 视觉描述 + 主模型两段式；失败降级占位。
-- **C1（本次）**：
+- **C1**：
   - 插件：emoji 原始 XML → `md5` + `cdnurl`（清洗）→ 复用 `image_md5`/`image_url` 上报；**不下载、不联网、不读加密 emoji 缓存、不调 `downloadImg`**；
   - App：`MediaFetcher`（SSRF 白名单：仅腾讯系域名、4s/6s、≤1.2MB）+ `MediaCache.storeBytes`；emoji 优先 b64、否则下载 → 私有缓存 → 视觉识别图案 → 描述注入系统提示词与当前消息文本；图片消息的 `image_url` 永不下载；
   - 提示词：图片/表情包四态（各有/无视觉描述）；失败回落 Phase A 占位文案；
   - 日志：插件 `[EMOJI] rawLen/.../urlHost`；App `表情包缓存成功/表情包缓存失败（回落占位）`。
+- **C3（本次）**：
+  - App：`LastMedia`/`CachedMedia` + DB kv `media_last_<talker>` 指针；`hasCachedMedia` 时提示词追加「重发媒体」段；`ToolProtocol` 解析 `resend_last_media`；模型漏标记时按「再发/重发/复读/再来一次/再来一张」兜底；`reply.media` 最多 1 项、源文件 ≤500KB；
+  - 插件：`reply.media` → 解码写 `cacheDir/wcai_send_<md5>.<ext>` → WA `sendImage`；文字先发、300ms 后发媒体；失败只记日志；
+  - 修复：`Http.java` 大响应分块字节读（16KB 缓冲 + 一次性 UTF-8 解码），188KB 含媒体响应约 90ms；
+  - 测试：App **97**、harness **67**、Mock LLM 重发意图模式（`resend_last_media:true`）。
 - 调试：`/v1/debug/logs`、`/v1/debug/state.media`（图片/表情包共用）、debug state 密钥掩码。
-- 测试：App **83**、harness **59**、Mock LLM 视觉模式（C1 复用）、`MediaFetcherTest` SSRF 用例。
+- 测试：App **97**、harness **67**、Mock LLM 视觉模式（C1 复用）+ 重发意图模式（C3）、`MediaFetcherTest` SSRF 用例、`AgentEngineTest`/`CoreTest`/`PromptBuilderTest` C3 用例。
 
 ### 7.2 Phase C 后续建议（按优先级）
 
-1. **C2：wxgf/HEVC 原图解码（下一步）**：把 `<md5>.jpg`（wxgf 私有容器）解出原图，提升视觉清晰度。**不要放进插件线程**（BeanShell/线程风险），建议 App 侧 `MediaCodec`（或独立转码进程/库）；失败回落缩略图。线索见 §7.2.1。
-2. **C3：AI 主动发图/表情**：WA `sendImage`/`sendEmoji` 已确认可用（能力探针）；需用户明确授权、频率限制、失败兜底，注意 BeanShell 线程与 UI 阻塞；发送后事件/日志口径需补。**实现前先做小流量真机探针，不要直接接进自动回复主流程。**
-3. **C4：描述缓存/DB v2/历史重识别/成本控制**：视觉描述缓存（避免重复识别）、媒体落库（DB v2 迁移）、历史图片/表情包重新识别、视觉成本/延迟统计。
-4. **语音 ASR**：语音消息下载/转写（避开 downloadImg；本地 ASR 或用户提供的 ASR API，隐私需双开关）。
-5. **文件文本提取**：文档/文本类文件读取并注入上下文。
+1. **C2：wxgf/HEVC 原图解码（下一步）**：把 `<md5>.jpg`（wxgf 私有容器）解出原图，提升视觉清晰度。**不要放进插件线程**（BeanShell/线程风险），建议 App 侧 `MediaCodec`（或独立转码进程/库）；失败回落缩略图。**注意：原图只在用户查看过该图片后才出现在 `image2/<md5前2>/<md5第3-4>/<md5>.jpg`，C3 验收时点开图片未出现原图、需再验证**。线索见 §7.2.1。
+2. **C4：描述缓存/DB v2/历史重识别/成本控制**：视觉描述缓存（避免重复识别）、媒体落库（DB v2 迁移）、历史图片/表情包重新识别、视觉成本/延迟统计。
+3. **语音 ASR**：语音消息下载/转写（避开 downloadImg；本地 ASR 或用户提供的 ASR API，隐私需双开关）。
+4. **文件文本提取**：文档/文本类文件读取并注入上下文。
+5. **release 打包/签名加固**：release 构建、签名、关闭 `/v1/debug/*`、隐私政策；**用户明确暂不 release，仅记录，不启动**。
 
 #### 7.2.1 附录：C2 wxgf 原图线索（供下一会话直接开工）
 
 - **格式**：微信原图 `<md5>.jpg` 实测为 wxgf 私有容器 = **38 字节头 + 标准 HEVC Annex-B**（VPS/SPS/PPS/IDR）；不是可直接显示的 JPEG。
-- **路径**：原图只有在用户**点开/查看过**该图片后才出现在 `/data/data/com.tencent.mm/MicroMsg/<账号hash>/image2/<md5前2位>/<md5第3-4位>/<md5>.jpg`；未查看过的图片只有缩略图 `th_<hash>`。
+- **路径**：原图只有在用户**点开/查看过**该图片后才出现在 `/data/data/com.tencent.mm/MicroMsg/<账号hash>/image2/<md5前2位>/<md5第3-4位>/<md5>.jpg`；未查看过的图片只有缩略图 `th_<hash>`。**C3 验收时曾点开图片但未观察到该原图文件出现，C2 开工前需先再验证一次（不同图片/等待刷盘/确认 md5 路径）。**
 - **样本**：本机已有离线 wxgf 样本可供开发（无需重新抓包）；解码验证可用 ffmpeg/HEVC 工具先离线跑通。
 - **建议方案**：App 侧用 Android `MediaCodec`（HEVC）或转码库解出首帧保存为 JPEG → 走现有 `MediaCache`/视觉链路；失败回落缩略图（Phase B 行为不变）。**插件只负责发现原图路径并上报（如新增可选字段），不做解码。**
 - **验收**：同一张图片，原图视觉描述应比缩略图更清晰；失败路径单测覆盖"原图缺失/解码失败 → 仍用缩略图或占位"。
@@ -440,6 +522,10 @@ media.last_ok=true
 - 桥接协议新增字段必须可选，`protocol` 保持 1，文本链路不得回归。
 - **C1 下载边界**：只有 `msg_type=emoji` 允许 App 按 `image_url` 下载，且必须过 SSRF 白名单（腾讯系域名）；图片消息的 `image_url` **永不下载**；不得绕过/放宽白名单。
 - **C1 落盘边界**：表情包下载字节必须走 `MediaCache.storeBytes`（魔数校验/原子写/trim），不要另写一套缓存逻辑；不打印完整 cdnurl/filekey 或 image_key。
+- **C3 重发边界**：只重发本会话最近一张已缓存媒体（`media_last_<talker>`），不跨会话、不重发未缓存/更早历史媒体；源文件 ≤500KB（插件 b64≤900,000 字符、解码≤700KB）；`reply.media` 一次最多 1 项。
+- **C3 触发逻辑不可删**：`PromptContext.hasCachedMedia` 提示词段、`ToolProtocol` 的 `resend_last_media` 解析、关键词意图兜底（再发/重发/复读/再来一次/再来一张）三者保留；「模型只说不做」必须由兜底保证。
+- **C3 发送失败不影响文字**：插件写文件/`sendImage` 异常只记日志、不重试；旧插件忽略 `reply.media` 属预期兼容；不新增插件 config 键。
+- **HTTP 响应读取不得回退**：`Http.java` 必须保持分块字节读取（局部 `byte[16KB]`）+ 一次性 UTF-8 解码，4MB 上限不变；禁止回退逐字符解释执行（大响应会卡死 worker）；C3 发送仍在既有 worker 线程，不新增线程/定时器。
 - 触发白名单保持仅 `wxid_lj6mn43zqmhi29`（除非用户明确要求）。
 - **任何 Key/token 不进仓库、文档、日志、截图、提交信息**；视觉图片/表情包只在 enabled+consent 双开后上传。
 - App 媒体缓存只在私有 `cacheDir`，不写外部存储、不落库。
@@ -448,16 +534,17 @@ media.last_ok=true
 
 ## 8. 交付状态与工作区
 
-- 交付物：App **1.2.0**（debug，versionCode 5）/ 插件 **1.2.3**，sha256 见 §3。
-- 文档已同步：`docs/02`（协议 §3.1 Phase B/C1 字段、emoji 示例、下载语义、兼容矩阵）、`docs/03`（版本/sha256/插件 1.2.3 更新坑/§5.1 表情包行为/FAQ）、`docs/04`（L0 不落库、提示词四态、§7 多模态含表情包）、`docs/06`（**83/59**、E2E 33/33 口径、§10 Phase A、§11 Phase B、**§12 Phase C1 验收**）、`docs/07`（§4.1 图片限制、**§4.2 表情包限制**、§6 隐私）。
-- git：Phase C1 相关提交（写本文时最新）：`c8bf010` 插件 C1、`9f799e8` App C1、`747aa1d` dist App 1.2.0+插件 1.2.3；本次文档更新是后续提交，提交前 `git status` 确认。
+- 交付物：App **1.3.0**（debug，versionCode 6）/ 插件 **1.3.2**，sha256 见 §3。
+- 文档已同步：`docs/02`（协议 §3.1 Phase B/C1 字段、emoji 示例、下载语义、兼容矩阵、**§3.2 reply.media**）、`docs/03`（版本/sha256/插件 1.3.2 更新坑/§5.1 表情包+C3 重发行为/FAQ）、`docs/04`（L0 不落库、提示词四态+**C3 重发段**、§7 多模态含表情包与媒体回发）、`docs/06`（**97/67**、E2E 33/33 口径、§10 Phase A、§11 Phase B、§12 Phase C1、**§13 Phase C3 验收**）、`docs/07`（§4.1 图片限制、§4.2 表情包限制、**§4.3 重发限制**、§6 隐私）。
+- git：Phase C3 相关提交（写本文时最新）：`95cd20c` App C3 主体、`84d73e0` C3 兜底/提示词加固、`23b1900` 插件大响应修复+media trace（v1.3.2）、`fe04eb5` dist App 1.3.0+插件 1.3.2；本次文档更新是后续提交，提交前 `git status` 确认。
 - **交付遗留（非阻塞，后续处理）**：
-  1. App 1.2.0 APK 的 assets 内置插件副本已与最终交付 zip 对齐为 **1.2.3**（插件定版后重新构建 APK）；一键部署与 zip 部署一致；
-  2. `tools/install_on_target.sh` 默认 `APK` 仍指向 1.1.1，安装时用 `APK=dist/WeChatAI-App-1.2.0-debug.apk` 覆盖（已在 `docs/03` 注明）；
-  3. `plugin/WeChatAI/src/Service.java` 有重复的 `wcaiExtractXmlAttr` 定义与未使用探针 helper（见 §4.1 清理项），不影响运行；
-  4. C1 真实视觉 API Key 复测待用户临时提供（本次为 Mock 视觉，Phase B 已证真实 `deepseek-flash` 链路）。
+  1. App 1.3.0 APK 的 assets 内置插件副本已与最终交付 zip 对齐为 **1.3.2**；一键部署与 zip 部署一致；
+  2. `tools/install_on_target.sh` 内置默认 `APK` 仍指向 1.2.0，安装时用 `APK=dist/WeChatAI-App-1.3.0-debug.apk` 覆盖（已在 `docs/03` 注明）；
+  3. C1 的 `Service.java` 重复 helper 清理已完成（`564234d`）；
+  4. C1/C3 真实模型/视觉 Key 复测均已完成，临时 Key 已从设备清除；
+  5. C3 本次未收集截图/用户确认（插件 trace 与日志为证据，见 §5.4）；如对外交付可补截图。
 - 工作区：`app/build/`、`.gradle/`、`.kotlin/`、`test/plugin-harness/out/` 属构建缓存，**不要提交**；`dist/`、`toolchain/`、`reports/`（gitignored）、`research/`（gitignored）保留。首次构建会重新生成部分目录，属正常。
-- 设备：Phase C1 验收后保持可继续开发状态；设备上的模型/视觉配置可能仍是临时配置，新会话先检查，不要假设 Key 存在。
+- 设备：Phase C3 验收后保持可继续开发状态；测试后已恢复 Mock 配置、关闭 trace、清除临时 Key；新会话先检查配置，不要假设真实 Key 存在。
 
 ---
 
@@ -466,9 +553,9 @@ media.last_ok=true
 1. `cd D:/WeChatAI_Mobile && git log --oneline -5 && git status`（确认改动范围，不要回滚他人未提交改动）
 2. 完整读本文；按 §1.2 定点读文件，先输出「阅读文件清单 + 计划 + 风险」再动手。
 3. `adb devices`（应看到 `8d70e509`；锁屏需请用户解锁）
-4. 自动化基线：`./gradlew :app:testDebugUnitTest`（应 **83/83**）；`bash test/plugin-harness/run.sh mock`（应 **59/59**）
+4. 自动化基线：`./gradlew :app:testDebugUnitTest`（应 **97/97**）；`bash test/plugin-harness/run.sh mock`（应 **67/67**）
 5. 桥接：`adb forward tcp:18765 tcp:18765` + 取 token + `/v1/ping`（engine=ready）；需要时确认 `/v1/debug/state.media`（图片/表情包共用 `last_*`）。
-6. 插件：看 `plugin.log` 是否 `v1.2.3 已加载 · 构建 emoji-c1` + 配置同步；改插件后按 §3 缓存坑重升版本重推。
-7. Mock：需要时 `python tools/mock_llm.py 19090` + `adb reverse tcp:19090 tcp:19090`；视觉/表情包联调可用其视觉模式（`/__stats.vision`）。
-8. 真机图片/表情包/视觉验收按 `docs/06-testing.md` §5.2 第 14~19 步、§11、§12；B2/C1 真实视觉需要用户提供临时 Key（填入设备，不写文件）。
-9. 下一步默认做 **C2 wxgf 原图解码**（§7.2.1）；先输出阅读文件清单与计划，再改代码；每完成一个阶段跑单测/harness/真机验证，并同步 `docs/` 与本文。
+6. 插件：看 `plugin.log` 是否 `v1.3.2 已加载 · 构建 c3-media2` + 配置同步；改插件后按 §3 缓存坑重升版本重推。
+7. Mock：需要时 `python tools/mock_llm.py 19090` + `adb reverse tcp:19090 tcp:19090`；视觉/表情包联调用其视觉模式（`/__stats.vision`），C3 重发用其重发意图模式（对「再发/重发…」返回 `resend_last_media:true`）。
+8. 真机图片/表情包/视觉/重发验收按 `docs/06-testing.md` §5.2 第 14~20 步、§11、§12、§13；C3 可用 Mock 验证，真实主模型/视觉需要用户提供临时 Key（填入设备，不写文件）。
+9. 下一步默认做 **C2 wxgf 原图解码**（§7.2.1）；**开工前先验证「用户查看过图片后原图 `<md5>.jpg` 是否出现」（C3 验收时点开未出现，需再确认）**。先输出阅读文件清单与计划，再改代码；每完成一个阶段跑单测/harness/真机验证，并同步 `docs/` 与本文。改动 C3 相关（`lastMedia`/提示词/兜底/`reply.media`/`Http.java`）必须复跑 §5.2 第 20 步 + App 97/harness 67。
