@@ -357,6 +357,32 @@ class AgentEngineTest {
     }
 
     @Test
+    fun resendIntentFallsBackWhenModelDoesNotEmitFlag() {
+        val store = InMemoryAgentStore()
+        val transport = ScriptedTransport()
+        transport.responder = ScriptedTransport.Responder { _, _ ->
+            ScriptedTransport.openAiText("好，再发一次～")
+        }
+        val f = java.nio.file.Files.createTempFile("resend-", ".png")
+        java.nio.file.Files.write(f, byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 0, 0, 0, 0, 0, 0, 0, 0))
+        val cached = com.wechatai.app.core.media.CachedMedia(f.toAbsolutePath().toString(), "emoji", "image/png", "m1", 1L)
+        val engine = AgentEngine(
+            store, Clock { 1_700_000_100_000L }, transport,
+            null, null, { cached },
+        )
+        val ev = ChatEvent(
+            eventId = "evt-resend-intent-" + System.nanoTime(), msgId = 3003, talker = "wxid_friend",
+            sender = "wxid_friend", senderName = "张三", text = "再发一遍刚才那个表情", createTime = 1_700_000_000_000L,
+        )
+        val reply = engine.handleEvent(ev, settings())
+        assertEquals("reply", reply.action)
+        assertEquals(1, reply.media.size)
+        assertEquals("emoji", reply.media[0].kind)
+        assertEquals("image/png", reply.media[0].mime)
+        assertTrue(reply.media[0].b64.isNotEmpty())
+    }
+
+    @Test
     fun debugPromptContainsMemoryAndPersona() {
         val store = InMemoryAgentStore()
         store.insertMemory(MemoryItem(contactId = "wxid_friend", text = "对方养了一只叫豆豆的猫", importance = 8, createdAt = 1_700_000_000_000L))

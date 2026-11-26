@@ -251,8 +251,10 @@ class AgentEngine(
         }
         bumpReplyStats(now)
         val delayMs = (260L + parts.joinToString("").length * 14L + Random().nextInt(400)).coerceAtMost(2600L)
-        // Phase C3：只有模型明确标记重发且本地媒体有效时才附带；普通回复绝不自带媒体
-        val media = if (pendingResend) buildResendMedia(lastMedia) else emptyList()
+        // Phase C3：优先模型标记；模型未输出标记但用户明确要求重发时，兜底附加最近媒体（保证「说了就发」）
+        val autoResend = !pendingResend && lastMedia != null && wantsResendMedia(event.text)
+        if (autoResend) logger?.invoke("命中重发意图（模型未加标记，兜底附加媒体）")
+        val media = if (pendingResend || autoResend) buildResendMedia(lastMedia) else emptyList()
         return AgentReply(
             requestId = requestId,
             action = "reply",
@@ -264,6 +266,14 @@ class AgentEngine(
             media = media,
             toolCalls = traces,
         )
+    }
+
+    /** Phase C3：用户文本是否明确要求重发最近媒体（模型未输出 JSON 标记时的兜底判断） */
+    private fun wantsResendMedia(text: String): Boolean {
+        val t = text.trim()
+        if (t.isEmpty()) return false
+        val keywords = listOf("再发", "重发", "复读", "再来一次", "再来一张")
+        return keywords.any { t.contains(it) }
     }
 
     /**
