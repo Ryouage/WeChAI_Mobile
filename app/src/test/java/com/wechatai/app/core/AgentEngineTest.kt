@@ -2,13 +2,19 @@ package com.wechatai.app.core
 
 import com.wechatai.app.core.agent.AgentEngine
 import com.wechatai.app.core.agent.Clock
+import com.wechatai.app.core.agent.VisionOutcome
+
 import com.wechatai.app.core.config.AgentConfig
 import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.config.ProviderConfig
 import com.wechatai.app.core.config.ToolPermissions
 import com.wechatai.app.core.config.VisionConfig
 import com.wechatai.app.core.media.CachedMedia
+import com.wechatai.app.core.media.DetailedImageDescriber
 import com.wechatai.app.core.media.ImageDescriber
+import com.wechatai.app.core.media.VisionDescCache
+import com.wechatai.app.core.media.VisionDescResult
+import com.wechatai.app.core.media.VisionDescStore
 import com.wechatai.app.core.llm.HttpResponse
 import com.wechatai.app.core.memory.InMemoryAgentStore
 import com.wechatai.app.core.model.ChatEvent
@@ -18,10 +24,12 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
 import java.nio.file.Files
+import java.security.MessageDigest
 import java.util.Base64
 
 class AgentEngineTest {
@@ -505,5 +513,188 @@ class AgentEngineTest {
         assertFalse("hasCachedMedia=false 时提示词不应包含重发说明", request.contains("重发媒体"))
         assertFalse("hasCachedMedia=false 时提示词不应包含 resend_last_media", request.contains("resend_last_media"))
         assertFalse(engine.buildDebugPrompt(event("在吗"), settings()).contains("重发媒体"))
+    }
+
+    // ---------- C4.1/C4.3：视觉描述缓存 + 成本统计 ----------
+
+    /** C4.3：可返回耗时/token 用量的假视觉描述器 */
+    private class FakeDetailedDescriber(private val result: VisionDescResult?) : DetailedImageDescriber {
+        var calls = 0
+
+        override fun describe(imagePath: String, config: VisionConfig): String? =
+            describeDetailed(imagePath, config)?.description
+
+        override fun describeDetailed(imagePath: String, config: VisionConfig): VisionDescResult? {
+            calls++
+            return result
+        }
+    }
+
+    /** C4.1：用 InMemoryAgentStore 的 kv 实现一个测试用 VisionDescStore */
+    private fun visionCacheOf(store: InMemoryAgentStore): VisionDescCache =
+        VisionDescCache(object : VisionDescStore {
+            override fun get(key: String): String? = store.meta(key)
+            override fun put(key: String, value: String) {
+                store.setMeta(key, value)
+            }
+        })
+
+    private fun imageEventWithMd5(md5: String?): ChatEvent =
+        imageEvent().copy(eventId = "evt-img-md5-" + System.nanoTime(), imageMd5 = md5)
+
+    private fun mainReplyTransport(): ScriptedTransport {
+        val transport = ScriptedTransport()
+        transport.responder = ScriptedTransport.Responder { _, _ ->
+            ScriptedTransport.openAiText("{\"type\":\"reply\",\"text\":\"好可爱\"}")
+        }
+        return transport
+    }
+
+    @Test
+    fun visionCacheHitSkipsDescriberAndApi() {
+        val store = InMemoryAgentStore()
+        val cache = visionCacheOf(store)
+        val visionProvider = visionSettings().vision.provider
+        cache.put("abc123abc123", visionProvider, VisionDescResult("缓存里的猫咪描述", 77L, 10, 5), 1L)
+        val describer = FakeDetailedDescriber(VisionDescResult("不应调用", 1L))
+        val outcomes = ArrayList<VisionOutcome>()
+        val transport = mainReplyTransport()
+        val engine = AgentEngine(
+            store = store, clock = Clock { 1_700_000_100_000L }, transport = transport,
+            visionDescriber = describer,
+            visionCache = cache,
+            visionStats = { outcomes.add(it) },
+        )
+        val reply = engine.handleEvent(imageEventWithMd5("abc123abc123"), visionSettings())
+        assertEquals("reply", reply.action)
+        assertEquals("命中缓存时不应调用视觉 API", 0, describer.calls)
+        assertTrue("缓存描述应进入提示词", transport.requests.last().contains("缓存里的猫咪描述"))
+        assertEquals(1, outcomes.size)
+        assertEquals(VisionOutcome.KIND_HIT, outcomes[0].kind)
+        assertEquals(77L, outcomes[0].latencyMs)
+    }
+
+    @Test
+    fun visionCacheMissStoresResultAndSecondEventHits() {
+        val store = InMemoryAgentStore()
+        val cache = visionCacheOf(store)
+        val describer = FakeDetailedDescriber(VisionDescResult("一只橘猫", 55L, 12, 7))
+        val outcomes = ArrayList<VisionOutcome>()
+        val engine = AgentEngine(
+            store = store, clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
+            visionDescriber = describer,
+            visionCache = cache,
+            visionStats = { outcomes.add(it) },
+        )
+        val md5 = "f62beb4ca19a5f9ed696592951707aa5"
+        engine.handleEvent(imageEventWithMd5(md5), visionSettings())
+        assertEquals("首次应调用视觉 API", 1, describer.calls)
+        assertEquals(VisionOutcome.KIND_MISS, outcomes.last().kind)
+        assertNotNull("识别成功应写缓存", store.meta("vision_desc_" + md5))
+        engine.handleEvent(imageEventWithMd5(md5), visionSettings())
+        assertEquals("第二次应命中缓存", 1, describer.calls)
+        assertEquals(2, outcomes.size)
+        assertEquals(VisionOutcome.KIND_HIT, outcomes[1].kind)
+        assertEquals("命中时统计应带上缓存里的 token 用量", 12, outcomes[1].promptTokens)
+    }
+
+    @Test
+    fun visionFailureIsNotCached() {
+        val store = InMemoryAgentStore()
+        val cache = visionCacheOf(store)
+        val describer = FakeDetailedDescriber(null)
+        val outcomes = ArrayList<VisionOutcome>()
+        val engine = AgentEngine(
+            store = store, clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
+            visionDescriber = describer,
+            visionCache = cache,
+            visionStats = { outcomes.add(it) },
+        )
+        val md5 = "0123456789abcdef0123456789abcdef"
+        engine.handleEvent(imageEventWithMd5(md5), visionSettings())
+        engine.handleEvent(imageEventWithMd5(md5), visionSettings())
+        assertEquals("失败不应被缓存，两次都应调用", 2, describer.calls)
+        assertNull("失败不应写缓存", store.meta("vision_desc_" + md5))
+        assertEquals(2, outcomes.count { it.kind == VisionOutcome.KIND_FAIL })
+    }
+
+    @Test
+    fun visionCacheInvalidatedWhenVisionModelChanges() {
+        val store = InMemoryAgentStore()
+        val cache = visionCacheOf(store)
+        val md5 = "abcdefabcdefabcdefabcdefabcdefab"
+        cache.put(md5, visionSettings().vision.provider, VisionDescResult("旧模型描述", 1L), 1L)
+        val describer = FakeDetailedDescriber(VisionDescResult("新模型描述", 2L, 3, 4))
+        val engine = AgentEngine(
+            store = store, clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
+            visionDescriber = describer, visionCache = cache,
+        )
+        val changed = visionSettings()
+        val changedVision = changed.vision.copy(provider = changed.vision.provider.copy(model = "vl2"))
+        engine.handleEvent(imageEventWithMd5(md5), changed.copy(vision = changedVision))
+        assertEquals("换模型后应重新调用", 1, describer.calls)
+        assertTrue(
+            "缓存应更新为新模型",
+            store.meta("vision_desc_" + md5)!!.contains("\"model\":\"vl2\"")
+        )
+    }
+
+    @Test
+    fun visionCacheKeyFallsBackToFileHashWhenMd5Missing() {
+        val bytes = byteArrayOf(
+            0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(),
+            0x00, 0x10, 'J'.code.toByte(), 'F'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(),
+            0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+            0xFF.toByte(), 0xD9.toByte(),
+        )
+        val temp = Files.createTempFile("vision-hash-", ".jpg")
+        Files.write(temp, bytes)
+        try {
+            val store = InMemoryAgentStore()
+            val cache = visionCacheOf(store)
+            val describer = FakeDetailedDescriber(VisionDescResult("文件哈希缓存", 5L))
+            val outcomes = ArrayList<VisionOutcome>()
+            val engine = AgentEngine(
+                store = store, clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
+                visionDescriber = describer, visionCache = cache,
+                visionStats = { outcomes.add(it) },
+            )
+            val ev = imageEvent().copy(
+                eventId = "evt-filehash-" + System.nanoTime(),
+                mediaPath = temp.toAbsolutePath().toString(),
+                imageMd5 = null,
+            )
+            engine.handleEvent(ev, visionSettings())
+            engine.handleEvent(ev.copy(eventId = "evt-filehash2-" + System.nanoTime()), visionSettings())
+            assertEquals("无 image_md5 时应按文件内容哈希命中缓存", 1, describer.calls)
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+            val hex = StringBuilder()
+            for (b in digest) {
+                hex.append(String.format("%02x", b))
+                if (hex.length >= 32) break
+            }
+            assertNotNull("应按文件 SHA-256 写缓存", store.meta("vision_desc_" + hex.toString()))
+        } finally {
+            Files.deleteIfExists(temp)
+        }
+    }
+
+    @Test
+    fun visionCacheWorksWithLegacyLambdaDescriber() {
+        val store = InMemoryAgentStore()
+        val cache = visionCacheOf(store)
+        var calls = 0
+        val legacy = ImageDescriber { _, _ ->
+            calls++
+            "旧式 lambda 的描述"
+        }
+        val engine = AgentEngine(
+            store = store, clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
+            visionDescriber = legacy, visionCache = cache,
+        )
+        val md5 = "11112222333344445555666677778888"
+        engine.handleEvent(imageEventWithMd5(md5), visionSettings())
+        engine.handleEvent(imageEventWithMd5(md5), visionSettings())
+        assertEquals("旧式 lambda 也应支持缓存", 1, calls)
     }
 }

@@ -10,17 +10,36 @@ import com.wechatai.app.core.llm.UrlConnectionTransport
 import java.io.File
 import java.util.Base64
 
+/** C4.3：一次视觉识别结果（描述 + 耗时 + token 用量），供成本/延迟统计与 C4.1 描述缓存 */
+data class VisionDescResult(
+    val description: String,
+    val latencyMs: Long = 0L,
+    val promptTokens: Int = 0,
+    val completionTokens: Int = 0,
+)
+
 /** 视觉模型图片描述器：把本地图片交给配置的视觉 API，返回文字描述；失败返回 null（调用方回落占位） */
 fun interface ImageDescriber {
     fun describe(imagePath: String, config: VisionConfig): String?
 }
 
+/**
+ * 可选增强接口（C4.3）：能返回耗时与 token 用量的实现走这个；
+ * 普通 [ImageDescriber] lambda 仍可继续使用（引擎退化用 try/catch 计时 + 0 用量，不影响缓存与降级）。
+ */
+interface DetailedImageDescriber : ImageDescriber {
+    fun describeDetailed(imagePath: String, config: VisionConfig): VisionDescResult?
+}
+
 /** 基于 OpenAI 兼容 / Anthropic / Gemini 视觉 API 的默认实现（复用 LlmClient 多模态序列化） */
 class LlmVisionDescriber(
     private val transport: LlmTransport = UrlConnectionTransport(),
-) : ImageDescriber {
+) : DetailedImageDescriber {
 
-    override fun describe(imagePath: String, config: VisionConfig): String? {
+    override fun describe(imagePath: String, config: VisionConfig): String? =
+        describeDetailed(imagePath, config)?.description
+
+    override fun describeDetailed(imagePath: String, config: VisionConfig): VisionDescResult? {
         if (!config.isConfigured()) return null
         return try {
             val file = File(imagePath)
@@ -39,7 +58,16 @@ class LlmVisionDescriber(
                 )
             )
             val text = resp.text.trim()
-            if (text.isEmpty()) null else text.take(MAX_DESC_CHARS)
+            if (text.isEmpty()) {
+                null
+            } else {
+                VisionDescResult(
+                    description = text.take(MAX_DESC_CHARS),
+                    latencyMs = resp.latencyMs,
+                    promptTokens = resp.promptTokens,
+                    completionTokens = resp.completionTokens,
+                )
+            }
         } catch (e: Exception) {
             null
         }

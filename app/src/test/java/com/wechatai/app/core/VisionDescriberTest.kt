@@ -5,6 +5,7 @@ import com.wechatai.app.core.config.VisionConfig
 import com.wechatai.app.core.llm.HttpResponse
 import com.wechatai.app.core.media.LlmVisionDescriber
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -96,5 +97,24 @@ class VisionDescriberTest {
         val req = transport.requests.last()
         assertTrue("Anthropic 应使用 image content block", req.contains("\"type\":\"image\""))
         assertTrue(req.contains("\"media_type\":\"image/jpeg\""))
+    }
+
+    @Test
+    fun detailedResultCarriesUsageAndLatency() {
+        val transport = ScriptedTransport()
+        transport.responder = ScriptedTransport.Responder { _, _ ->
+            ScriptedTransport.openAiText("一只橘猫趴在窗台上")
+        }
+        val result = LlmVisionDescriber(transport).describeDetailed(tempImage(jpeg), cfg())
+        assertNotNull("应返回结构化结果", result)
+        assertEquals("一只橘猫趴在窗台上", result!!.description)
+        assertEquals("prompt token 应来自响应 usage", 10, result.promptTokens)
+        assertEquals("completion token 应来自响应 usage", 5, result.completionTokens)
+        assertTrue("耗时应非负", result.latencyMs >= 0L)
+        assertEquals(
+            "describe 应兼容委托到 describeDetailed",
+            "一只橘猫趴在窗台上",
+            LlmVisionDescriber(transport).describe(tempImage(jpeg), cfg()),
+        )
     }
 }

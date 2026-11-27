@@ -251,6 +251,17 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
                 .put("last_path", state.lastMediaPath)
                 .put("last_bytes", state.lastMediaBytes)
                 .put("last_ok", state.lastMediaOk))
+            .put("vision", JSONObject()
+                .put("requests", state.visionRequests)
+                .put("cache_hits", state.visionCacheHits)
+                .put("api_calls", state.visionApiCalls)
+                .put("failures", state.visionFailures)
+                .put("latency_ms_total", state.visionLatencyMs)
+                .put("prompt_tokens", state.visionPromptTokens)
+                .put("completion_tokens", state.visionCompletionTokens)
+                .put("last_at", state.lastVisionAt)
+                .put("last_latency_ms", state.lastVisionLatencyMs)
+                .put("cache_enabled", true))
     }
 
     private fun debugConsolidate(body: String): HttpResponseData {

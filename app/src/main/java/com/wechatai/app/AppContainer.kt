@@ -4,6 +4,7 @@ import android.content.Context
 import com.wechatai.app.core.agent.AgentEngine
 import com.wechatai.app.core.agent.Clock
 import com.wechatai.app.core.agent.Consolidator
+import com.wechatai.app.core.agent.VisionOutcome
 import com.wechatai.app.core.bridge.HttpRequest
 import com.wechatai.app.core.bridge.HttpResponseData
 import com.wechatai.app.core.bridge.LocalHttpServer
@@ -14,6 +15,8 @@ import com.wechatai.app.core.media.HttpMediaFetcher
 import com.wechatai.app.core.media.ImageMediaResolver
 import com.wechatai.app.core.media.LlmVisionDescriber
 import com.wechatai.app.core.media.MediaCache
+import com.wechatai.app.core.media.VisionDescCache
+import com.wechatai.app.core.media.VisionDescStore
 import com.wechatai.app.core.model.ChatEvent
 import com.wechatai.app.data.WeChatAiDb
 import com.wechatai.app.data.SettingsRepository
@@ -57,6 +60,16 @@ data class EngineState(
     val lastMediaPath: String = "",
     val lastMediaBytes: Int = 0,
     val lastMediaOk: Boolean = false,
+    // C4.3：视觉调用统计（/v1/debug/state.vision；latency/tokens 只累计真实 API 调用，不含缓存命中）
+    val visionRequests: Long = 0L,
+    val visionCacheHits: Long = 0L,
+    val visionApiCalls: Long = 0L,
+    val visionFailures: Long = 0L,
+    val visionLatencyMs: Long = 0L,
+    val visionPromptTokens: Long = 0L,
+    val visionCompletionTokens: Long = 0L,
+    val lastVisionAt: Long = 0L,
+    val lastVisionLatencyMs: Long = 0L,
 )
 
 /** 应用级依赖容器：数据库、设置、引擎、桥接服务、日志 */
@@ -66,6 +79,23 @@ class AppContainer(val context: Context) {
     val transport = UrlConnectionTransport()
     // Phase B2：视觉模型（图片理解）；未配置时引擎自动回落 Phase A 占位提示词
     val visionDescriber = LlmVisionDescriber(transport)
+    // C4.1：视觉描述缓存（复用 DB kv 表，不新增表、DB 仍为 v1）
+    private val visionDescStore = object : VisionDescStore {
+        override fun get(key: String): String? = try {
+            db.meta(key)
+        } catch (e: Exception) {
+            null
+        }
+
+        override fun put(key: String, value: String) {
+            try {
+                db.setMeta(key, value)
+            } catch (e: Exception) {
+                // 缓存写失败不影响主流程
+            }
+        }
+    }
+    val visionCache = VisionDescCache(visionDescStore)
     val engine = AgentEngine(
         store = db,
         clock = Clock.SYSTEM,
@@ -74,6 +104,9 @@ class AppContainer(val context: Context) {
         logger = { msg -> log("INFO", msg) },
         // Phase C3：把本会话最近一张已缓存媒体交给引擎（用于 AI 明确要求时重发）
         lastMediaProvider = { talker -> lastMedia(talker) },
+        // C4.1 描述缓存 + C4.3 调用统计
+        visionCache = visionCache,
+        visionStats = { outcome -> onVisionOutcome(outcome) },
     )
     // Phase B1：图片接收缓存（App 私有 cacheDir，失败不阻塞主流程）
     // Phase C1：表情包可回落 http image_url 下载，下载器负责 SSRF 白名单与超时
@@ -221,6 +254,27 @@ class AppContainer(val context: Context) {
         CachedMedia.fromJson(db.meta("media_last_" + talker))
     } catch (e: Exception) {
         null
+    }
+
+    /**
+     * C4.3：汇总一次视觉查询到 EngineState（供 /v1/debug/state.vision 观察成本/延迟）。
+     * 只有真实 API 调用（miss）才累计耗时与 token；缓存命中单独计数。
+     */
+    private fun onVisionOutcome(outcome: VisionOutcome) {
+        val now = System.currentTimeMillis()
+        updateState { st ->
+            st.copy(
+                visionRequests = st.visionRequests + 1,
+                visionCacheHits = st.visionCacheHits + (if (outcome.kind == VisionOutcome.KIND_HIT) 1L else 0L),
+                visionApiCalls = st.visionApiCalls + (if (outcome.kind == VisionOutcome.KIND_MISS) 1L else 0L),
+                visionFailures = st.visionFailures + (if (outcome.kind == VisionOutcome.KIND_FAIL) 1L else 0L),
+                visionLatencyMs = st.visionLatencyMs + (if (outcome.kind == VisionOutcome.KIND_MISS) outcome.latencyMs else 0L),
+                visionPromptTokens = st.visionPromptTokens + (if (outcome.kind == VisionOutcome.KIND_MISS) outcome.promptTokens.toLong() else 0L),
+                visionCompletionTokens = st.visionCompletionTokens + (if (outcome.kind == VisionOutcome.KIND_MISS) outcome.completionTokens.toLong() else 0L),
+                lastVisionAt = now,
+                lastVisionLatencyMs = outcome.latencyMs,
+            )
+        }
     }
 
     fun scheduleConsolidation(talker: String, displayName: String) {

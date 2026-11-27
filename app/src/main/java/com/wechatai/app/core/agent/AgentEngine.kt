@@ -10,7 +10,10 @@ import com.wechatai.app.core.llm.LlmResponse
 import com.wechatai.app.core.llm.LlmTransport
 import com.wechatai.app.core.llm.UrlConnectionTransport
 import com.wechatai.app.core.media.CachedMedia
+import com.wechatai.app.core.media.DetailedImageDescriber
 import com.wechatai.app.core.media.ImageDescriber
+import com.wechatai.app.core.media.VisionDescCache
+import com.wechatai.app.core.media.VisionDescResult
 import com.wechatai.app.core.memory.AgentStore
 import com.wechatai.app.core.memory.MemoryRetrieval
 import com.wechatai.app.core.model.AgentReply
@@ -25,6 +28,7 @@ import com.wechatai.app.core.persona.PersonaEngine
 import com.wechatai.app.core.tools.ToolContext
 import com.wechatai.app.core.tools.ToolRegistry
 import java.io.File
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Base64
 import java.util.Date
@@ -40,6 +44,21 @@ fun interface Clock {
     }
 }
 
+/** C4.3：一次视觉查询的结果分类，供 AppContainer 汇总到 /v1/debug/state.vision（hit=缓存命中未调 API） */
+data class VisionOutcome(
+    val kind: String,
+    val latencyMs: Long = 0L,
+    val promptTokens: Int = 0,
+    val completionTokens: Int = 0,
+    val descChars: Int = 0,
+) {
+    companion object {
+        const val KIND_HIT = "hit"
+        const val KIND_MISS = "miss"
+        const val KIND_FAIL = "fail"
+    }
+}
+
 class AgentEngine(
     private val store: AgentStore,
     private val clock: Clock = Clock.SYSTEM,
@@ -50,6 +69,10 @@ class AgentEngine(
     private val logger: ((String) -> Unit)? = null,
     /** Phase C3：该会话最近一次成功缓存的媒体提供者（未注入时禁用主动重发） */
     private val lastMediaProvider: ((String) -> CachedMedia?)? = null,
+    /** C4.1：视觉描述缓存（未注入时禁用缓存，行为与 Phase B/C1 完全一致） */
+    private val visionCache: VisionDescCache? = null,
+    /** C4.3：视觉调用统计回调（命中/API 调用/失败、耗时与 token 用量；未注入时忽略） */
+    private val visionStats: ((VisionOutcome) -> Unit)? = null,
 ) {
     private val toolRegistry = ToolRegistry(store)
     val consolidator: Consolidator = Consolidator(store, clock, transport)
@@ -364,8 +387,10 @@ class AgentEngine(
     }
 
     /**
-     * 图片/表情包消息 + 视觉模型已配置 + 本地媒体文件存在时，调用视觉 API 生成描述；
-     * 任何失败（未配置/无路径/识别失败/异常）返回 null（回落占位）。
+     * 图片/表情包消息 + 视觉模型已配置 + 本地媒体文件存在时，生成描述：
+     * - C4.1：先查本地描述缓存（image_md5 优先，缺失时用文件内容 SHA-256），命中则跳过视觉 API；
+     * - C4.3：命中/API 成功/失败都会回调统计（耗时与 token 用量）；
+     * - 失败不写缓存；任何失败（未配置/无路径/识别失败/异常）返回 null（回落占位）。
      */
     private fun resolveImageDescription(event: ChatEvent, settings: AppSettings): String? {
         if (event.msgType != ChatEvent.MSG_TYPE_IMAGE && event.msgType != ChatEvent.MSG_TYPE_EMOJI) return null
@@ -373,19 +398,114 @@ class AgentEngine(
         val path = event.mediaPath
         if (path.isNullOrBlank()) return null
         val describer = visionDescriber ?: return null
-        return try {
-            val desc = describer.describe(path, settings.vision)
-            if (desc.isNullOrBlank()) {
-                logger?.invoke("视觉识别失败（回落占位）")
+        val provider = settings.vision.provider
+        val cacheKey = visionCacheKey(event, path)
+
+        // C4.1：命中缓存直接复用描述（不调用视觉 API，省钱、降延迟）
+        if (visionCache != null && cacheKey != null) {
+            val cached = try {
+                visionCache.get(cacheKey, provider)
+            } catch (e: Exception) {
                 null
+            }
+            if (cached != null) {
+                logger?.invoke("视觉描述缓存命中: " + cached.desc.take(100))
+                notifyVision(
+                    VisionOutcome(
+                        kind = VisionOutcome.KIND_HIT,
+                        latencyMs = cached.latencyMs,
+                        promptTokens = cached.promptTokens,
+                        completionTokens = cached.completionTokens,
+                        descChars = cached.desc.length,
+                    )
+                )
+                return cached.desc
+            }
+        }
+
+        val startedAt = System.currentTimeMillis()
+        val result: VisionDescResult? = try {
+            if (describer is DetailedImageDescriber) {
+                describer.describeDetailed(path, settings.vision)
             } else {
-                logger?.invoke("视觉识别成功: " + desc.take(100))
-                desc
+                // 旧式 ImageDescriber（含测试 lambda）：引擎自行计时，用量记 0
+                describer.describe(path, settings.vision)?.takeIf { it.isNotBlank() }?.let {
+                    VisionDescResult(it, System.currentTimeMillis() - startedAt)
+                }
             }
         } catch (e: Exception) {
             logger?.invoke("视觉识别异常: " + (e.message ?: "unknown"))
             null
         }
+        val elapsed = System.currentTimeMillis() - startedAt
+        if (result == null || result.description.isBlank()) {
+            logger?.invoke("视觉识别失败（回落占位）")
+            notifyVision(VisionOutcome(kind = VisionOutcome.KIND_FAIL, latencyMs = elapsed))
+            return null
+        }
+        val latency = if (result.latencyMs > 0L) result.latencyMs else elapsed
+        logger?.invoke("视觉识别成功: " + result.description.take(100))
+        notifyVision(
+            VisionOutcome(
+                kind = VisionOutcome.KIND_MISS,
+                latencyMs = latency,
+                promptTokens = result.promptTokens,
+                completionTokens = result.completionTokens,
+                descChars = result.description.length,
+            )
+        )
+        // 只缓存成功且非空的描述（失败不缓存）
+        if (visionCache != null && cacheKey != null) {
+            try {
+                visionCache.put(cacheKey, provider, result, clock.now())
+            } catch (e: Exception) {
+                // 缓存写失败不影响本次识别
+            }
+        }
+        return result.description
+    }
+
+    /** C4.3：通知统计回调；回调自身异常不影响主流程 */
+    private fun notifyVision(outcome: VisionOutcome) {
+        try {
+            visionStats?.invoke(outcome)
+        } catch (e: Exception) {
+            // 统计失败不影响回复
+        }
+    }
+
+    /**
+     * C4.1 缓存 key：优先插件上报的 image_md5（表情包为资源 md5，跨消息稳定）；
+     * 缺失时退化为本地媒体文件内容的 SHA-256 前 32 hex（内容寻址）；都不可得返回 null（不缓存）。
+     */
+    private fun visionCacheKey(event: ChatEvent, path: String): String? {
+        val md5 = event.imageMd5?.trim()?.lowercase(Locale.ROOT)
+        if (!md5.isNullOrEmpty() && md5.length in 8..64) return md5
+        return try {
+            val file = File(path)
+            if (!file.isFile || file.length() <= 0L || file.length() > MAX_VISION_HASH_BYTES) return null
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buf = ByteArray(8192)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    if (n > 0) digest.update(buf, 0, n)
+                }
+            }
+            val sb = StringBuilder(32)
+            for (b in digest.digest()) {
+                sb.append(HEX_CHARS[(b.toInt() shr 4) and 0x0F]).append(HEX_CHARS[b.toInt() and 0x0F])
+                if (sb.length >= 32) break
+            }
+            sb.toString()
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private companion object {
+        val HEX_CHARS = "0123456789abcdef".toCharArray()
     }
 
     private fun clientFor(settings: AppSettings): LlmClient {
@@ -443,3 +563,6 @@ class AgentEngine(
 
 /** Phase C3：重发媒体单文件字节上限（base64 约 667K 字符，低于协议 700,000 上限） */
 private const val MAX_RESEND_BYTES = 500_000L
+
+/** C4.1：无 image_md5 时用文件内容哈希做缓存 key 的最大读取字节数（媒体缓存上限 1.2MB，留余量） */
+private const val MAX_VISION_HASH_BYTES = 1_500_000L
