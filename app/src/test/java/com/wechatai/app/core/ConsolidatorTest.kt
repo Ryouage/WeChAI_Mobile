@@ -9,7 +9,9 @@ import com.wechatai.app.core.config.ProviderConfig
 import com.wechatai.app.core.llm.HttpResponse
 import com.wechatai.app.core.memory.InMemoryAgentStore
 import com.wechatai.app.core.model.ChatEvent
+import com.wechatai.app.core.model.StoredMessage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -180,4 +182,79 @@ class ConsolidatorTest {
         }
         assertTrue(consolidator.shouldConsolidate("wxid_x", 3))
     }
+
+    // ---------- 测试缺口 8：巩固/反思阈值的边界与守卫（shouldReflect 此前无覆盖） ----------
+
+    @Test
+    fun shouldReflectRequiresEvolutionEnabledAndThreshold() {
+        val store = InMemoryAgentStore()
+        val consolidator = Consolidator(store, Clock { t0 }, smartTransport())
+
+        // 默认 0 轮：不反思
+        assertFalse("未达阈值时不应反思", consolidator.shouldReflect(settings()))
+
+        // 注意：阈值有下限 coerceAtLeast(3)，settings() 里配的 reflectionEveryTurns=2 实际按 3 生效
+        store.setMeta(Consolidator.KEY_TURNS, "2")
+        assertFalse("阈值下限为 3，2 轮不应反思", consolidator.shouldReflect(settings()))
+        store.setMeta(Consolidator.KEY_TURNS, "3")
+        assertTrue("达到（下限后的）阈值应反思", consolidator.shouldReflect(settings()))
+
+        // evolutionEnabled=false 时无论轮数多少都不反思
+        store.setMeta(Consolidator.KEY_TURNS, "999")
+        assertFalse("关闭人格演化后不得反思", consolidator.shouldReflect(settings().copy(agent = settings().agent.copy(evolutionEnabled = false))))
+    }
+
+    @Test
+    fun shouldReflectClampsThresholdToMinimumOfThree() {
+        val store = InMemoryAgentStore()
+        val consolidator = Consolidator(store, Clock { t0 }, smartTransport())
+        // reflectionEveryTurns=1 应被 coerceAtLeast(3) 兜住：2 轮时不反思、3 轮才反思
+        val tight = settings().copy(agent = settings().agent.copy(reflectionEveryTurns = 1))
+        store.setMeta(Consolidator.KEY_TURNS, "2")
+        assertFalse("阈值下限为 3，2 轮不应反思", consolidator.shouldReflect(tight))
+        store.setMeta(Consolidator.KEY_TURNS, "3")
+        assertTrue("3 轮应反思", consolidator.shouldReflect(tight))
+    }
+
+    @Test
+    fun shouldConsolidateRequiresAtLeastTwoMessagesEvenIfConfiguredLower() {
+        val store = InMemoryAgentStore()
+        val consolidator = Consolidator(store, Clock { t0 }, smartTransport())
+        store.appendMessages(
+            listOf(
+                StoredMessage(talker = "wxid_x", sender = "wxid_x", senderName = "李四", isSelf = false, text = "只有一条", createTime = t0),
+            )
+        )
+        // minMessages 配成 1/0 也应被 coerceAtLeast(2) 兜住
+        assertFalse("单条消息不应触发巩固（下限 2）", consolidator.shouldConsolidate("wxid_x", 1))
+        assertFalse(consolidator.shouldConsolidate("wxid_x", 0))
+
+        store.appendMessages(
+            listOf(StoredMessage(talker = "wxid_x", sender = "wxid_x", senderName = "李四", isSelf = false, text = "第二条", createTime = t0 + 1000L))
+        )
+        assertTrue("两条消息应触发巩固", consolidator.shouldConsolidate("wxid_x", 2))
+    }
+
+    @Test
+    fun shouldConsolidateCountsOnlyMessagesAfterLastMarker() {
+        val store = InMemoryAgentStore()
+        val consolidator = Consolidator(store, Clock { t0 }, smartTransport())
+        store.appendMessages(
+            (1..5).map {
+                StoredMessage(talker = "wxid_x", sender = "wxid_x", senderName = "李四", isSelf = false, text = "旧消息" + it, createTime = t0 + it)
+            }
+        )
+        store.setMeta(Consolidator.lastKey("wxid_x"), (t0 + 5).toString())
+        assertFalse("游标之后没有新消息时不应巩固", consolidator.shouldConsolidate("wxid_x", 2))
+
+        store.appendMessages(
+            (1..2).map {
+                StoredMessage(talker = "wxid_x", sender = "wxid_x", senderName = "李四", isSelf = false, text = "新消息" + it, createTime = t0 + 10 + it)
+            }
+        )
+        assertTrue("游标之后达到阈值应巩固", consolidator.shouldConsolidate("wxid_x", 2))
+        assertEquals("last_consolidated_ 键名契约", "last_consolidated_wxid_x", Consolidator.lastKey("wxid_x"))
+    }
+
+    private val t0 = 1_700_000_000_000L
 }

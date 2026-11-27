@@ -927,6 +927,132 @@ class AgentEngineTest {
         engine.handleEvent(event("third"), settings())
         assertNull("超过 24h 节流窗口后清理过期键", store.meta(KvRetention.SEEN_EVENT_PREFIX + "evt-old"))
     }
+
+    // ---------- 测试缺口 4：visionCacheKey 边界（md5 长度 7/65、非 hex、超大文件跳过哈希） ----------
+
+    /** 记录所有写入 key 的缓存（用于断言「没有可用的 key 时不缓存」） */
+    private class RecordingCache {
+        val puts = ArrayList<String>()
+        val cache: VisionDescCache = VisionDescCache(object : VisionDescStore {
+            override fun get(key: String): String? = null
+            override fun put(key: String, value: String) {
+                puts.add(key)
+            }
+        })
+    }
+
+    @Test
+    fun visionCacheKeyRejectsTooShortOrTooLongMd5AndFallsBackToFileHash() {
+        val rec = RecordingCache()
+        val describer = FakeDetailedDescriber(VisionDescResult("边界描述", 3L))
+        val engine = AgentEngine(
+            store = InMemoryAgentStore(), clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
+            visionDescriber = describer, visionCache = rec.cache,
+        )
+        val (path, file) = tempJpegFile()
+        try {
+            // md5 长度 7（< 8）：不可作缓存 key → 退化为文件内容 SHA-256
+            engine.handleEvent(imageEventWithMd5("1234567").copy(eventId = "evt-md5short-" + System.nanoTime(), mediaPath = path), visionSettings())
+            assertEquals(1, describer.calls)
+            assertTrue("长度 7 的 md5 不得作为 key", rec.puts.none { it == "vision_desc_1234567" })
+            assertTrue("应退化为文件哈希 key", rec.puts.any { it == "vision_desc_" + sha256Hex32(file) })
+
+            // md5 长度 65（> 64）：同样拒绝
+            val long65 = "a".repeat(65)
+            engine.handleEvent(imageEventWithMd5(long65).copy(eventId = "evt-md5long-" + System.nanoTime(), mediaPath = path), visionSettings())
+            assertTrue("长度 65 的 md5 不得作为 key", rec.puts.none { it == "vision_desc_" + long65 })
+
+            // 严格边界：长度 8 与 64 都应接受（走 md5 分支，不再用文件哈希）
+            val md8 = "abcdef12"
+            engine.handleEvent(imageEventWithMd5(md8).copy(eventId = "evt-md8-" + System.nanoTime(), mediaPath = path), visionSettings())
+            assertTrue("长度 8 的 md5 应被接受", rec.puts.any { it == "vision_desc_" + md8 })
+            val md64 = "b".repeat(64)
+            engine.handleEvent(imageEventWithMd5(md64).copy(eventId = "evt-md64-" + System.nanoTime(), mediaPath = path), visionSettings())
+            assertTrue("长度 64 的 md5 应被接受", rec.puts.any { it == "vision_desc_" + md64 })
+        } finally {
+            Files.deleteIfExists(file.toPath())
+        }
+    }
+
+    @Test
+    fun visionCacheKeyLowercasesAndTrimsMd5() {
+        val store = InMemoryAgentStore()
+        val cache = visionCacheOf(store)
+        val describer = FakeDetailedDescriber(VisionDescResult("大小写描述", 1L))
+        val engine = AgentEngine(
+            store = store, clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
+            visionDescriber = describer, visionCache = cache,
+        )
+        // 大写 + 首尾空白：应归一化为小写后作为 key
+        engine.handleEvent(imageEventWithMd5("  ABCDEF12ABCDEF12  "), visionSettings())
+        assertEquals(1, describer.calls)
+        assertNotNull("key 应被 trim + 小写", store.meta("vision_desc_abcdef12abcdef12"))
+        // 同一内容换大小写再发一次 → 命中缓存，不再调 API
+        engine.handleEvent(imageEventWithMd5("abcdef12abcdef12"), visionSettings())
+        assertEquals("归一化后应命中缓存", 1, describer.calls)
+    }
+
+    @Test
+    fun visionCacheKeySkipsHashingForOversizedFile() {
+        val rec = RecordingCache()
+        val describer = FakeDetailedDescriber(VisionDescResult("超大文件描述", 1L))
+        val engine = AgentEngine(
+            store = InMemoryAgentStore(), clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
+            visionDescriber = describer, visionCache = rec.cache,
+        )
+        val big = Files.createTempFile("wcai-big-", ".jpg")
+        try {
+            val chunk = ByteArray(1 shl 20) // 1MB
+            Files.newOutputStream(big).use { out ->
+                out.write(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()))
+                out.write(chunk)
+                out.write(chunk)
+            }
+            assertTrue("测试文件应大于 1.5MB", Files.size(big) > 1_500_000L)
+            val ev = imageEvent().copy(
+                eventId = "evt-bigfile-" + System.nanoTime(),
+                mediaPath = big.toAbsolutePath().toString(),
+                imageMd5 = null,
+            )
+            engine.handleEvent(ev, visionSettings())
+            assertEquals("超大文件仍应识别（只是不可缓存）", 1, describer.calls)
+            assertTrue("超过哈希上限且无 md5 时不得写入缓存", rec.puts.isEmpty())
+        } finally {
+            Files.deleteIfExists(big)
+        }
+    }
+
+    @Test
+    fun visionCacheKeyIgnoresNonHexMd5ButStillUsesItAsKey() {
+        // 现状语义记录：key 校验只限长度 8..64，不校验字符集（非 hex 字符串同样会被当作 key）。
+        // 这里显式锁定该行为，避免未来改动无意改变缓存命中范围。
+        val rec = RecordingCache()
+        val engine = AgentEngine(
+            store = InMemoryAgentStore(), clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
+            visionDescriber = FakeDetailedDescriber(VisionDescResult("非hex描述", 1L)), visionCache = rec.cache,
+        )
+        engine.handleEvent(imageEventWithMd5("zzzz-not-hex-key"), visionSettings())
+        assertTrue("长度合规的非 hex 串仍作为 key（现状语义）", rec.puts.any { it == "vision_desc_zzzz-not-hex-key" })
+    }
+
+    private fun sha256Hex32(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(8192)
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                if (n > 0) digest.update(buf, 0, n)
+            }
+        }
+        val sb = StringBuilder()
+        for (b in digest.digest()) {
+            sb.append(String.format("%02x", b))
+            if (sb.length >= 32) break
+        }
+        return sb.toString()
+    }
 }
+
 
 

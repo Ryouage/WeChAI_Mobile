@@ -8,6 +8,7 @@ import com.wechatai.app.core.agent.VisionOutcome
 import com.wechatai.app.core.bridge.HttpRequest
 import com.wechatai.app.core.bridge.HttpResponseData
 import com.wechatai.app.core.bridge.LocalHttpServer
+import com.wechatai.app.core.bridge.RateLimiter
 import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.llm.UrlConnectionTransport
 import com.wechatai.app.core.media.CachedMedia
@@ -123,7 +124,7 @@ class AppContainer(val context: Context) {
     private val logs = ArrayDeque<LogEntry>()
     private val logLock = Any()
     private val contactLocks = ConcurrentHashMap<String, Any>()
-    private val eventRate = ConcurrentHashMap<String, ArrayDeque<Long>>()
+    private val rateLimiter = RateLimiter()
 
     private var http: LocalHttpServer? = null
 
@@ -177,18 +178,9 @@ class AppContainer(val context: Context) {
 
     fun contactLock(talker: String): Any = contactLocks.getOrPut(talker) { Any() }
 
-    /** 服务端限频：每分钟每会话最大次数 */
-    fun allowRate(talker: String, maxPerMin: Int): Boolean {
-        if (maxPerMin <= 0) return true
-        val now = System.currentTimeMillis()
-        val queue = eventRate.getOrPut(talker) { ArrayDeque() }
-        synchronized(queue) {
-            while (queue.isNotEmpty() && queue.first < now - 60_000) queue.removeFirst()
-            if (queue.size >= maxPerMin) return false
-            queue.addLast(now)
-            return true
-        }
-    }
+    /** 服务端限频：每分钟每会话最大次数（实现见 RateLimiter，便于并发/窗口单测） */
+    fun allowRate(talker: String, maxPerMin: Int): Boolean =
+        rateLimiter.allow(talker, maxPerMin, System.currentTimeMillis())
 
     fun handlePluginEvent(eventJson: JSONObject): JSONObject = BridgeController(this).handlePluginEvent(eventJson)
 
