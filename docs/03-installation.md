@@ -27,33 +27,33 @@
 
 ## 2. 安装 App
 
-> 当前交付版本：**App 1.3.0（versionCode 6，debug）/ 插件 1.3.2**；桥接协议仍为 **v1**（Phase B/C1/C3 新增字段全部可选，向后兼容）。
-> App 1.3.0 支持 Phase B（图片消息本地缩略图 Base64 上报、私有媒体缓存、视觉两段式识别与失败降级）、**Phase C1「表情包语义」**（插件从原始 XML 解析表情 `md5`/`cdnurl` 上报，App 仅对白名单腾讯 CDN 下载表情图片 → 私有缓存 → 视觉模型识别图案含义 → 主模型自然回应；下载/识别失败回落占位；插件全程不下载、不联网、不调用 WA `downloadImg`）与 **Phase C3「AI 主动重发媒体」**：用户明确要求「再发一遍/重发刚才那张图或表情」时，App 把本会话最近一次缓存的图片/表情随回复 `reply.media` 下发给插件，插件写缓存后调用 WA `sendImage` 再发一次（一次最多 1 张、源文件 ≤500KB；失败只记日志、不影响文字回复）。
-> 历史产物仍保留：App 1.0.1 / 1.1.0 / 1.1.1 / 1.2.0，插件 1.0.8 / 1.1.2 / 1.2.3（Phase A/B/C1 验收记录见 `docs/06-testing.md` §10/§11/§12）；C1 的插件 1.2.1/1.2.2、C3 的插件 1.3.0/1.3.1 为开发中间版本，**最终交付为 App 1.3.0 + 插件 1.3.2**。
+> 当前交付版本：**App 1.4.0（versionCode 7，debug）/ 插件 1.3.2**；桥接协议仍为 **v1**（Phase B/C1/C3 新增字段全部可选，Phase C4.1/C4.3 未新增协议字段，向后兼容）。
+> App 1.4.0 支持 Phase B（图片消息本地缩略图 Base64 上报、私有媒体缓存、视觉两段式识别与失败降级）、**Phase C1「表情包语义」**（插件从原始 XML 解析表情 `md5`/`cdnurl` 上报，App 仅对白名单腾讯 CDN 下载表情图片 → 私有缓存 → 视觉模型识别图案含义 → 主模型自然回应；下载/识别失败回落占位；插件全程不下载、不联网、不调用 WA `downloadImg`）与 **Phase C3「AI 主动重发媒体」**：用户明确要求「再发一遍/重发刚才那张图或表情」时，App 把本会话最近一次缓存的图片/表情随回复 `reply.media` 下发给插件，插件写缓存后调用 WA `sendImage` 再发一次（一次最多 1 张、源文件 ≤500KB；失败只记日志、不影响文字回复）。App 1.4.0 另新增 **Phase C4.1「视觉描述缓存」与 C4.3「成本/延迟统计」**：按 `image_md5`（缺失时用本地文件内容 SHA-256）把视觉识别结果缓存到 DB `kv`（key `vision_desc_*`，含 provider/model/耗时/token/时间；换 provider/model/BaseURL 自动失效；命中不调视觉 API、失败不缓存），并在 `/v1/debug/state.vision` 暴露 requests/cache_hits/api_calls/failures/latency/tokens 统计；**DB 仍为 v1，插件零改动**。
+> 历史产物仍保留：App 1.0.1 / 1.1.0 / 1.1.1 / 1.2.0，插件 1.0.8 / 1.1.2 / 1.2.3（Phase A/B/C1 验收记录见 `docs/06-testing.md` §10/§11/§12）；C1 的插件 1.2.1/1.2.2、C3 的插件 1.3.0/1.3.1 为开发中间版本，**最终交付为 App 1.4.0 + 插件 1.3.2**。
 
 ```bash
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 # 或使用交付物：
-adb install -r dist/WeChatAI-App-1.3.0-debug.apk
+adb install -r dist/WeChatAI-App-1.4.0-debug.apk
 ```
 
 ### 2.1 交付物与 sha256 校验
 
 | 交付物 | sha256 |
 |---|---|
-| `dist/WeChatAI-App-1.3.0-debug.apk` | `56ba67533a14f51d8ea16549cb37d98b08db2005915d7aa0cfc6651716bf645b` |
+| `dist/WeChatAI-App-1.4.0-debug.apk` | `fb1ceeeaa573cf61434ced4614d2c2e6a5739fd2bb37e2414febb04a8b8f005b` |
 | `dist/WeChatAI-Plugin-1.3.2.zip` | `b82e43787108906868cb5933fa5fc45c47329c2b925e81383f2a05a5ba33e29f` |
 
 ```bash
 # Git Bash / Linux / macOS
-sha256sum dist/WeChatAI-App-1.3.0-debug.apk dist/WeChatAI-Plugin-1.3.2.zip
+sha256sum dist/WeChatAI-App-1.4.0-debug.apk dist/WeChatAI-Plugin-1.3.2.zip
 # Windows PowerShell
-Get-FileHash dist\WeChatAI-App-1.3.0-debug.apk -Algorithm SHA256
+Get-FileHash dist\WeChatAI-App-1.4.0-debug.apk -Algorithm SHA256
 ```
 
 > 校验值不一致时不要安装/部署。历史交付物（App 1.0.1 / 1.1.0 / 1.1.1 / 1.2.0、插件 1.0.8 / 1.1.2 / 1.2.3）仍在 `dist/`，其 sha256 见 git 历史和 `docs/06-testing.md` §10/§11/§12。
 >
-> 关于插件内置副本：**App 1.3.0 交付版 APK 的 assets 内置插件副本与 `dist/` 最终交付 zip 已对齐为同一版本 1.3.2**（APK 已在插件定版后重新构建），一键部署（§3 方式 A）与 zip/手动部署（方式 B/C）效果一致。
+> 关于插件内置副本：**App 1.4.0 交付版 APK 的 assets 内置插件副本仍为 1.3.2**（C4.1/C4.3 未改插件），与 `dist/WeChatAI-Plugin-1.3.2.zip` 一致；一键部署（§3 方式 A）与 zip/手动部署（方式 B/C）效果一致。
 
 首次打开 App 后：
 
@@ -121,7 +121,7 @@ bash tools/check_target.sh
 目标设备连接 adb 后，可运行：
 
 ```bash
-bash tools/install_on_target.sh   # 安装 App 1.3.0 并推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.3.0-debug.apk）
+bash tools/install_on_target.sh   # 安装 App 1.4.0 并推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.4.0-debug.apk）
 # 若脚本内置默认 APK 变量仍指向旧版本，用 APK=... 覆盖即可
 ```
 
@@ -139,7 +139,7 @@ bash tools/install_on_target.sh   # 安装 App 1.3.0 并推送插件（脚本默
 | 限频 | 每会话每分钟最多回复次数（App 与插件双重限频） |
 | 会话暂停 | 微信会话列表长按 →「WeChatAI 会话开关」；或发送 `/ai mute` |
 
-### 5.1 图片 / 表情包消息与媒体重发（Phase B + C1 + C3：插件 v1.3.2 + App 1.3.0）
+### 5.1 图片 / 表情包消息与媒体重发、视觉缓存（Phase B + C1 + C3 + C4.1/C4.3：插件 v1.3.2 + App 1.4.0）
 
 | 消息 | 是否触发 | 当前行为 |
 |---|---|---|
@@ -157,7 +157,7 @@ bash tools/install_on_target.sh   # 安装 App 1.3.0 并推送插件（脚本默
 - **视觉两段式（图片与表情包都适用）**：视觉已配置（启用+同意+provider 完整）时，App 读本地图片 → 视觉模型生成客观描述（提示词要求只描述看到的、不确定就说不确定）→ 描述注入主模型系统提示词，并同时附在当前消息文本（`[图片]（图片内容：…）` / `[表情包]（图片内容：…）`）；主模型仍用原 provider 与人格回复。任何失败（未配置/文件缺失/下载失败/HTTP 错误/空描述）回落 Phase A 占位提示词（"看不到画面/不要编造"文案不变）。
 - **触发后仍受静默时段、限频、会话静音、去重约束**；图片/表情包仍以占位文本写 L0、不进入 L1 记忆提取，视觉描述不落库。
 - **隐私**：表情包下载是**设备直接向腾讯 CDN 取图**（不经第三方视觉 API）；视觉识别仍受「启用视觉」+「同意上传图片」双开关约束，未同意不会上传任何图片。
-- **AI 主动重发最近媒体（Phase C3，App 1.3.0 + 插件 1.3.2）**：App 成功缓存图片/表情后，把本会话最近一次媒体的指针（路径/kind/mime/md5/时间，不含字节）写入 DB `kv` 的 `media_last_<talker>`。用户明确要求重发时，系统提示词要求模型在 reply JSON 输出 `resend_last_media: true`；App 命中且本地缓存文件有效（`isFile`、0 < size ≤ 500KB）就把该文件 Base64 编入回复 `reply.media`（最多 1 项）。**意图兜底**：模型漏输出标记、但用户文本含「再发/重发/复读/再来一次/再来一张」时，App 也会自动附加最近媒体（日志 `命中重发意图（模型未加标记，兜底附加媒体）`）。插件（v1.3.2）解析 `reply.media` → Base64 解码写插件 `cacheDir/wcai_send_<md5>.<ext>`（b64 ≤900,000 字符、解码后 ≤700,000 字节）→ 调用 WA `sendImage(talker, path)`；**文字先发，间隔 300ms 再发媒体**，一次最多 1 张。
+- **AI 主动重发最近媒体（Phase C3，App 1.3.0+（当前 1.4.0）+ 插件 1.3.2）**：App 成功缓存图片/表情后，把本会话最近一次媒体的指针（路径/kind/mime/md5/时间，不含字节）写入 DB `kv` 的 `media_last_<talker>`。用户明确要求重发时，系统提示词要求模型在 reply JSON 输出 `resend_last_media: true`；App 命中且本地缓存文件有效（`isFile`、0 < size ≤ 500KB）就把该文件 Base64 编入回复 `reply.media`（最多 1 项）。**意图兜底**：模型漏输出标记、但用户文本含「再发/重发/复读/再来一次/再来一张」时，App 也会自动附加最近媒体（日志 `命中重发意图（模型未加标记，兜底附加媒体）`）。插件（v1.3.2）解析 `reply.media` → Base64 解码写插件 `cacheDir/wcai_send_<md5>.<ext>`（b64 ≤900,000 字符、解码后 ≤700,000 字节）→ 调用 WA `sendImage(talker, path)`；**文字先发，间隔 300ms 再发媒体**，一次最多 1 张。
 - **重发只限本会话最近一张**：只重发当前会话最近一次成功缓存的图片/表情；`cache/media/` 被 trim（40 文件/32MB）或系统清理后无法重发，回落纯文字；不会重发未缓存或更早的历史媒体。重发内容来自本机私有缓存，不经第三方、不新增上传渠道。插件写文件/`sendImage` 失败只记日志、**不重试、不影响文字回复**；trace 埋点保留但默认关闭（`config.prop` 的 `wcai_trace_enabled=false`），开启会增加 sdcard I/O。
 - **插件大响应修复（v1.3.2）**：`Http.java` 原实现对 HTTP 响应逐字符解释执行，遇到约 188KB 的含媒体响应会卡死 worker（真实微信侧表现为完全不回复）；v1.3.2 改为分块字节读取（局部 `byte[16KB]`）+ 一次性 UTF-8 解码，188,439 字节响应约 90ms 读完，4MB 上限不变。
 
@@ -187,7 +187,8 @@ bash tools/install_on_target.sh   # 安装 App 1.3.0 并推送插件（脚本默
 - **历史消息里的图片仍显示占位**：Phase B/C1 媒体不落库（DB v1），只有当前轮处理的图片/表情包会进入视觉识别；历史图片/表情包消息仍以 `[图片]`/`[表情包]` 占位参与上下文，这是已知限制（见 `docs/07-limitations.md` §4.1/§4.2）。
 - **表情包 AI 没描述图案/只回了句话**：先确认插件日志有 `[EMOJI] rawLen=... md5=... urlLen=... urlHost=...`（说明插件已解析到表情 md5/cdnurl），再看 App 日志是否有 `表情包缓存成功: ...` 与 `/v1/debug/state.media.last_ok=true`。若出现 `表情包缓存失败（回落占位）`，常见原因：cdnurl 过期/失效、CDN 域名不在白名单、下载超时（4s/6s）、超过 1.2MB、或当前网络不可达；视觉未同时开启「启用视觉」+「同意上传图片」也会回落占位。以上都属设计内降级，不影响文字回复。
 - **表情包会下载/上传吗**：仅表情包允许 App 按白名单腾讯 CDN 直链下载到本机私有缓存（图片消息的 CDN key 永不下载），下载不经过第三方；只有视觉双开关打开时，本地图片才会上传到你配置的视觉 API；日志不打印完整 URL/Key。
-- **说了「再发一遍」但没收到图/表情**：先确认版本（App 1.3.0 + 插件 1.3.2）；只有**本会话最近一次成功缓存**的图片/表情才能重发，缓存从未成功、被 trim（40 文件/32MB）或系统清理时只能退回文字。模型漏输出标记时 App 会按关键词兜底，日志出现 `命中重发意图（模型未加标记，兜底附加媒体）` 即表示已尝试附加；插件成功日志为 `已重发媒体: wcai_send_<md5>.<ext> · N B · kind=emoji`，失败只记日志、不重试，不影响已发送的文字。若插件仍为旧版（≤1.2.3）会忽略 `reply.media`，只会发文字，需升级插件。
+- **视觉描述缓存（App 1.4.0，C4.1）**：同一图片/表情再次出现（同 `image_md5` 或同本地文件内容）时不会再次调用视觉 API，App 日志出现 `视觉描述缓存命中: …`；缓存存在 App 私有 DB `kv`（key `vision_desc_*`，含 provider/model/耗时/token/时间），DB 仍为 v1；换视觉模型/服务商/BaseURL 后自动重新识别。`/v1/debug/state.vision` 可查看 `requests/cache_hits/api_calls/failures/latency_ms_total/prompt_tokens/completion_tokens`，App 重启后计数清零（缓存不受影响）。
+- **说了「再发一遍」但没收到图/表情**：先确认版本（App 1.4.0 + 插件 1.3.2）；只有**本会话最近一次成功缓存**的图片/表情才能重发，缓存从未成功、被 trim（40 文件/32MB）或系统清理时只能退回文字。模型漏输出标记时 App 会按关键词兜底，日志出现 `命中重发意图（模型未加标记，兜底附加媒体）` 即表示已尝试附加；插件成功日志为 `已重发媒体: wcai_send_<md5>.<ext> · N B · kind=emoji`，失败只记日志、不重试，不影响已发送的文字。若插件仍为旧版（≤1.2.3）会忽略 `reply.media`，只会发文字，需升级插件。
 - **能重发几次/多大**：一次回复最多重发 **1 张**；每次用户明确要求都可以再发，但始终是本会话最近一次缓存的**同一张**媒体（不会翻更早的历史媒体）。上限：App 侧源文件 ≤500KB；插件侧 b64 ≤900,000 字符且 Base64 解码后 ≤700,000 字节，超限跳过（文字照发）。
 - **重发会重新上传/下载吗**：不会。重发直接读取 App 私有 `cache/media/` 里的原缓存文件字节，不联网、不重新下载、不经过第三方视觉 API，也不新增隐私暴露面。
 - **图片/视觉相关费用**：视觉请求会计入你配置的视觉 API 账单；单张图约 1~5 秒（deepseek-flash 有 reasoning），可在 App 中关闭「启用视觉」随时回到占位模式。

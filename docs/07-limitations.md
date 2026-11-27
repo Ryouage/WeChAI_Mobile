@@ -5,7 +5,7 @@
 - **目标设备已具备 root + Zygisk**，可安装 LSPosed + WAuxiliary，插件即可注入微信进程。
 - 本项目联调阶段使用的临时设备（HONOR EBG-AN10，无 root）**仅用于 App 侧与协议验证，不作为目标环境参考**。
 - 已完成验证：App 真机安装运行、App 桥接与 LLM 链路、工具调用、记忆巩固、人格演化、插件 JVM 仿真（Mock WA API）、插件与真实 App 的协议联调、Phase A 图片/表情包占位、Phase B 图片传输与视觉模型、Phase C1 表情包语义、Phase C3 AI 主动重发最近媒体（2026-11-26 真机验收，记录见 `docs/06-testing.md` §10/§11/§12/§13）。
-- **目标设备已部署并通过验收**（OnePlus PJZ110 / Android 17 / KernelSU / Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7 已注入；App 1.3.0 / 插件 1.3.2）。后续微信/WAuxiliary 升级后的验收步骤见 `docs/06-testing.md` §5。
+- **目标设备已部署并通过验收**（OnePlus PJZ110 / Android 17 / KernelSU / Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7 已注入；App 1.4.0 / 插件 1.3.2，C4.1/C4.3 未改插件）。后续微信/WAuxiliary 升级后的验收步骤见 `docs/06-testing.md` §5。
 - 前台服务类型：为兼容 ColorOS 应用速冻，实测采用 dataSync（targetSdk 34 不触发 Android 15+ 的 6 小时限制）；页大小 4KB，无 16KB 对齐问题。
 - **ColorOS/OnePlus 必须把 WeChatAI 电池管理设为「完全允许后台行为」**，否则系统"应用速冻"会冻结 App，插件桥接超时、无法自动回复；广播/startService 唤醒实测无效，不能替代系统白名单。
 
@@ -37,7 +37,7 @@
 
 - **通道现状**：插件图片消息时读取微信本地已解密的缩略图（`THUMBNAIL_DIRPATH://th_<hash>` → `MicroMsg/<账号hash>/image2/<hash前2位>/<hash第3-4位>/th_<hash>`），校验 JPEG/PNG/GIF 魔数后 Base64 上报 `image_b64`（原始文件 ≤900KB）；App 解码后 ≤1.2MB 才落盘 `cache/media/` 并得到 `media_path`。全程**不调用 WA `downloadImg`**（同步调用会永久阻塞、后台线程会卡在 BeanShell 解释器锁，Phase A 已实测），不联网、不新增线程。
 - **图片消息的 image_url 是 CDN key 不是 URL**：真机 XML 里 `cdnbigimgurl`/`cdnmidimgurl` 是新版 CDN key（形如 `305f0201...`），`getBigImgUrl()`/`getMidImgUrl()` 返回该 key；App **永不 HTTP 下载**。AES 解密方案（AES-128-ECB/PKCS7，key=32hex aeskey）本阶段**未走通**（无可用密文样本），App 对 `image_url`/`image_key` 仅解析保存备用。（**表情包消息的 `image_url` 语义不同：是清洗后的可下载 cdnurl 直链，见 §4.2。**）
-- **原图 wxgf 不解码**：微信原图 `<md5>.jpg` 实测是 wxgf 私有容器（38 字节头 + 标准 HEVC Annex-B：VPS/SPS/PPS/IDR），本阶段不做解码；视觉只用缩略图。Phase C2 可用 HEVC 解码器出原图。
+- **原图 wxgf 不解码（Phase C2 暂停，2026-11-27 实验结论）**：微信原图是 wxgf 容器（`"wxgf"` 魔数 + 可变长头 + 标准 HEVC Annex-B：VPS/SPS/PPS/IDR；实测头部 29/34/38/42B 及带 ICC 的 607/613/697B 变体），本阶段不解码，视觉只用缩略图。**0 号实验（3 轮真机）证明：原图只在设备使用者点开大图时由微信瞬时落盘（第三轮焦点切到 ImageGalleryUI 与文件 mtime 相差 <0.5s），未查看时不会出现、也不会后台自动下载；插件收图后 <1s 即处理事件，因此事件处理时原图必然不存在**，C2「原图优先」对当前消息不可行。另修正路径假设：原图在 `image2/<缩略图 hash>/<缩略图 hash>.jpg`（`th_` 前缀去掉），不是 `<image_md5>.jpg`。若未来做「原图回补」（插件后续事件/idle tick 发现原图后发可选补充事件、App 静默升级缓存），可再启用 HEVC 解码；届时注意同刻还会生成 `th_<hash>hd` 普通 JPEG（约缩略图 3× 线性尺寸）可作解码失败降级。详见 `docs/06-testing.md` §15。
 - **缩略图清晰度有限**：th_<hash> 是已解密 JPEG，约 120~180px；大图场景、密集文字截图、远景细节识别质量受限，可能只识别主体/风格/颜色。描述由视觉模型生成，仍可能不准确。
 - **依赖微信已缓存缩略图**：聊天会话中收到图片时一般已有缩略图；若聊天记录被清理、图片被系统清理、或缩略图尚未落盘，插件找不到文件 → 不带 `image_b64` → App 回落占位（不报错）。插件侧最多 6 次×250ms 重试，失败只记 trace。
 - **媒体不落库**：DB 仍为 schema v1，`media_path` 不写入 SQLite；历史图片消息仍只有占位文本，重启后提问历史图片模型看不到画面（缓存文件也可能被系统清理）。缓存目录 `cache/media/` 约 40 文件 / 32MB 上限，超过自动删旧。
@@ -70,6 +70,15 @@
 - **trace / I/O**：C3 插件 trace 埋点（`resp media n=…`、`media decoded len=…`、`media file=…`、`media sendImage ok`）保留但默认关闭（`config.prop` 的 `wcai_trace_enabled=false`），开启会增加 sdcard I/O。
 - **已知取舍**：插件 1.3.0/1.3.1（C3 开发中间版本）未保留 zip；重发只覆盖图片/表情包，不含语音/文件/视频。
 
+### 4.4 视觉描述缓存与成本统计（Phase C4.1/C4.3 现状与限制）
+
+- **缓存无 TTL/无条数上限**：`vision_desc_<内容标识>` 写入 App 私有 DB `kv`，按图片数量增长（每条约 0.5~1KB 描述+元信息）；手动「清空数据」会清空。图片内容寻址（md5/文件哈希），同一内容不会重复写多份。
+- **`image_md5` 稳定性取决于微信**：实测同一图片再次发送可能得到不同 `image_md5`（微信侧重新加密/压缩），此时缓存不命中；收益主要来自**同一内容重复出现**（如插件重试/重复投递、跨会话转发相同资源）与**表情包资源 md5 稳定**的场景。无 md5 时用本地缓存文件 SHA-256 前 32 hex 兜底，同样受缩略图字节差异影响。
+- **换 provider/model/BaseURL 自动失效**：缓存值记录了 provider 类型/BaseURL/model，与当前视觉配置不一致时视为 miss 并重新识别；API Key 变更不影响命中（同一模型服务）。
+- **统计为内存计数**：`/v1/debug/state.vision` 的 requests/cache_hits/api_calls/failures/latency/tokens 在 App 重启后清零（缓存条目仍保留）；只统计真实 API 调用耗时与 token，缓存命中不计入。
+- **描述明文存储**：缓存 value 中描述为明文，仅存于 App 私有 DB；debug 接口只输出统计数字，不输出描述全文；不新增任何上传/联网路径，隐私仍由视觉双开关控制。
+- **失败路径不变**：缓存读/写异常、描述损坏/为空、provider 不匹配均静默回落为「重新识别」或占位提示词，不影响回复。
+
 ## 5. 记忆与人格
 
 - 记忆提取/摘要/态度/反思全部依赖 LLM 输出 JSON；模型能力弱时质量下降（会跳过而非写坏数据）。
@@ -92,10 +101,11 @@
   - **表情包（Phase C1）**：App 仅对表情包、仅按白名单腾讯 CDN 域名下载图片到本机私有缓存（不经第三方）；是否上传视觉 API 仍由「启用视觉」+「同意上传图片」双开关决定。插件日志与 App 日志均不打印完整 `cdnurl`（含 filekey）或 `image_key`，只记录 md5/长度/host。
 - 插件 B1/C1 只读取微信私有目录中已解密的缩略图文件或消息 XML 字符串，不抓取原图、不解密、不做额外持久化；表情包由 App 按白名单 CDN 下载；App 媒体缓存位于应用私有 `cacheDir`（非外部存储、非备份）。
 - **重发媒体（Phase C3）**：只重发**本会话最近一次**已缓存的图片/表情，不重发未缓存/更早历史媒体、不跨会话；内容来自 App 私有缓存，不联网、不经过第三方；插件发送失败只记日志、不重试，不影响文字回复。真机验收使用的临时 API Key（`sk-***` 占位）仅会话内填入设备，测试后已从设备清除，未写入仓库/文档/日志。
+- **视觉描述缓存（Phase C4.1）**：识别结果（文字描述 + provider/model/耗时/token/时间）缓存在 App 私有 DB `kv`，**不含图片字节**；缓存命中不发起任何网络请求；清空 App 数据会清空缓存；debug 接口只暴露统计数字、不输出描述全文。
 
 ## 7. 其他
 
 - 插件设置界面使用原生 Dialog，配置项较多时体验一般；完整配置建议在 App 中完成（视觉模型配置只在 App 侧）。
 - App 未做多用户/多微信账号隔离（以 talker 维度存储，单账号使用）。
 - 本仓库为个人自用项目，未上架应用商店；发布/分发前请自行补充隐私政策与合规声明。
-- 后续阶段（Phase C 剩余）：wxgf 原图解码（C2）、描述缓存/DB v2/历史重识别/成本控制（C4）、语音 ASR、文件文本提取。Phase C1「表情包语义」与 Phase C3「AI 主动重发媒体」已交付；release 打包/签名加固用户明确暂不启动。
+- 后续阶段：Phase C4.1「视觉描述缓存」与 C4.3「成本/延迟统计」已交付（2026-11-27）；Phase C2「wxgf 原图解码」经 0 号实验后**暂停**（原图仅用户查看后落盘、事件处理时不可得，见 §4.1）；Phase C4.2「媒体落库/DB v2」与 C4.4「历史媒体重识别」评估后再做（需 DB 迁移与旧数据兼容）；语音 ASR、文件文本提取未开始。release 打包/签名加固用户明确暂不启动。
