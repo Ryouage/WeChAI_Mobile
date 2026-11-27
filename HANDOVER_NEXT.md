@@ -2,7 +2,7 @@
 
 > 版本：**2026-11-27 13:55**（Phase A/B/C1/C3/C4.1/C4.3/C4.2/C4.4 已完成并真机验收；C2 经 0 号实验后暂停；App 1.5.0 / 插件 1.3.2；本文件为下一阶段交接）
 > 用途：新会话开发者 + 代码审查 agent 的**唯一入口文档**。先读完本文，再按 §1.2「必读文件」清单定点阅读；**不要遍历整个仓库**。
-> **新会话开场提示词：`docs/prompts/phase-c2-c4-dev.md`**（C2 的 0 号实验与 C4 全部 4 项已完成；C2 暂停结论见 §5.7/§7.2，下一步方向见 §7.2；release 暂缓）。历史提示词 `docs/prompts/phase-b-dev.md` 仅作参考。
+> **新会话开场提示词**：① 继续开发/接手 → 直接读本文（§9 检查清单 + §7.2 方向）；② **完整代码审查 → 用 `docs/prompts/code-review.md`**（整段复制给新对话，审查入口见 §10）。C2 的 0 号实验与 C4 全部 4 项已完成；C2 暂停结论见 §5.7/§7.2；release 暂缓。历史提示词 `docs/prompts/phase-c2-c4-dev.md`、`docs/prompts/phase-b-dev.md` 仅作参考。
 > 本文之外不需要读的材料：`app/build/`（构建产物）、`.gradle/`、`.kotlin/`、`toolchain/`、`reports/`（历史截图，gitignored）、`research/`、工作区根目录点文件、旧 `HANDOFF.md`（Phase A 之前的旧交接，已被本文取代）。
 
 ---
@@ -73,7 +73,7 @@
 
 ### 1.2 必读文件（按阅读顺序）
 
-1. `app/build.gradle.kts`（版本 1.4.0/versionCode 7、SDK、依赖、preBuild 同步插件 assets）
+1. `app/build.gradle.kts`（版本 1.5.0/versionCode 8、SDK、依赖、preBuild 同步插件 assets）
 2. `app/src/main/AndroidManifest.xml`（FGS、权限、WakeReceiver/WakeService、BootReceiver）
 3. `app/src/main/java/com/wechatai/app/core/model/Models.kt`（**ChatEvent 的 msgType/mediaPath/imageMd5/imageUrl/imageKey/imageB64/imageMime；ReplyMedia 与 AgentReply.media（C3）；StoredMessage 的 msgType/mediaPath/mediaMd5（C4.2 DB v2）**）
 4. `app/src/main/java/com/wechatai/app/core/bridge/BridgeJson.kt`（**协议解析：Phase B/C1 媒体可选字段与长度上限；C3 `replyResponse` 输出 `reply.media`**）
@@ -109,6 +109,7 @@
 34. `app/src/main/java/com/wechatai/app/data/DbMigrations.kt`（**C4.2 新增：DB 版本 + v1→v2 迁移 SQL 清单（纯 JVM 契约）**）
 35. `app/src/test/java/com/wechatai/app/core/MediaPersistenceTest.kt`（**C4.2 新增：6 项——StoredMessage 默认/内存 store 往返/messagesWithMedia 过滤排序/limit/迁移 SQL 契约/幂等**）
 36. `app/src/main/java/com/wechatai/app/core/memory/AgentStore.kt` + `InMemoryAgentStore.kt`（**C4.2：`messagesWithMedia(talker?, limit)` 查询（接口默认空实现，SQLite/内存均实现）**）
+37. `docs/prompts/code-review.md`（**完整代码审查提示词（新对话入口，见 §10）**）
 
 ### 1.3 App 其余文件的职责（无需全读）
 
@@ -370,7 +371,7 @@ python tools/e2e_test.py     # 33 项检查（含插件↔App 集成；**不含�
 
 ---
 
-## 5. Phase B/C1/C3/C4.1/C4.3 真机验收证据（2026-11-25 / 11-26 / 11-27）
+## 5. Phase B/C1/C3/C4 真机验收证据（2026-11-25 / 11-26 / 11-27）
 
 自动化基线：Phase B 时 App **63/63**、插件 **54/54**；Phase C1 后 App **83/83**、插件 **59/59**；Phase C3 后 App **97/97**、插件 **67/67**；Phase C4.1/C4.3 后 App 112/112；**Phase C4.2/C4.4 后 App 124/124、插件 67/67**（2026-11-27 复跑，详见 `docs/06-testing.md` §2/§3/§12/§13/§14/§16）。
 
@@ -644,7 +645,7 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 
 - 交付物：App **1.5.0**（debug，versionCode 8，DB v2）/ 插件 **1.3.2**（C4 系列未改插件），sha256 见 §3。
 - 文档已同步：`docs/02`（协议 v1 未变；C4 系列无协议变化）、`docs/03`（App 1.5.0 安装/新 sha256/DB v2 迁移提示/C4.2/C4.4 debug 接口/FAQ）、`docs/04`（§2 L0 媒体元信息、§6 数据管理 DB v2、§7 新增 C4.2/C4.4）、`docs/06`（**124/67**、§14 C4.1/C4.3、§15 C2 结论、**§16 C4.2/C4.4 验收**）、`docs/07`（§4.1 原图修正/C2 暂停、§4.4 视觉缓存、**§4.5 媒体落库/重识别限制**、§7 后续阶段）。`docs/prompts/phase-c2-c4-dev.md` 为历史任务提示词，当前状态以本文为准。
-- git：Phase C3 相关提交：`95cd20c`、`84d73e0`、`23b1900`、`fe04eb5`、`4736a7c`；C4.1/C4.3：`9af4cc3`、`2bfe8eb`、`4a36bc3`；C4.2/C4.4：本次 `feat(c42)` 代码提交 + `docs/dist` 提交（hash 见 `git log --oneline`；新会话先 `git status` 确认工作区干净）。
+- git：Phase C3：`95cd20c`、`84d73e0`、`23b1900`、`fe04eb5`、`4736a7c`；C4.1/C4.3：`9af4cc3`、`2bfe8eb`、`4a36bc3`；C4.2/C4.4：`c4067ab`（代码+单测）、`fe7337e`（文档+dist App 1.5.0）；本次交接/审查提示词提交紧随 `fe7337e`（见 `git log --oneline`；新会话先 `git status` 确认工作区干净）。
 - **交付遗留（非阻塞，后续处理）**：
   1. App 1.5.0 APK 的 assets 内置插件副本仍为 **1.3.2**（C4 系列未改插件）；一键部署与 zip 部署一致；
   2. `tools/install_on_target.sh` 内置默认 `APK` 已指向 `dist/WeChatAI-App-1.5.0-debug.apk`（如装旧版本用 `APK=...` 覆盖）；
@@ -667,4 +668,16 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 6. 插件：看 `plugin.log` 是否 `v1.3.2 已加载 · 构建 c3-media2` + 配置同步；改插件后按 §3 缓存坑重升版本重推（**C4.1/C4.3 未改插件**）。
 7. Mock：需要时 `python tools/mock_llm.py 19090` + `adb reverse tcp:19090 tcp:19090`；视觉/表情包联调用其视觉模式（`/__stats.vision`），C3 重发用其重发意图模式；**C4.1 缓存验证：同 md5 媒体事件注入两次 → `/__stats.vision` 只增 1、`state.vision.cache_hits` 增 1，App 日志 `视觉描述缓存命中: …`**。
 8. 真机图片/表情包/视觉/重发/**描述缓存**验收按 `docs/06-testing.md` §5.2 第 14~21 步、§11、§12、§13、**§14**；C3/C4 可用 Mock 验证，真实主模型/视觉需要用户提供临时 Key（填入设备，不写文件）。
-9. **新会话开场提示词见 `docs/prompts/phase-c2-c4-dev.md`**；当前状态：C2 0 号实验已完成（结论：**C2 暂停**，§5.7 / docs/06 §15）；**C4 四项全部交付**（C4.1 描述缓存、C4.2 媒体落库 DB v2、C4.3 成本统计、C4.4 历史媒体重识别，验收见 §5.6/§5.8）。下一步方向：语音 ASR、文件文本提取（§7.2 第 1/2 条）或用户指定任务；**不要按旧假设重启 C2**（如需重启先做「原图回补」设计并取得用户确认）。先输出阅读文件清单与计划，再改代码；每阶段跑单测/harness/真机验证并同步 docs 与本文。改动 C3 相关必须复跑相关验收 + App 124/harness 67；改动 C4 缓存/DB 相关必须复跑 `VisionDescCacheTest`/`AgentEngineTest`/`MediaPersistenceTest` + 真机 `/__stats.vision` 与 `/v1/debug/media/*` 验证。
+9. **新会话入口**：继续开发读本文（§9 检查清单 + §7.2 方向）；**完整代码审查用 `docs/prompts/code-review.md`（整段复制给新对话，详见 §10）**。当前状态：C2 0 号实验已完成（结论：**C2 暂停**，§5.7 / docs/06 §15）；**C4 四项全部交付**（C4.1 描述缓存、C4.2 媒体落库 DB v2、C4.3 成本统计、C4.4 历史媒体重识别，验收见 §5.6/§5.8）。下一步方向：语音 ASR、文件文本提取（§7.2 第 1/2 条）或用户指定任务；**不要按旧假设重启 C2**（如需重启先做「原图回补」设计并取得用户确认）。先输出阅读文件清单与计划，再改代码；每阶段跑单测/harness/真机验证并同步 docs 与本文。改动 C3 相关必须复跑相关验收 + App 124/harness 67；改动 C4 缓存/DB 相关必须复跑 `VisionDescCacheTest`/`AgentEngineTest`/`MediaPersistenceTest` + 真机 `/__stats.vision` 与 `/v1/debug/media/*` 验证。
+
+---
+
+## 10. 完整代码审查（新对话入口）
+
+对当前交付状态（App 1.5.0 / 插件 1.3.2 / 协议 v1 / DB v2 / 124+67 测试）做一次**只读、可执行**的完整代码审查时：
+
+1. 新开一个对话，把 **`docs/prompts/code-review.md` 的全文**作为第一条用户消息发送（文件内已包含：上下文预算规则、必读文件、12 个审查维度、可运行只读命令、报告格式与红线）。
+2. 审查者会先完整读本文，再按 §1.2 定点读代码；**不会修改源码**，只写 `reports/code-review-<日期>.md`（gitignored）并在聊天里给 10 行摘要。
+3. 审查重点（摘要）：插件 BeanShell 约束与单 worker 稳定性、桥接鉴权/调试路由/请求上限、Key/token/隐私、Agent 主流程与记忆注入、工具权限/SSRF、**DB v2 迁移与媒体生命周期**、**C4.1 描述缓存/C4.4 重识别成本与边界**、Android 平台组件暴露/FGS、测试缺口、文档与代码一致性。
+4. 审查产出按 **P0（发布前必修）/P1（高风险）/P2（应修）/P3（建议）** 分级，每条含 `文件:行`、影响、证据、修复建议、验证方法；另给「测试缺口清单」「文档与实现不一致清单」「Top 10 风险」。release 打包本身不在当前范围，但 P0/P1 中与发布相关的必须标注。
+5. 审查完成后，如需修问题：回到本文件 §9 流程，按小步提交、先跑基线（124/67）再改，遵循 §7.3 红线。
