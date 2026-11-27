@@ -27,33 +27,35 @@
 
 ## 2. 安装 App
 
-> 当前交付版本：**App 1.5.0（versionCode 8，debug）/ 插件 1.3.2**；桥接协议仍为 **v1**（Phase B/C1/C3 新增字段全部可选，Phase C4.1/C4.3 与 C4.2/C4.4 均未新增协议字段，向后兼容）。
+> 当前交付版本：**App 1.5.1（versionCode 9，debug）/ 插件 1.3.2**；桥接协议仍为 **v1**（Phase B/C1/C3 新增字段全部可选，Phase C4.1/C4.3 与 C4.2/C4.4 均未新增协议字段，向后兼容）。
 > App 1.5.0 支持 Phase B（图片消息本地缩略图 Base64 上报、私有媒体缓存、视觉两段式识别与失败降级）、**Phase C1「表情包语义」**（插件从原始 XML 解析表情 `md5`/`cdnurl` 上报，App 仅对白名单腾讯 CDN 下载表情图片 → 私有缓存 → 视觉模型识别图案含义 → 主模型自然回应；下载/识别失败回落占位；插件全程不下载、不联网、不调用 WA `downloadImg`）与 **Phase C3「AI 主动重发媒体」**：用户明确要求「再发一遍/重发刚才那张图或表情」时，App 把本会话最近一次缓存的图片/表情随回复 `reply.media` 下发给插件，插件写缓存后调用 WA `sendImage` 再发一次（一次最多 1 张、源文件 ≤500KB；失败只记日志、不影响文字回复）。App 1.4.0 另新增 **Phase C4.1「视觉描述缓存」与 C4.3「成本/延迟统计」**：按 `image_md5`（缺失时用本地文件内容 SHA-256）把视觉识别结果缓存到 DB `kv`（key `vision_desc_*`，含 provider/model/耗时/token/时间；换 provider/model/BaseURL 自动失效；命中不调视觉 API、失败不缓存），并在 `/v1/debug/state.vision` 暴露 requests/cache_hits/api_calls/failures/latency/tokens 统计；**DB 仍为 v1，插件零改动**。App 1.5.0 再新增 **Phase C4.2「媒体落库（DB v2）」与 C4.4「历史媒体重识别」**：messages 表增加 `msg_type/media_path/media_md5`（`onUpgrade` v1→v2 只做 ADD COLUMN，旧数据默认 `text`/NULL，不丢数据；**降级说明**：≤1.4.0 旧版 App 遇到 v2 数据库会因版本降级抛错，需清除 App 数据才能回退；1.5.0 起新增 `onDowngrade` 保留数据，未来回退到 ≥1.5.0 可安全共存）；带媒体的历史消息可按需通过 debug 接口 `POST /v1/debug/media/reanalyze`（body `{"talker":"可选","limit":5,"force":false}`，仅 debug）重跑视觉链路、刷新 C4.1 描述缓存（`force=true` 强制重新识别），`GET /v1/debug/media/history` 可查看已落库媒体。
 > 历史产物仍保留：App 1.0.1 / 1.1.0 / 1.1.1 / 1.2.0，插件 1.0.8 / 1.1.2 / 1.2.3（Phase A/B/C1 验收记录见 `docs/06-testing.md` §10/§11/§12）；C1 的插件 1.2.1/1.2.2、C3 的插件 1.3.0/1.3.1 为开发中间版本，**最终交付为 App 1.5.0 + 插件 1.3.2**。
 
 ```bash
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 # 或使用交付物：
-adb install -r dist/WeChatAI-App-1.5.0-debug.apk
+adb install -r dist/WeChatAI-App-1.5.1-debug.apk
 ```
 
 ### 2.1 交付物与 sha256 校验
 
 | 交付物 | sha256 |
 |---|---|
-| `dist/WeChatAI-App-1.5.0-debug.apk` | `23767af7d33d7f5c999d755408e178a86f65f583a78f32904dafd60a9c95c07d` |
-| `dist/WeChatAI-Plugin-1.3.2.zip` | `b82e43787108906868cb5933fa5fc45c47329c2b925e81383f2a05a5ba33e29f` |
+| `dist/WeChatAI-App-1.5.1-debug.apk` | `bb79d17f21958ba69fbb1c2428770130eb2d91d2b340a2b9b0f3d00662310936` |
+| `dist/WeChatAI-Plugin-1.3.2.zip` | `b82e43787108906868cb5933fa5fc45c47329c2b925e81383f2a05a5ba33e29f`（未重建，与 C3 交付一致） |
 
 ```bash
 # Git Bash / Linux / macOS
-sha256sum dist/WeChatAI-App-1.5.0-debug.apk dist/WeChatAI-Plugin-1.3.2.zip
+sha256sum dist/WeChatAI-App-1.5.1-debug.apk dist/WeChatAI-Plugin-1.3.2.zip
 # Windows PowerShell
-Get-FileHash dist\WeChatAI-App-1.5.0-debug.apk -Algorithm SHA256
+Get-FileHash dist\WeChatAI-App-1.5.1-debug.apk -Algorithm SHA256
 ```
 
-> 校验值不一致时不要安装/部署。历史交付物（App 1.0.1 / 1.1.0 / 1.1.1 / 1.2.0、插件 1.0.8 / 1.1.2 / 1.2.3）仍在 `dist/`，其 sha256 见 git 历史和 `docs/06-testing.md` §10/§11/§12。
+> 校验值不一致时不要安装/部署。历史交付物（App 1.0.1 / 1.1.0 / 1.1.1 / 1.2.0 / 1.3.0 / 1.4.0 / **1.5.0**、插件 1.0.8 / 1.1.2 / 1.2.3 / **1.3.2**）仍在 `dist/`，其 sha256 见 git 历史和 `docs/06-testing.md` §10/§11/§12/§17。
 >
-> 关于插件内置副本：**App 1.5.0 交付版 APK 的 assets 内置插件副本仍为 1.3.2**（C4.1/C4.3/C4.2/C4.4 均未改插件），与 `dist/WeChatAI-Plugin-1.3.2.zip` 一致；一键部署（§3 方式 A）与 zip/手动部署（方式 B/C）效果一致。
+> **App 1.5.1（2026-11-27）**：仅修复 2026-11-27 代码审查的 P1/P2 问题（debug state 第 4 个密钥掩码、表情包下载重定向重新过白名单、kv 清理、去重前移、提示词截断、413、定长 token 比较、唤醒 action 校验），**不改协议、不改 DB schema（仍 v2）、插件零改动**；从 1.5.0 升级可直接覆盖安装（无数据迁移动作）。详见 `docs/06-testing.md` §17。
+>
+> 关于插件内置副本：**App 1.5.1 交付版 APK 的 assets 内置插件副本仍为 1.3.2**（C4.1/C4.3/C4.2/C4.4 均未改插件），与 `dist/WeChatAI-Plugin-1.3.2.zip` 一致；一键部署（§3 方式 A）与 zip/手动部署（方式 B/C）效果一致。
 > **数据库升级提示**：从 App ≤1.4.0 升级到 1.5.0 时，首次启动会自动把 DB 从 v1 迁移到 v2（只加列、不丢数据）；已升级到 v2 后如临时回装旧版 App（≤1.4.0），旧版按显式列名读写仍可用（v2 多余列有默认值），但不要再回写不兼容的数据结构。
 
 首次打开 App 后：
@@ -122,7 +124,7 @@ bash tools/check_target.sh
 目标设备连接 adb 后，可运行：
 
 ```bash
-bash tools/install_on_target.sh   # 安装 App 1.5.0 并推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.5.0-debug.apk）
+bash tools/install_on_target.sh   # 安装 App 1.5.1 并推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.5.1-debug.apk）
 # 若脚本内置默认 APK 变量仍指向旧版本，用 APK=... 覆盖即可
 ```
 
@@ -140,7 +142,7 @@ bash tools/install_on_target.sh   # 安装 App 1.5.0 并推送插件（脚本默
 | 限频 | 每会话每分钟最多回复次数（App 与插件双重限频） |
 | 会话暂停 | 微信会话列表长按 →「WeChatAI 会话开关」；或发送 `/ai mute` |
 
-### 5.1 图片 / 表情包消息与媒体重发、视觉缓存、媒体落库（Phase B + C1 + C3 + C4.1/C4.3 + C4.2/C4.4：插件 v1.3.2 + App 1.5.0）
+### 5.1 图片 / 表情包消息与媒体重发、视觉缓存、媒体落库（Phase B + C1 + C3 + C4.1/C4.3 + C4.2/C4.4：插件 v1.3.2 + App 1.5.1）
 
 | 消息 | 是否触发 | 当前行为 |
 |---|---|---|

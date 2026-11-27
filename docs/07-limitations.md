@@ -5,7 +5,7 @@
 - **目标设备已具备 root + Zygisk**，可安装 LSPosed + WAuxiliary，插件即可注入微信进程。
 - 本项目联调阶段使用的临时设备（HONOR EBG-AN10，无 root）**仅用于 App 侧与协议验证，不作为目标环境参考**。
 - 已完成验证：App 真机安装运行、App 桥接与 LLM 链路、工具调用、记忆巩固、人格演化、插件 JVM 仿真（Mock WA API）、插件与真实 App 的协议联调、Phase A 图片/表情包占位、Phase B 图片传输与视觉模型、Phase C1 表情包语义、Phase C3 AI 主动重发最近媒体（2026-11-26 真机验收，记录见 `docs/06-testing.md` §10/§11/§12/§13）、Phase C4.1 视觉描述缓存、C4.3 成本/延迟统计、Phase C4.2 媒体落库（DB v2）与 C4.4 历史媒体重识别（2026-11-27 真机验收，记录见 `docs/06-testing.md` §14/§16；C2 原图路线经实验后暂停，见 §4.1）。
-- **目标设备已部署并通过验收**（OnePlus PJZ110 / Android 17 / KernelSU / Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7 已注入；App 1.5.0 / 插件 1.3.2，C4 系列未改插件）。后续微信/WAuxiliary 升级后的验收步骤见 `docs/06-testing.md` §5。
+- **目标设备已部署并通过验收**（OnePlus PJZ110 / Android 17 / KernelSU / Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7 已注入；App 1.5.1 / 插件 1.3.2，C4 系列与 P1/P2 修复均未改插件）。后续微信/WAuxiliary 升级后的验收步骤见 `docs/06-testing.md` §5。
 - 前台服务类型：为兼容 ColorOS 应用速冻，实测采用 dataSync（targetSdk 34 不触发 Android 15+ 的 6 小时限制）；页大小 4KB，无 16KB 对齐问题。
 - **ColorOS/OnePlus 必须把 WeChatAI 电池管理设为「完全允许后台行为」**，否则系统"应用速冻"会冻结 App，插件桥接超时、无法自动回复；广播/startService 唤醒实测无效，不能替代系统白名单。
 

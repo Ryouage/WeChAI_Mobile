@@ -5,7 +5,7 @@
 - 鉴权：请求头 `X-WCAI-Token: <token>`（App 首次启动生成；可在设置中关闭鉴权）
 - 超时：插件连接 5s、读 180s（LLM 可能慢）；App 侧 LLM 超时默认 60s
 - 重试：插件失败不重试发送，只记录；对于 `/v1/ping` 可重试 2 次
-- 版本：协议 **v1**；当前交付 App **1.5.0**（versionCode 8，debug）/ 插件 **1.3.2**。Phase B 的图片字段、Phase C1 的表情包语义字段与 Phase C3 的回复媒体 `reply.media` 全部可选，`protocol` 仍为 **1**，新旧 App/插件可互相兼容（兼容矩阵见 §3.1 / §3.2）。**Phase C4.1/C4.3（视觉描述缓存/成本统计）与 C4.2/C4.4（媒体落库 DB v2 / 历史媒体重识别）均为 App 内部改动，未新增任何协议字段**（C4.2/C4.4 的调试接口仅 debug 构建、不参与插件协议）。
+- 版本：协议 **v1**；当前交付 App **1.5.1**（versionCode 9，debug）/ 插件 **1.3.2**。Phase B 的图片字段、Phase C1 的表情包语义字段与 Phase C3 的回复媒体 `reply.media` 全部可选，`protocol` 仍为 **1**，新旧 App/插件可互相兼容（兼容矩阵见 §3.1 / §3.2）。**Phase C4.1/C4.3（视觉描述缓存/成本统计）与 C4.2/C4.4（媒体落库 DB v2 / 历史媒体重识别）均为 App 内部改动，未新增任何协议字段**（C4.2/C4.4 的调试接口仅 debug 构建、不参与插件协议）。
 
 ## 1. GET /v1/ping
 
@@ -15,7 +15,7 @@
 {
   "ok": true,
   "name": "WeChatAI",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "protocol": 1,
   "engine": "ready",
   "paused": false,

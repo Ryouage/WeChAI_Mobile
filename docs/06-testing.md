@@ -617,3 +617,66 @@ App 日志：第 1 张 `视觉识别成功: …`、第 2 张 `视觉描述缓存
 
 
 
+---
+
+## 17. P1/P2 修复记录（2026-11-27，代码审查 2026-11-27 后续迭代）
+
+**背景**：按 `reports/code-review-20261127.md`（只读审查报告，未跟踪）修复 P1 的 P1-1/P1-2/P1-4（P1-3 属发布准备期，本次不做）与 P2-1/P2-2/P2-5/P2-6/P2-7，另处理 P3-9/P3-13 与文档同步。**本次不部署、不改设备、不采集真机数据**：只改代码 + 跑 JVM 单测/harness（红线 9）。
+
+**环境**：同 §1（JDK 17.0.12 / Gradle 8.9，命令见 §2）。基线（动手前实跑）：`git log` HEAD `4a9cccb`，工作区仅 `reports/` 与任务提示词未跟踪；`./gradlew :app:testDebugUnitTest --rerun-tasks --no-daemon` = **124/124**；`bash test/plugin-harness/run.sh mock` = **67/67**。
+
+### 17.1 修复清单（问题编号 → 改动 → 测试证据）
+
+| 编号 | 改动文件 | 一句话说明 | 测试证据 |
+|---|---|---|---|
+| **P1-1** | `BridgeController.kt`、新增 `core/config/SettingsRedaction.kt`、新增 `SettingsRedactionTest.kt` | debug state 的掩码从 3 个补到 **4 个**（`provider.apiKey`/`vision.provider.apiKey`/`search.apiKey`/`bridge.token`），掩码逻辑抽为纯 JVM 对象 | `SettingsRedactionTest` 4 项：四个字段均无明文、格式 `abcd****wxyz`、短/空 Key 回落 `***`、非密钥字段保留 |
+| **P1-2** | `core/media/MediaFetcher.kt`、`MediaFetcherTest.kt` | `instanceFollowRedirects=false`；3xx 手动解析 `Location`（`URI.resolve` 处理相对地址）并**重新过白名单**，最多跟随 1 次，最终仍只接受 2xx | `MediaFetcherTest` 5 → **12** 项：302→`127.0.0.1` 返回 null 且**不发起第二次请求**、非腾讯域拒绝、白名单域跟随成功、跳数超限放弃、相对 `Location` 解析、3xx 无 Location/404/空 body 均失败 |
+| **P1-4** | `AgentStore.kt`（`pruneSeenEvents`/`trimVisionDescs` 默认空实现）、`WeChatAiDb.kt`、`InMemoryAgentStore.kt`、新增 `core/memory/KvRetention.kt`、`AgentEngine.kt`、`AppContainer.kt`、新增 `KVRetentionTest.kt` | a) `clearContactData` 补删 `media_last_*`/`last_consolidated_*`/`mute_*`（键名 Kotlin 侧拼接、值走参数绑定）；b) `seen_event_*` 7 天 TTL 清理，引擎内存字段 **24h 节流**；c) `vision_desc_*` 上限 **500**，写入成功后按 rowid 近似写入顺序裁剪 | `KVRetentionTest` **7** 项 + `AgentEngineTest` **2** 项（过期键被清、未过期保留、24h 节流生效、其它前缀不受影响） |
+| **P2-1** | `BridgeController.kt`、新增 `core/bridge/EventGate.kt`、新增 `EventGateTest.kt` | 去重预检前移到 `handlePluginEvent` 的 `allowRate`/`resolveMedia` **之前**（命中即 `{ok:true,action:skip,reason:duplicate}`）；引擎内仍是权威写入点 | `EventGateTest` **5** 项：同 event_id 二次投递 fetcher 调用 **0** 次、限频额度不二次扣、`media_last_<talker>` 的 at 不变；文本路径无媒体时 `mediaPath` 仍为 null |
+| **P2-2** | `core/agent/PromptBuilder.kt`、`PromptBuilderTest.kt` | `buildSystem` 末尾按 `maxPromptChars`（默认 12000）整体截断（保留前 N-1 +「提示词已截断」标记；≤0 视为不限制），设置项/JSON 不变 | `PromptBuilderTest` 8 → **12** 项：超长人设、自我叙事+记忆叠加均 ≤ 上限；短提示词不截断/无标记；边界 |
+| **P2-5** | `core/bridge/LocalHttpServer.kt`、新增 `LocalHttpServerTest.kt` | `content-length > 2MB` 直接 **413** `{"ok":false,"code":"payload_too_large"}`（不再截断交 router）；413 后只用 `available()` 丢弃缓冲区残留（不阻塞等待），随后正常关连接 | `LocalHttpServerTest` **8** 项（真实 ServerSocket + 客户端 socket）：413 且**不进 router**、恰好 2MB 仍 200、正常请求 body 完整、超长 header 行 16KB 截断不崩、畸形请求行 400、路由异常响应、响应后连接关闭、query 与 path 拆分 |
+| **P2-6** | `BridgeController.kt`、`core/config/Config.kt`、新增 `BridgeAuthTest.kt` | token 比较改 `MessageDigest.isEqual`（任一侧空一律不等）；删除从未生效的 `BridgeConfig.allowRemote`（data class/toJson/fromJson 同步删，无其它引用） | `BridgeAuthTest` **8** 项：错误 token 401、缺/空 token 401、正确 token 200、`authEnabled=false` 放行、空配置 token 免鉴权、`toJson` 不再输出 allowRemote、旧 settings JSON（含多余键）正常解析 |
+| **P2-7** | `service/WakeReceiver.kt` | `onReceive` 先校验 `intent?.action == ACTION_WAKE`（常量与 Manifest intent-filter 对齐）；**不加 permission**（插件无法签同权限）、exported 维持现状 | JVM 层无覆盖点（BroadcastReceiver 依赖 Android 运行时）；可选真机只读对比 `adb shell am broadcast` 两种 action，本次未做（不部署/不动设备） |
+| **P3-9** | `core/config/Config.kt`、`ui/ModelScreen.kt`、`LlmMultimodalTest.kt` | 删除死字段 `VisionConfig.timeoutMs`（视觉实际超时来自 `provider.timeoutMs`），旧 settings 残留键自然忽略 | `LlmMultimodalTest` 既有往返用例 + 新增「旧 JSON 残留 timeoutMs 仍相等」断言 |
+| **P3-13** | `AppContainer.kt` | 视觉缓存注释「DB 仍为 v1」→ v2 | 编译即验证（纯注释） |
+| 文档 | `docs/02`、`docs/03`、`docs/04`、`docs/07` | 掩码口径统一为「四个密钥字段」；docs/02:181 与 docs/03 FAQ 的「DB 仍 schema v1/媒体不落库」改为「字节不落库、元信息落库（DB v2）」；下载描述改为「不自动跟随重定向、下一跳重新过白名单、最多 1 次」；`maxPromptChars` 描述与实现一致 | 与代码逐条对照 |
+
+### 17.2 测试计数变化
+
+- **App JVM 单测：124 → 169**（新增 `SettingsRedactionTest` 4、`KVRetentionTest` 7、`EventGateTest` 5、`LocalHttpServerTest` 8、`BridgeAuthTest` 8；扩展 `MediaFetcherTest` +7、`AgentEngineTest` +2、`PromptBuilderTest` +4）。
+- **插件 harness：67/67 未变**（本次**插件零改动**，仍为 1.3.2 / 构建标记 `c3-media2`）。
+- 命令与基线一致：`./gradlew :app:testDebugUnitTest --rerun-tasks --no-daemon`（**必须 --rerun-tasks**）、`bash test/plugin-harness/run.sh mock`。
+
+| 测试类 | 项数 | 本次变化 |
+|---|---|---|
+| `AgentEngineTest` | 35 | +2（P1-4b 过期清理/节流） |
+| `CoreTest` | 25 | 不变 |
+| `MediaCacheTest` | 19 | 不变 |
+| `PromptBuilderTest` | 12 | +4（P2-2） |
+| `MediaFetcherTest` | 12 | +7（P1-2） |
+| `BridgeAuthTest` | 8 | 新增（P2-6） |
+| `LocalHttpServerTest` | 8 | 新增（P2-5） |
+| `VisionDescCacheTest` | 8 | 不变 |
+| `KVRetentionTest` | 7 | 新增（P1-4） |
+| `LlmMultimodalTest` | 7 | 不变（既有用例内加断言） |
+| `VisionDescriberTest` | 7 | 不变 |
+| `ConsolidatorTest` | 6 | 不变 |
+| `MediaPersistenceTest` | 6 | 不变 |
+| `EventGateTest` | 5 | 新增（P2-1） |
+| `SettingsRedactionTest` | 4 | 新增（P1-1） |
+
+### 17.3 行为变化与红线核对
+
+- 文本链路：字段解析/限频/去重语义未变；去重只是**提前判定**（引擎内的权威写入保留，幂等），重复事件不再二次扣限频、重复下载、后移重发指针。
+- SSRF：白名单本身**未放宽**，只收紧了重定向目标；「白名单域 302 → 非白名单」现在会被拒并回落占位（预期取舍）。
+- 协议：未新增/修改任何桥接字段，`protocol` 仍为 1；插件零改动；2MB/900KB 等上限未放宽。
+- DB：schema 仍为 v2，**无迁移 SQL 变化**；只新增清理路径（DELETE 精确键 / 过期 seen_event / 超限 vision_desc），不改表结构、不删业务数据。
+- C4.1/C4.4 语义：只缓存成功且非空描述、失败不缓存、换 provider/model/BaseURL 失效、`force` 才绕缓存等边界均未改动。
+- 插件红线：单 worker + `poll(60s)`、不调 `downloadImg`、`Http.java` 分块字节读取均未触碰。
+- 未做（按决策点/范围）：P1-3（allowBackup/备份排除/EncryptedSharedPreferences，release 准备期）、P2-3（Consolidator 按 msg_type 判定）、P2-4（memory_save 默认值）、P2-8（慢请求保护）、插件 P3-1/P3-2。
+
+### 17.4 交付物
+
+- App **1.5.1**（versionCode 9，debug）：`./gradlew :app:assembleDebug` 产物重建为 `dist/WeChatAI-App-1.5.1-debug.apk`（1.5.0 及更早保留在 `dist/`），sha256 见 `docs/03` §2.1。
+- 插件 **1.3.2** 未变（`dist/WeChatAI-Plugin-1.3.2.zip` sha256 不变）。
+- 本次未做真机验证：P2-5/P2-6/P2-7 的真机侧行为（`curl` 413/401、`am broadcast` action 对比、表情包真实下载路径）留待下一次真机会话按 §5 流程复跑。
