@@ -1,7 +1,7 @@
 # 测试报告
 
-> 检查点时间：2026-11-27（Phase C4.1「视觉描述缓存」+ C4.3「成本/延迟统计」+ **C4.2 媒体落库（DB v2）** + **C4.4 历史媒体重识别** 完成并真机验证；C2「wxgf 原图解码」经 0 号实验后暂停，见 §15）。本文件记录**已实际执行**的验证结果与**待复跑**项，避免把未验证内容写成已通过。
-> 历史记录（Phase A、目标设备部署等）保留在 §5~§10；Phase B 验收见 §11；Phase C1 验收见 §12；Phase C3 验收见 §13；Phase C4.1/C4.3 验收见 §14；C2 0 号实验结论见 §15；C4.2/C4.4 验收见 §16。
+> 检查点时间：2026-11-27（Phase C4.1「视觉描述缓存」+ C4.3「成本/延迟统计」+ **C4.2 媒体落库（DB v2）** + **C4.4 历史媒体重识别** 完成并真机验证；C2「wxgf 原图解码」经 0 号实验后暂停，见 §15；**同日晚上完成代码审查 P1/P2 修复（App 1.5.1，仅 App 侧代码 + 单测，未部署未真机复跑，见 §17）**）。本文件记录**已实际执行**的验证结果与**待复跑**项，避免把未验证内容写成已通过。
+> 历史记录（Phase A、目标设备部署等）保留在 §5~§10；Phase B 验收见 §11；Phase C1 验收见 §12；Phase C3 验收见 §13；Phase C4.1/C4.3 验收见 §14；C2 0 号实验结论见 §15；C4.2/C4.4 验收见 §16；**P1/P2 修复记录见 §17**。
 
 ## 1. 测试环境
 
@@ -25,20 +25,25 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 ./gradlew :app:testDebugUnitTest --no-daemon
 ```
 
-结果：**BUILD SUCCESSFUL**。Phase A 基线 33 项 → Phase B 63 项 → Phase C1 后 83 项 → Phase C3 后 97 项 → Phase C4.1/C4.3 后 112 项 → **Phase C4.2/C4.4 后共 124 项（2026-11-27 全绿）**：
+结果：**BUILD SUCCESSFUL**。Phase A 基线 33 项 → Phase B 63 项 → Phase C1 后 83 项 → Phase C3 后 97 项 → Phase C4.1/C4.3 后 112 项 → Phase C4.2/C4.4 后 124 项 → **P1/P2 修复后共 169 项（2026-11-27 全绿；本次条目以 §17 为准）**：
 
 | 测试类 | 项数 | 说明 |
 |---|---|---|
 | `CoreTest` | 25 | 工具协议/消毒/检索/人格/JSON + Phase A 媒体字段 + Phase B 图片载荷字段 + Phase C3 `resend_last_media`/`reply.media`/`CachedMedia` JSON |
-| `AgentEngineTest` | 33 | 主流程 + Phase A 占位 + Phase B 视觉两段式 + Phase C1 表情包视觉/降级 + Phase C3 重发媒体/意图兜底 + Phase C4.1 描述缓存命中/失效/降级 + C4.3 统计回调 + **C4.4 历史媒体重识别（命中/强制/缺失/过滤/失败）** |
+| `AgentEngineTest` | 35 | 主流程 + Phase A 占位 + Phase B 视觉两段式 + Phase C1 表情包视觉/降级 + Phase C3 重发媒体/意图兜底 + Phase C4.1 描述缓存命中/失效/降级 + C4.3 统计回调 + **C4.4 历史媒体重识别（命中/强制/缺失/过滤/失败）** |
 | `ConsolidatorTest` | 6 | 摘要/记忆/态度/反思/降级/阈值 |
-| `PromptBuilderTest` | 8 | Phase A 占位 + Phase B 图片三态 + Phase C1 表情包有/无描述态 + Phase C3 `hasCachedMedia` 重发段 |
+| `PromptBuilderTest` | 12 | Phase A 占位 + Phase B 图片三态 + Phase C1 表情包有/无描述态 + Phase C3 `hasCachedMedia` 重发段 |
 | `MediaCacheTest` | 19 | Phase B：Base64→魔数→落盘→trim；Phase C1：`storeBytes` 字节落盘 |
 | `LlmMultimodalTest` | 7 | Phase B 新增：OpenAI/Anthropic/Gemini 多模态序列化 |
 | `VisionDescriberTest` | 7 | Phase B 新增：视觉请求/失败降级/双开关；Phase C4.3：`describeDetailed` 返回 usage/耗时 |
-| `MediaFetcherTest` | 5 | Phase C1 新增：SSRF 白名单 + HttpMediaFetcher 失败语义（不发起真实网络请求） |
+| `MediaFetcherTest` | 12 | Phase C1 新增：SSRF 白名单 + HttpMediaFetcher 失败语义（不发起真实网络请求） |
 | `VisionDescCacheTest` | 8 | Phase C4.1 新增：缓存 JSON 往返/损坏/空描述/空 key/provider/model/BaseURL 失效/存储异常/覆盖写 |
 | `MediaPersistenceTest` | 6 | Phase C4.2 新增：StoredMessage 媒体字段默认/内存 store 往返/带媒体历史过滤与排序/limit/迁移 SQL 契约（仅 ADD COLUMN）/版本幂等 |
+| `SettingsRedactionTest` | 4 | P1-1 新增：debug state 四个密钥字段掩码（无明文/格式/短 Key/非密钥字段保留） |
+| `EventGateTest` | 5 | P2-1 新增：去重预检在限频与媒体解析之前（重复事件 fetcher 0 次、指针不变、文本路径不变） |
+| `KVRetentionTest` | 7 | P1-4 新增：清空联系人删 kv 指针/seen_event 7 天过期清理/vision_desc 500 上限/默认实现空操作 |
+| `LocalHttpServerTest` | 8 | P2-5 新增：真实 socket 级 413/200/超长 header 行/畸形请求行/连接关闭/query 拆分 |
+| `BridgeAuthTest` | 8 | P2-6 新增：401/200 鉴权路径、定长比较语义、allowRemote 删除后的 JSON 兼容 |
 
 覆盖：
 
@@ -52,7 +57,8 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 - `MediaFetcherTest`（Phase C1 新增）：SSRF 白名单允许腾讯 CDN 域名（大小写不敏感）、拒绝 file/ftp/localhost/IPv4/IPv6/白名单外域名/仿冒后缀/超长 URL；`HttpMediaFetcher` 对非法 URL 直接返回 null、不发起真实网络请求；`fun interface` 可注入假实现。
 - `VisionDescCacheTest`（Phase C4.1 新增）：kv 缓存 JSON 往返（desc/model/耗时/token/时间）、key 前缀+小写+BaseURL 归一化、损坏 JSON/空描述/空 key 拒绝、换 provider 类型/BaseURL/model 视为 miss、存储读写异常静默、同 key 覆盖写。
 - `MediaPersistenceTest`（Phase C4.2 新增）：StoredMessage 旧数据默认 text/NULL、媒体字段内存 store 往返、`messagesWithMedia` 过滤 text/空路径并按时间倒序/talker/limit、迁移 SQL 清单（3 条 ALTER、无 DROP/DELETE/CREATE、最新版本幂等）。
-- `AgentEngineTest`（Phase C4.4 扩展）：历史媒体重识别命中缓存不调 API、未命中调用并写缓存、`force` 绕过缓存、媒体文件缺失计入 missing、talker/limit 过滤、视觉未配置时全部失败。
+- `AgentEngineTest`（Phase C4.4 扩展）：历史媒体重识别命中缓存不调 API、未命中调用并写缓存、`force` 绕过缓存、媒体文件缺失计入 missing、talker/limit 过滤、视觉未配置时全部失败；**P1-4b 扩展**：过期 `seen_event_*` 清理与 24h 节流。
+- `PromptBuilderTest`（P2-2 扩展）、`MediaFetcherTest`（P1-2 扩展）、`SettingsRedactionTest`/`EventGateTest`/`KVRetentionTest`/`LocalHttpServerTest`/`BridgeAuthTest`（P1-1/P2-1/P1-4/P2-5/P2-6 新增）见 §17.1。
 
 ## 3. 插件 JVM 仿真测试（67/67 通过）
 
@@ -256,6 +262,7 @@ curl -s -H "X-WCAI-Token: $TOKEN" "http://127.0.0.1:18765/v1/debug/state"
 - 2026-11-26（深夜）：Phase C3（§13）AI 主动重发媒体（最近图片/表情）真机验收通过；App 单测 **97/97**、插件 harness **67/67**；交付 App 1.3.0 / 插件 1.3.2。
 - 2026-11-27：Phase C4.1（§14）视觉描述缓存 + C4.3 成本/延迟统计完成并真机验证（mock 视觉调用次数 4 次请求→2 次 API、重启后 0 次 API）；App 单测 **112/112**、插件 harness **67/67**；交付 App 1.4.0 / 插件 1.3.2（未改）。C2 0 号实验（§15）结论：原图仅在用户点开大图时落盘、事件处理时不可得，**C2 暂停**。
 - 2026-11-27（下午）：Phase C4.2（§16）媒体落库 DB v2（真机 v1 库 99 条消息迁移后 12 列、数据不丢）+ C4.4 历史媒体重识别（history/reanalyze 接口、force 强制刷新、重启持久化）真机验收通过；App 单测 **124/124**、插件 harness **67/67**；交付 App 1.5.0 / 插件 1.3.2（未改）。
+- 2026-11-27（晚）：代码审查 P1/P2 修复（§17）：P1-1/P1-2/P1-4、P2-1/P2-2/P2-5/P2-6/P2-7 + P3-9/P3-13 + 文档同步；App 单测 **124 → 169**、插件 harness **67/67（零改动）**；交付 App **1.5.1**（versionCode 9）/ 插件 1.3.2（未改）；**未部署、未真机复跑**。
 - 待目标设备执行：§5 完整回归清单（新版本部署后复跑；B2/C1 真实视觉、C3 真实主模型需用户临时提供 API Key，填入设备、不写文件）。
 
 ## 9. 目标设备部署实测记录（2026-11-24，OnePlus PJZ110 / Android 17 / KernelSU+Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7）

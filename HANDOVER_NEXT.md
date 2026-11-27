@@ -1,6 +1,6 @@
 # WeChatAI 项目交接文档（Phase C4.2/C4.4 已交付：媒体落库 DB v2 + 历史媒体重识别；C2 暂停）
 
-> 版本：**2026-11-27 13:55**（Phase A/B/C1/C3/C4.1/C4.3/C4.2/C4.4 已完成并真机验收；C2 经 0 号实验后暂停；App 1.5.0 / 插件 1.3.2；本文件为下一阶段交接）
+> 版本：**2026-11-27 22:40**（Phase A/B/C1/C3/C4.1/C4.3/C4.2/C4.4 已完成并真机验收；C2 经 0 号实验后暂停；**2026-11-27 代码审查的 P1/P2 修复已完成（App 1.5.1，插件零改动，未部署）**；App 1.5.1 / 插件 1.3.2；本文件为下一阶段交接）
 > 用途：新会话开发者 + 代码审查 agent 的**唯一入口文档**。先读完本文，再按 §1.2「必读文件」清单定点阅读；**不要遍历整个仓库**。
 > **新会话开场提示词**：① 继续开发/接手 → 直接读本文（§9 检查清单 + §7.2 方向）；② **完整代码审查 → 用 `docs/prompts/code-review.md`**（整段复制给新对话，审查入口见 §10）。C2 的 0 号实验与 C4 全部 4 项已完成；C2 暂停结论见 §5.7/§7.2；release 暂缓。历史提示词 `docs/prompts/phase-c2-c4-dev.md`、`docs/prompts/phase-b-dev.md` 仅作参考。
 > 本文之外不需要读的材料：`app/build/`（构建产物）、`.gradle/`、`.kotlin/`、`toolchain/`、`reports/`（历史截图，gitignored）、`research/`、工作区根目录点文件、旧 `HANDOFF.md`（Phase A 之前的旧交接，已被本文取代）。
@@ -38,13 +38,13 @@
 2. **C4.4 历史媒体重识别**：`AgentEngine.reanalyzeMedia(talker?, limit, settings, force)` 读取 `messagesWithMedia` → 文件仍在则走视觉链路（复用 C4.1 缓存；force 时强制重识别并覆盖）→ 返回 scanned/processed/cache_hits/api_calls/failures/missing；不触发主模型回复、不写 L1/L2。debug 路由：`GET /v1/debug/media/history`、`POST /v1/debug/media/reanalyze`（仅 debug）。
 3. **C2 暂停**（同上，结论见 §5.7）。
 
-**验收**：App JVM 单测 **124/124**（C4.1 112 + C4.2/C4.4 新增 12）、插件 harness **67/67**、C4.1/C4.3 与 C4.2/C4.4 真机验证通过（C4.2：v1 库 99 条消息迁移后 12 列不丢数据；C4.4：history/reanalyze 命中缓存、force 调 API、重启持久，证据见 §5.6/§5.8）。
+**验收**：App JVM 单测 **169/169**（C4.1 112 + C4.2/C4.4 新增 12 + P1/P2 修复新增 45）、插件 harness **67/67**、C4.1/C4.3 与 C4.2/C4.4 真机验证通过（C4.2：v1 库 99 条消息迁移后 12 列不丢数据；C4.4：history/reanalyze 命中缓存、force 调 API、重启持久，证据见 §5.6/§5.8）。
 
-**版本**：App **1.5.0**（versionCode 8，debug，minSdk 26 / targetSdk 34）/ 插件 **1.3.2**（构建标记 `c3-media2`，C4 系列未改插件）/ 桥接协议 **v1**（Phase B/C1/C3 新增字段全部可选，C4 系列未新增字段，向后兼容）。
+**版本**：App **1.5.1**（versionCode 9，debug，minSdk 26 / targetSdk 34；仅 P1/P2 修复，协议/DB schema 未变）/ 插件 **1.3.2**（构建标记 `c3-media2`，C4 系列未改插件）/ 桥接协议 **v1**（Phase B/C1/C3 新增字段全部可选，C4 系列未新增字段，向后兼容）。
 
 ### 0.1 交接速览（新会话先看这一节）
 
-- **交付状态**：Phase A / B（图片传输+视觉）/ C1（表情包语义）/ C3（AI 主动重发媒体）/ C4.1（视觉描述缓存）/ C4.3（成本/延迟统计）/ **C4.2（媒体落库 DB v2）/ C4.4（历史媒体重识别）** 全部完成并真机验证；**C2（wxgf 原图解码）经 0 号实验后暂停**；App 1.5.0 + 插件 1.3.2（C4 未改插件），sha256 见 §3；自动化基线 **124/67**（§5）。
+- **交付状态**：Phase A / B（图片传输+视觉）/ C1（表情包语义）/ C3（AI 主动重发媒体）/ C4.1（视觉描述缓存）/ C4.3（成本/延迟统计）/ **C4.2（媒体落库 DB v2）/ C4.4（历史媒体重识别）** 全部完成并真机验证；**C2（wxgf 原图解码）经 0 号实验后暂停**；**2026-11-27 代码审查 P1/P2 修复已完成（P1-1/P1-2/P1-4、P2-1/P2-2/P2-5/P2-6/P2-7 + P3-9/P3-13 + 文档同步，App 1.5.1，插件零改动，未部署未真机复跑，见 docs/06 §17）**；App 1.5.1 + 插件 1.3.2，sha256 见 §3；自动化基线 **169/67**（§5）。
 - **下一阶段任务**：C4 四项已全部交付；剩余方向 = 语音 ASR、文件文本提取（§7.2 第 3/4 条）；C2 若要做需先设计「原图回补」机制（插件后续事件/idle tick 发现原图→可选补充事件→App 静默升级缓存），否则保持暂停；**release 打包暂缓（用户明确）**。
 - **设备与环境现状**：设备 8d70e509 上次会话在线且已解锁，但**新会话需重新确认在线/解锁**；App 当前为 **Mock LLM + Mock 视觉**配置（127.0.0.1:19090），插件 trace 默认关闭，**无真实 API Key**；PC 上的 Mock LLM 服务随会话结束已停止，新会话需自行启动并建 `adb forward 18765` / `adb reverse 19090`。
 - **红线**：① 已交付的 B1/B2/C1/C3/C4.1/C4.3/C4.2/C4.4 不重做；② 插件禁止调 WA `downloadImg`、禁止新增线程/定时器，改插件必须升 version+改 main.java+重推+重启微信（C4 系列 **未改插件**，插件仍 1.3.2）；③ `Http.java` 大响应分块读取不得回退逐字符读；④ 协议新增字段必须可选、protocol 保持 1、文本链路不回归（C4 系列未新增协议字段）；⑤ 任何 Key/token 不落仓库/文档/日志/截图/提交；⑥ C4 缓存/DB 约束：只缓存成功且非空描述、失败不缓存、换 provider/model/BaseURL 必须失效、统计只放内存；DB 当前为 **v2**（v1→v2 只 ADD COLUMN，禁止破坏性回退；`onDowngrade` 保留数据）；媒体**字节不落库**（messages 只存 msg_type/media_path/media_md5）。
@@ -67,7 +67,7 @@
 | `test/plugin-harness/` | 插件 JVM 仿真测试（BeanShell + MockHost，**67 断言**） | 改插件时读 |
 | `tools/` | 构建/部署/测试脚本、Mock LLM（含视觉模式） | 用到时读 |
 | `docs/` | 01 架构、02 桥接协议、03 安装、04 记忆人格、05 工具安全、06 测试、07 限制 | 选读（细节权威文档） |
-| `dist/` | 交付物：App 1.5.0 APK + 插件 1.3.2 zip（历史版本保留） | 发布时更新 |
+| `dist/` | 交付物：App 1.5.1 APK + 插件 1.3.2 zip（历史版本保留） | 发布时更新 |
 | `reports/` | 真机验收截图证据（gitignored） | 只看证据，不要读 |
 | `resume.sh` | 一键构建+单测+插件打包 | 必读命令 |
 
@@ -88,7 +88,7 @@
 13. `app/src/main/java/com/wechatai/app/AppContainer.kt`（**mediaCache/mediaResolver(HttpMediaFetcher)/视觉 describer 注入、resolveMedia；C3：`rememberLastMedia`/`lastMedia` kv 持久化**）
 14. `app/src/main/java/com/wechatai/app/BridgeController.kt`（HTTP 路由/鉴权；**debug/logs、debug/state.media、debug/state.vision、debug/media/history、debug/media/reanalyze、apiKey/token 掩码**）
 15. `app/src/main/java/com/wechatai/app/core/llm/Llm.kt`（**多模态：LlmImage/LlmMessage.images，OpenAI/Anthropic/Gemini 序列化**）
-16. `app/src/main/java/com/wechatai/app/core/config/Config.kt`（**VisionConfig(enabled/consent/provider/maxTokens/timeout)** + AppSettings）
+16. `app/src/main/java/com/wechatai/app/core/config/Config.kt`（**VisionConfig(enabled/consent/provider/maxTokens)** + AppSettings；**SettingsRedaction 掩码四个密钥字段**、KvRetention 清理契约见 §4.2）
 17. `app/src/main/java/com/wechatai/app/core/agent/Consolidator.kt`（L1 提取跳过纯占位消息）
 18. `app/src/main/java/com/wechatai/app/data/WeChatAiDb.kt`（SQLite schema **v2**（C4.2）：messages 含 msg_type/media_path/media_md5，onUpgrade v1→v2 只 ADD COLUMN、onDowngrade 保留数据；媒体字节不落库，仅 `kv` 存 `media_last_*`/`vision_desc_*`）
 19. `plugin/WeChatAI/main.java`（入口回调 + 构建注释行，配合版本强制重编译；当前 build 20261126g）
@@ -218,20 +218,20 @@ App(com.wechatai.app, FGS 常驻)
 - Python：`D:/Python/python.exe`（或 `python`）
 - adb 已加入 PATH；目标设备序列号 `8d70e509`（USB；**设备有锁屏密码，真机操作前确认已解锁**）
 - 目标机：OnePlus PJZ110 / Android 17 (SDK 37) / KernelSU + Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7.r1499.4dcd678
-- App 包名：`com.wechatai.app`；**App 1.5.0（versionCode 8，targetSdk 34，minSdk 26，debug；DB v2）**
+- App 包名：`com.wechatai.app`；**App 1.5.1（versionCode 9，targetSdk 34，minSdk 26，debug；DB v2）**
 - 插件目录：`/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`；**插件 1.3.2**（C4 系列未改插件）
 - 交付物与 sha256：
-  - `dist/WeChatAI-App-1.5.0-debug.apk` = `23767af7d33d7f5c999d755408e178a86f65f583a78f32904dafd60a9c95c07d`
+  - `dist/WeChatAI-App-1.5.1-debug.apk` = `bb79d17f21958ba69fbb1c2428770130eb2d91d2b340a2b9b0f3d00662310936`（当前交付；1.5.0 = `23767af7…` 保留为历史）
   - `dist/WeChatAI-Plugin-1.3.2.zip` = `b82e43787108906868cb5933fa5fc45c47329c2b925e81383f2a05a5ba33e29f`（未重建，与 C3 交付一致）
-  - 历史产物保留：App 1.0.1 / 1.1.0 / 1.1.1 / 1.2.0 / 1.3.0 / 1.4.0，插件 1.0.8 / 1.1.2 / 1.2.3（Phase A/B/C1/C3/C4.1/C4.3 验收见 `docs/06-testing.md` §10/§11/§12/§13/§14）
-  - 插件的 1.2.1 / 1.2.2（C1）、1.3.0 / 1.3.1（C3）为开发中间版本（未保留独立 zip）；**最终交付为 App 1.5.0 + 插件 1.3.2**，App 1.5.0 APK 的 assets 内置副本仍为 1.3.2
+  - 历史产物保留：App 1.0.1 / 1.1.0 / 1.1.1 / 1.2.0 / 1.3.0 / 1.4.0 / 1.5.0，插件 1.0.8 / 1.1.2 / 1.2.3（Phase A/B/C1/C3/C4.1/C4.3 验收见 `docs/06-testing.md` §10/§11/§12/§13/§14）
+  - 插件的 1.2.1 / 1.2.2（C1）、1.3.0 / 1.3.1（C3）为开发中间版本（未保留独立 zip）；**最终交付为 App 1.5.1 + 插件 1.3.2**，App 1.5.1 APK 的 assets 内置副本仍为 1.3.2
 
 构建 + 单测 + 打包（等价 resume.sh）：
 ```bash
 cd D:/WeChatAI_Mobile
 export JAVA_HOME='C:/Program Files/HBuilderX.4.76.2025082103/HBuilderX/plugins/amazon-corretto'
 export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
-./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon   # App 单测 124 项应全绿（构建会 preBuild 同步插件 assets）
+./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon   # App 单测 169 项应全绿（构建会 preBuild 同步插件 assets）
 python tools/build_plugin.py                                      # 生成 dist/WeChatAI-Plugin-<version>.zip
 ```
 
@@ -244,7 +244,7 @@ bash test/plugin-harness/run.sh real 18765 <token>    # 真实 App 桥接（可�
 真机部署：
 ```bash
 bash tools/check_target.sh        # 只读检查（PASS/WARN/FAIL）
-bash tools/install_on_target.sh   # 安装 App 1.5.0 + 推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.5.0-debug.apk；失败按 docs/03 手动）
+bash tools/install_on_target.sh   # 安装 App 1.5.1 + 推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.5.1-debug.apk；失败按 docs/03 手动）
 ```
 
 **插件更新（关键坑，实测多次踩中）**：
@@ -266,7 +266,7 @@ curl -H "X-WCAI-Token: <TOKEN>" "http://127.0.0.1:18765/v1/debug/media/history?l
 curl -H "X-WCAI-Token: <TOKEN>" -H "Content-Type: application/json" -X POST \
   -d '{"limit":5,"force":false}' http://127.0.0.1:18765/v1/debug/media/reanalyze
 ```
-`/v1/debug/state` 对 `provider.apiKey`、`bridge.token`、`vision.provider.apiKey` 做掩码；debug 构建可写设置/清数据，仅限本机调试。
+`/v1/debug/state` 对**四个**密钥字段掩码（`SettingsRedaction`：`provider.apiKey`、`vision.provider.apiKey`、`search.apiKey`、`bridge.token`）；debug 构建可写设置/清数据，仅限本机调试。
 
 外部 Mock LLM（PC 上；需要时启动）：
 ```bash
@@ -342,9 +342,9 @@ python tools/e2e_test.py     # 33 项检查（含插件↔App 集成；**不含�
 - `PromptBuilder` 四态：image+有描述 →「通过视觉模型看到了画面内容：<描述>」+「只能依据识别结果，不要编造」；image+无描述 → 原占位文案（看不到画面/不要编造/可请对方文字说明）；**emoji+有描述（C1）** →「对方刚发来一个微信表情包，你通过视觉模型看到了图案内容…可以在回应里体现含义/氛围，但只能依据识别结果、不要编造」+ 禁说「看不到/表情包是空的/没加载出来」+ 历史占位与本条无关；**emoji+无描述** → Phase A 占位文案（无法读取表情包画面与含义/禁止编造）。文本消息不插入媒体段。
 - **C3：`PromptContext.hasCachedMedia`** 为 true 时追加「## 重发媒体（可选；用户明确要求时必须执行）」段：说明本会话有最近缓存媒体、用户明确要求重发时**必须**在 reply JSON 输出 `"resend_last_media": true`（否则系统不会发图）、一次最多一张、用户没要求不得主动重发、历史重发过仍要响应再次要求，并给示例；无缓存媒体时该段完全不出现。
 - `Llm.kt`：`LlmImage(base64, mime)`、`LlmMessage(role, content, images=emptyList())`；**无图时请求体与改造前完全一致**（OpenAI content 仍是 String）；有图时 OpenAI `content:[{type:"text"},{type:"image_url",image_url:{url:"data:<mime>;base64,..."}}]`、Anthropic `{type:"image",source:{type:"base64",media_type,data}}`、Gemini `inline_data:{mime_type,data}`；Anthropic/Gemini 原有 role 合并逻辑保留并拼接 images。
-- `VisionConfig`（AppSettings.vision）：`enabled=false`、`consent=false`、`provider`、`maxTokens=900`、`timeoutMs=60000`；`isConfigured() = enabled && consent && provider.isConfigured()`（双开关，隐私同意必须显式打开）。UI 在「模型」页视觉区（启用/同意/BaseURL/Key/模型/maxTokens/复用上方配置/DeepSeek Flash 预设/测试视觉-内联 PNG）。
+- `VisionConfig`（AppSettings.vision）：`enabled=false`、`consent=false`、`provider`、`maxTokens=900`（P3-9 已删除死字段 `timeoutMs`，视觉超时实际用 `provider.timeoutMs`）；`isConfigured() = enabled && consent && provider.isConfigured()`（双开关，隐私同意必须显式打开）。UI 在「模型」页视觉区（启用/同意/BaseURL/Key/模型/maxTokens/复用上方配置/DeepSeek Flash 预设/测试视觉-内联 PNG）。
 - `ImageDescriber.kt`：`fun interface ImageDescriber.describe(path, config): String?`（旧接口，测试 lambda 可直接用）；**C4.3 新增** `data class VisionDescResult(description, latencyMs, promptTokens, completionTokens)` + `interface DetailedImageDescriber : ImageDescriber { fun describeDetailed(...): VisionDescResult? }`，`LlmVisionDescriber` 实现 detailed（`describe` 委托），返回 `LlmResponse.usage` 与耗时。提示词/文件 >2MB/非图片/HTTP 错误/空文本 → null。**任何失败都回落占位**。
-- debug：`GET /v1/debug/logs?limit=` 返回内存日志；`/v1/debug/state` 含 `media{last_at,last_path,last_bytes,last_ok}`、**C4.3 `vision{requests,cache_hits,api_calls,failures,latency_ms_total,prompt_tokens,completion_tokens,last_at,last_latency_ms,cache_enabled}`**，并对三个密钥字段掩码。
+- debug：`GET /v1/debug/logs?limit=` 返回内存日志；`/v1/debug/state` 含 `media{last_at,last_path,last_bytes,last_ok}`、**C4.3 `vision{requests,cache_hits,api_calls,failures,latency_ms_total,prompt_tokens,completion_tokens,last_at,last_latency_ms,cache_enabled}`**，并对**四个**密钥字段掩码（P1-1，`SettingsRedaction`）。
 - `VisionDescCache.kt`（C4.1 新增）：`CachedVisionDesc(desc,providerType,providerBaseUrl,model,latencyMs,promptTokens,completionTokens,at)` + `VisionDescStore`（kv 抽象）+ `VisionDescCache`（key=`vision_desc_<content key>`；BaseURL 去尾斜杠；provider/model/BaseURL 不一致 miss；空描述不写；读写异常静默）。AppContainer 用 WeChatAiDb kv 实现 store，`EngineState` 累计 `VisionOutcome`。
 - `WeChatAiDb`：schema **v2**（C4.2），`onUpgrade` v1→v2 只执行 `DbMigrations.V1_TO_V2` 的 3 条 `ALTER TABLE messages ADD COLUMN`（msg_type/media_path/media_md5），`onDowngrade` 保留数据；`appendMessages/recentMessages/readMessage/messagesWithMedia` 读写新列。媒体**字节不落库**（messages 只存路径/标识；C3 `kv` 存 `media_last_*`、C4.1 `kv` 存 `vision_desc_*`）。
 - C4.4 `AgentEngine.reanalyzeMedia`：读取 `store.messagesWithMedia(talker?, limit)` → 文件仍在则构造 `ChatEvent` 走 `resolveImageDescription`（复用 C4.1 缓存；force 时 `ignoreCache=true` 强制重新识别并覆盖缓存）→ 汇总 `MediaReanalysisReport(scanned/processed/cachedHits/apiCalls/failures/missing/items)`；不触发主模型回复、不写 L1/L2。BridgeController debug 路由 `POST /v1/debug/media/reanalyze` 与 `GET /v1/debug/media/history` 使用它。
@@ -373,7 +373,7 @@ python tools/e2e_test.py     # 33 项检查（含插件↔App 集成；**不含�
 
 ## 5. Phase B/C1/C3/C4 真机验收证据（2026-11-25 / 11-26 / 11-27）
 
-自动化基线：Phase B 时 App **63/63**、插件 **54/54**；Phase C1 后 App **83/83**、插件 **59/59**；Phase C3 后 App **97/97**、插件 **67/67**；Phase C4.1/C4.3 后 App 112/112；**Phase C4.2/C4.4 后 App 124/124、插件 67/67**（2026-11-27 复跑，详见 `docs/06-testing.md` §2/§3/§12/§13/§14/§16）。
+自动化基线：Phase B 时 App **63/63**、插件 **54/54**；Phase C1 后 App **83/83**、插件 **59/59**；Phase C3 后 App **97/97**、插件 **67/67**；Phase C4.1/C4.3 后 App 112/112；**Phase C4.2/C4.4 后 App 124/124、插件 67/67**；**P1/P2 修复后 App 169/169、插件 67/67（插件零改动）**（2026-11-27 复跑，详见 `docs/06-testing.md` §2/§3/§12/§13/§14/§16）。
 
 ### 5.1 B1 图片传输（2026-11-25 21:26 探针 + 21:44 验收）
 
@@ -551,6 +551,23 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 - 迁移 SQL 另用 sqlite3 对 v1 schema 模拟执行（旧行保留、3 列生效、v2 新库 schema 一致）；`DbMigrations` 有纯 JVM 契约单测。
 - 验证用 DB 副本与微信原图样本已删除（仓库外不保留用户数据）。
 
+### 5.9 P1/P2 修复迭代（2026-11-27，App 1.5.1；**未部署、无真机复跑**）
+
+来源：`reports/code-review-20261127.md`（只读审查报告，未跟踪）。本轮只改 App 侧代码 + 文档，**插件零改动**、**协议/DB schema 未变**，因此未做真机验收（红线：本次不部署）。逐项证据与测试计数见 `docs/06-testing.md` §17。
+
+- **P1-1** debug state 掩码补齐第 4 个密钥 `search.apiKey`（掩码逻辑抽为 `SettingsRedaction`，四个字段统一）。
+- **P1-2** `HttpMediaFetcher` 关闭自动重定向；3xx 手动解析 `Location`（`URI.resolve`）并**重新过白名单**，最多 1 跳，最终仅 2xx。白名单未放宽。
+- **P1-4** `kv` 生命周期：`clearContactData` 补删 `media_last_*`/`last_consolidated_*`/`mute_*`；`seen_event_*` 7 天 TTL + 引擎 24h 节流清理；`vision_desc_*` 上限 500（写入后按 rowid 裁剪）。契约集中在 `KvRetention`。
+- **P2-1** 去重预检前移到 `handlePluginEvent`（限频/媒体解析之前），引擎内权威写入保留；重复事件不再二次扣额度/重复下载/后移指针。
+- **P2-2** `PromptBuilder.buildSystem` 末尾按 `maxPromptChars` 整体截断（带「提示词已截断」标记）。
+- **P2-5** `LocalHttpServer` 超 2MB 请求体直接 413 `payload_too_large`（不再截断成 400）；新增真实 socket 级 `LocalHttpServerTest`。
+- **P2-6** token 比较改 `MessageDigest.isEqual`；删除死字段 `BridgeConfig.allowRemote`。
+- **P2-7** `WakeReceiver` 只处理 `ACTION_WAKE`（不加 permission、exported 维持现状）。
+- **顺路** P3-9 删除死字段 `VisionConfig.timeoutMs`；P3-13 注释更正；docs/02/03/04/07 与代码对齐。
+- **测试**：`./gradlew :app:testDebugUnitTest --rerun-tasks` = **169/169**（124 + 45）；`bash test/plugin-harness/run.sh mock` = **67/67**。
+- **交付物**：`./gradlew :app:assembleDebug` → `dist/WeChatAI-App-1.5.1-debug.apk`（sha256 `bb79d17f21958ba69fbb1c2428770130eb2d91d2b340a2b9b0f3d00662310936`，AAPT 校验 versionCode 9 / versionName 1.5.1）；插件 1.3.2 未重建。
+- **待真机复跑（下次会话）**：`curl` 413/401 路径、`am broadcast` 两种 action 对比、表情包真实下载（重定向收紧后仍需直连 200）、kv 清理后 `sqlite3` 行数抽查。
+
 ---
 
 ## 6. 限制与风险（当前）
@@ -562,7 +579,7 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 - **依赖微信已缓存缩略图**：聊天记录被清理、缩略图未落盘或文件 >900KB 时插件不带 b64，App 回落占位（不报错；插件最多 6 次×250ms 重试）。
 - **媒体字节不落库、元信息落库（DB v2）**：messages 表存 `msg_type/media_path/media_md5`（C4.2），媒体**字节**仍在 `cache/media/`（40 文件/32MB，会被 trim/系统清理）；C3 在 `kv` 存 `media_last_*`、C4.1 存 `vision_desc_*`。历史图片/表情包 `text` 仍为占位；带 media_path 的历史消息可在文件仍在时按需重识别（C4.4 debug，不自动触发）。清数据会清空元信息与缓存键。
 - **AI 重发媒体（C3）**：一次回复最多 1 张；App 源文件 ≤500KB（插件 b64≤900,000 字符、解码≤700KB，超限跳过）；只重发本会话最近一次缓存媒体，不重发未缓存/更早历史媒体、不跨会话；意图兜底为关键词匹配（再发/重发/复读/再来一次/再来一张），其它语义下可能误触发；插件发送失败只记日志、不重试、不影响文字回复；trace 默认关闭。
-- **视觉描述缓存（C4.1）**：无 TTL/无条数上限，条目随图片数增长（DB `kv`，每条约 0.5~1KB；清数据清空）；`image_md5` 由微信生成，同一图片重复发送可能不同 → 跨发送命中有限，收益主要来自同一内容重复出现与表情包资源 md5 稳定；无 md5 时用缓存文件 SHA-256 兜底；换 provider/model/BaseURL 视为 miss；统计为内存计数、App 重启清零（缓存仍在）；缓存 value 中描述为明文，仅存 App 私有 DB。
+- **视觉描述缓存（C4.1）**：**条数上限 500**（P1-4c：写入成功后按 rowid 近似写入顺序裁剪，超出即删最旧；决策默认值），缓存 key 仍按 provider/model/BaseURL 维度失效（DB `kv`，每条约 0.5~1KB；清数据清空）；`image_md5` 由微信生成，同一图片重复发送可能不同 → 跨发送命中有限，收益主要来自同一内容重复出现与表情包资源 md5 稳定；无 md5 时用缓存文件 SHA-256 兜底；换 provider/model/BaseURL 视为 miss；统计为内存计数、App 重启清零（缓存仍在）；缓存 value 中描述为明文，仅存 App 私有 DB。
 - **媒体落库/历史重识别（C4.2/C4.4）**：DB v2 迁移只 ADD COLUMN、不丢数据（真机 99 条旧库验证）；≤1.4.0 旧版回装会因版本降级抛错（需清数据），1.5.0 起 onDowngrade 保留数据；媒体**字节不落库**，仅存路径/标识，缓存被 trim/系统清理后该历史消息重识别返回 `missing`；重识别是**按需 debug 操作**（一次最多 20 条、会真实调用视觉 API 除非命中缓存、不触发回复/不写 L1/L2），`force=true` 会绕过缓存；v1 旧数据的图片/表情消息没有 media_path，无法被 C4.4 选中（预期）。
 - **请求体/大小上限**：桥接请求体 2MB；插件原始图片 ≤900KB；App 解码/下载后 ≤1.2MB；`image_b64` >1,600,000 字符、`image_url` >4096、md5/key >128 丢弃；超限回落占位。
 - **视觉 API 费用/延迟**：图片/表情包上传用户配置的视觉服务，费用自担；`deepseek-flash` 有 reasoning，单张约 1~5s，maxTokens 建议 ≥900；`deepseek-chat` 不支持图片。
@@ -624,7 +641,9 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 - **禁止调用 WA `downloadImg`**（任何线程）。
 - 插件按 version 缓存脚本：改插件必须升 version + 改 main.java + 整目录重推 + 重启微信。
 - 桥接协议新增字段必须可选，`protocol` 保持 1，文本链路不得回归。
-- **C1 下载边界**：只有 `msg_type=emoji` 允许 App 按 `image_url` 下载，且必须过 SSRF 白名单（腾讯系域名）；图片消息的 `image_url` **永不下载**；不得绕过/放宽白名单。
+- **C1 下载边界**：只有 `msg_type=emoji` 允许 App 按 `image_url` 下载，且必须过 SSRF 白名单（腾讯系域名）；图片消息的 `image_url` **永不下载**；不得绕过/放宽白名单。**P1-2：重定向必须手动处理**（`instanceFollowRedirects=false`），每一跳重新过白名单、最多 1 跳、最终仅 2xx；不得恢复自动跟随。
+- **事件入口顺序（P2-1）**：`handlePluginEvent` 必须保持 muted → **去重预检** → 限频 → 媒体解析 的顺序；引擎内 `seen_event_*` 写入仍是权威点（幂等），不得移除。
+- **请求体上限（P2-5）**：超过 2MB 必须显式 413 `payload_too_large`，不得回退成「截断后交 router」。
 - **C1 落盘边界**：表情包下载字节必须走 `MediaCache.storeBytes`（魔数校验/原子写/trim），不要另写一套缓存逻辑；不打印完整 cdnurl/filekey 或 image_key。
 - **C3 重发边界**：只重发本会话最近一张已缓存媒体（`media_last_<talker>`），不跨会话、不重发未缓存/更早历史媒体；源文件 ≤500KB（插件 b64≤900,000 字符、解码≤700KB）；`reply.media` 一次最多 1 项。
 - **C3 触发逻辑不可删**：`PromptContext.hasCachedMedia` 提示词段、`ToolProtocol` 的 `resend_last_media` 解析、关键词意图兜底（再发/重发/复读/再来一次/再来一张）三者保留；「模型只说不做」必须由兜底保证。
@@ -636,6 +655,7 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 - **C4.1 缓存边界（不可回退）**：只缓存成功且非空描述；失败/空描述不写；缓存读写异常静默、不影响回复与占位降级；换 provider 类型/BaseURL/model 必须失效；key 优先 `image_md5`、缺失用文件内容 SHA-256；C4.2 起 DB 为 v2（只增列，禁止回退到 v1 结构）；不新增插件 config 键、不新增协议字段、插件零改动。
 - **C4.3 统计边界**：只累计真实 API 调用（缓存命中单列 `cache_hits`，不计耗时/token）；统计只在内存（App 重启清零），debug 接口不输出描述全文/Key。
 - **C2 暂停约束**：不得按「原图在 `image2/<md5>/<md5>.jpg` 且事件处理时可读」的旧假设实现 C2；如需重启必须先完成「原图回补」数据通道设计并取得用户确认。
+- **kv 生命周期约束（P1-4，不可回退）**：`clearContactData` 必须删除该联系人的 `media_last_*`/`last_consolidated_*`/`mute_*`（键名 Kotlin 侧拼接、值参数绑定）；`seen_event_*` 保留 7 天、由引擎 24h 节流清理（不得改成每事件全表扫）；`vision_desc_*` 上限 500；阈值/前缀集中在 `KvRetention`，SQLite 与内存实现同口径。
 - **DB v2 迁移约束（C4.2）**：迁移只允许 `ALTER TABLE ADD COLUMN`（SQL 清单集中在 `DbMigrations` 并有纯 JVM 契约单测）；不得 DROP/重建表/删旧数据；`onDowngrade` 保留数据（1.5.0 起；≤1.4.0 旧版回装会因版本降级抛错）；媒体**字节不得写入 DB**（messages 只存 `msg_type/media_path/media_md5`）；v1 旧数据默认 text/NULL，不得回填猜测。
 - **历史重识别约束（C4.4）**：只处理 `messagesWithMedia` 且文件仍存在者；不触发主模型回复、不写 L1/L2；`force=true` 才绕过 C4.1 缓存；一次 limit ≤20；视觉未配置返回 400；文件缺失计 `missing` 不报错。
 
@@ -644,10 +664,10 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 ## 8. 交付状态与工作区
 
 - 交付物：App **1.5.0**（debug，versionCode 8，DB v2）/ 插件 **1.3.2**（C4 系列未改插件），sha256 见 §3。
-- 文档已同步：`docs/02`（协议 v1 未变；C4 系列无协议变化）、`docs/03`（App 1.5.0 安装/新 sha256/DB v2 迁移提示/C4.2/C4.4 debug 接口/FAQ）、`docs/04`（§2 L0 媒体元信息、§6 数据管理 DB v2、§7 新增 C4.2/C4.4）、`docs/06`（**124/67**、§14 C4.1/C4.3、§15 C2 结论、**§16 C4.2/C4.4 验收**）、`docs/07`（§4.1 原图修正/C2 暂停、§4.4 视觉缓存、**§4.5 媒体落库/重识别限制**、§7 后续阶段）。`docs/prompts/phase-c2-c4-dev.md` 为历史任务提示词，当前状态以本文为准。
-- git：Phase C3：`95cd20c`、`84d73e0`、`23b1900`、`fe04eb5`、`4736a7c`；C4.1/C4.3：`9af4cc3`、`2bfe8eb`、`4a36bc3`；C4.2/C4.4：`c4067ab`（代码+单测）、`fe7337e`（文档+dist App 1.5.0）；本次交接/审查提示词提交紧随 `fe7337e`（见 `git log --oneline`；新会话先 `git status` 确认工作区干净）。
+- 文档已同步：`docs/02`（协议 v1 未变；C4 系列与 P1/P2 修复均无协议变化）、`docs/03`（App 1.5.1 安装/新 sha256/DB v2 迁移提示/C4.2/C4.4 debug 接口/FAQ）、`docs/04`（§2 L0 媒体元信息、§6 数据管理 DB v2、§7 新增 C4.2/C4.4）、`docs/06`（**124/67**、§14 C4.1/C4.3、§15 C2 结论、**§16 C4.2/C4.4 验收**）、`docs/07`（§4.1 原图修正/C2 暂停、§4.4 视觉缓存、**§4.5 媒体落库/重识别限制**、§7 后续阶段）。`docs/prompts/phase-c2-c4-dev.md` 为历史任务提示词，当前状态以本文为准。
+- git：Phase C3：`95cd20c`、`84d73e0`、`23b1900`、`fe04eb5`、`4736a7c`；C4.1/C4.3：`9af4cc3`、`2bfe8eb`、`4a36bc3`；C4.2/C4.4：`c4067ab`（代码+单测）、`fe7337e`（文档+dist App 1.5.0）；交接/审查提示词：`4a9cccb`；**P1/P2 修复（2026-11-27 晚）：`961d41f`（P1-1 掩码）、`59cc599`（P1-2 重定向）、`89ce86a`（P1-4 kv）、`999e61d`（P2-1 去重前移）、`b8fa7a7`（P2-2 截断）、`dddf4d1`（P2-5 413）、`c95c85e`（P2-6 鉴权）、`ec5d5cf`（P2-7 唤醒）、`5fce868`（P3-9/P3-13）、`99abb67`（docs）、`a9af18e`（1.5.1 + dist APK）**；本次交接/审查提示词提交紧随 `fe7337e`（见 `git log --oneline`；新会话先 `git status` 确认工作区干净）。
 - **交付遗留（非阻塞，后续处理）**：
-  1. App 1.5.0 APK 的 assets 内置插件副本仍为 **1.3.2**（C4 系列未改插件）；一键部署与 zip 部署一致；
+  1. App 1.5.1 APK 的 assets 内置插件副本仍为 **1.3.2**（C4 系列与 P1/P2 修复均未改插件）；一键部署与 zip 部署一致；
   2. `tools/install_on_target.sh` 内置默认 `APK` 已指向 `dist/WeChatAI-App-1.5.0-debug.apk`（如装旧版本用 `APK=...` 覆盖）；
   3. C1 的 `Service.java` 重复 helper 清理已完成（`564234d`）；C4 系列未改插件；
   4. C1/C3 真实模型/视觉 Key 复测均已完成，临时 Key 已从设备清除；C4 验收全用 Mock，无需真实 Key；
@@ -663,7 +683,7 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 1. `cd D:/WeChatAI_Mobile && git log --oneline -5 && git status`（确认改动范围，不要回滚他人未提交改动）
 2. 完整读本文；按 §1.2 定点读文件，先输出「阅读文件清单 + 计划 + 风险」再动手。
 3. `adb devices`（应看到 `8d70e509`；锁屏需请用户解锁）
-4. 自动化基线：`./gradlew :app:testDebugUnitTest --rerun-tasks`（应 **124/124**）；`bash test/plugin-harness/run.sh mock`（应 **67/67**）
+4. 自动化基线：`./gradlew :app:testDebugUnitTest --rerun-tasks`（应 **169/169**）；`bash test/plugin-harness/run.sh mock`（应 **67/67**）
 5. 桥接：`adb forward tcp:18765 tcp:18765` + 取 token + `/v1/ping`（engine=ready）；需要时确认 `/v1/debug/state.media`（图片/表情包共用 `last_*`）与 **`/v1/debug/state.vision`（C4.3：requests/cache_hits/api_calls/failures/latency_ms_total/prompt_tokens/completion_tokens）**。
 6. 插件：看 `plugin.log` 是否 `v1.3.2 已加载 · 构建 c3-media2` + 配置同步；改插件后按 §3 缓存坑重升版本重推（**C4.1/C4.3 未改插件**）。
 7. Mock：需要时 `python tools/mock_llm.py 19090` + `adb reverse tcp:19090 tcp:19090`；视觉/表情包联调用其视觉模式（`/__stats.vision`），C3 重发用其重发意图模式；**C4.1 缓存验证：同 md5 媒体事件注入两次 → `/__stats.vision` 只增 1、`state.vision.cache_hits` 增 1，App 日志 `视觉描述缓存命中: …`**。
@@ -674,7 +694,7 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 
 ## 10. 完整代码审查（新对话入口）
 
-对当前交付状态（App 1.5.0 / 插件 1.3.2 / 协议 v1 / DB v2 / 124+67 测试）做一次**只读、可执行**的完整代码审查时：
+对当前交付状态（App 1.5.1 / 插件 1.3.2 / 协议 v1 / DB v2 / 169+67 测试）做一次**只读、可执行**的完整代码审查时：
 
 1. 新开一个对话，把 **`docs/prompts/code-review.md` 的全文**作为第一条用户消息发送（文件内已包含：上下文预算规则、必读文件、12 个审查维度、可运行只读命令、报告格式与红线）。
 2. 审查者会先完整读本文，再按 §1.2 定点读代码；**不会修改源码**，只写 `reports/code-review-<日期>.md`（gitignored）并在聊天里给 10 行摘要。
