@@ -260,10 +260,13 @@ def main():
         check("提取长期记忆", (body.get("memories_added") or 0) >= 1, str(body.get("memories_added")))
         check("更新关系态度", body.get("attitude_updated") is True)
         code, state = http("GET", "/v1/debug/state", token=TOKEN)
+        # 断言「本会话对话内容被巩固落库」：mock 从提示词里抽取事实（第 7 步发过「我最近考试压力好大」），
+        # 因此摘要/记忆里应出现「考试」。历史版本这里断言「火锅」（mock 早期默认分支文案），
+        # 与「内容随对话入库」的验证意图不符，且 mock 修复遮蔽 bug 后该分支不可达（见 docs/06 §17.5）。
         summaries = state.get("summaries", [])
-        check("摘要内容落库", any("火锅" in s.get("summary", "") for s in summaries), json.dumps(summaries, ensure_ascii=False)[:200])
         mems = state.get("memories", [])
-        check("记忆内容落库", any("火锅" in m.get("text", "") for m in mems), json.dumps(mems, ensure_ascii=False)[:200])
+        check("摘要内容落库", any("考试" in (s.get("summary") or "") for s in summaries), json.dumps(summaries, ensure_ascii=False)[:200])
+        check("记忆内容落库", any("考试" in (m.get("text") or "") for m in mems), json.dumps(mems, ensure_ascii=False)[:200])
         attitudes = state.get("attitudes", [])
         check("态度数值提升", any(a.get("affinity", 0) > 0.5 for a in attitudes), json.dumps(attitudes, ensure_ascii=False)[:200])
 

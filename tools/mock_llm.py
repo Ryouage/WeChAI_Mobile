@@ -91,9 +91,12 @@ def detect_facts(text: str):
         ("疲惫", "event", "阿渚最近工作有些疲惫", ["工作", "压力"]),
     ]
     found = []
-    for kw, kind, text, tags in rules:
-        if kw in text:
-            found.append((kw, (kind, text, tags)))
+    # 注意：循环变量不能叫 text —— 会遮蔽函数参数 text（历史 bug：每条规则永远命中，
+    # 使「火锅」默认分支不可达，e2e「摘要内容落库 / 记忆内容落库」必然失败）。
+    prompt = text
+    for kw, kind, fact, tags in rules:
+        if kw in prompt:
+            found.append((kw, (kind, fact, tags)))
     # 去重（同一条记忆只保留一次）
     uniq = []
     seen = set()
