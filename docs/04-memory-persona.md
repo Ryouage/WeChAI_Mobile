@@ -8,10 +8,10 @@
 
 ### L0 工作记忆（Working Memory）
 - 表：`messages`，保留每个会话最近 120 条，同时只取最近 N 条进入提示词（默认 16）。
-- 每条消息记录：talker、sender、是否自己、文本、时间、事件 ID。
+- 每条消息记录：talker、sender、是否自己、文本、时间、事件 ID；DB v2（C4.2）起另记 `msg_type`（text/image/emoji）、`media_path`（私有媒体缓存路径）、`media_md5`（媒体内容标识），**不含图片字节**。
 - 入站消息写 L0；AI 回复也写 L0（多段回复各记一条），保证上下文连续。
-- 图片/表情包消息仍以占位文本（`[图片]` / `[表情包]`）写入 L0；App 成功缓存图片或表情包（含 Phase C1 按 `cdnurl` 下载）时得到的 `media_path` 只存在于**当轮** `ChatEvent`/提示词流程，**不落库**（DB schema 仍为 v1）。视觉模型生成的画面/图案描述也只注入当轮系统提示词，不写入 L0 的 `text`，避免把模型描述当成"用户说过的话"污染历史。Phase C3 为支持重发，额外在 DB `kv` 表保存每个会话的**最近媒体指针** `media_last_<talker>`（路径/kind/mime/md5/时间，**不含字节**）；媒体本体与历史消息内容仍不落库。
-- 因此：当前轮图片/表情包若视觉识别成功，模型"看得到"画面/图案；历史记录、重启后再提问历史图片/表情包，仍只有占位标记。
+- 图片/表情包消息仍以占位文本（`[图片]` / `[表情包]`）写入 L0；**DB v2（C4.2）起同时记录媒体元信息**：`msg_type=image|emoji`、`media_path`（App 私有 `cache/media/` 路径）、`media_md5`（图片/表情内容标识）。媒体**字节仍不落库**（只在缓存目录），`text` 仍是占位文本，视觉描述不写入 L0 的 `text`（避免把模型描述当成"用户说过的话"）。Phase C3 为支持重发，额外在 DB `kv` 表保存每个会话的**最近媒体指针** `media_last_<talker>`（路径/kind/mime/md5/时间，不含字节）；C4.1 另在 `kv` 保存视觉描述缓存 `vision_desc_*`。
+- 因此：当前轮图片/表情包若视觉识别成功，模型"看得到"画面/图案；带了 `media_path` 的历史消息可在媒体文件仍在时按需重新识别（C4.4，debug 接口，不自动触发）；历史记录本身仍不把视觉描述当作聊天文本回放。
 
 ### L1 情景记忆（Episodic Memory）
 - 表：`memories`，字段：contact_id、kind（fact/preference/event/promise/relation/other）、text、importance(1-10)、tags、source、confidence、created_at、last_access_at、access_count。
@@ -116,14 +116,15 @@ Phase C3 的重发媒体不改动上述顺序：只有当用户明确要求重�
   ```bash
   adb shell run-as com.wechatai.app cat databases/wechatai.db > wechatai.db
   ```
-- **媒体缓存目录**：`cache/media/`（App 私有缓存，媒体文件不入库、不备份；Phase C3 仅在 DB `kv` 保存 `media_last_<talker>` 最近媒体指针，不含字节）：
+- **媒体缓存目录**：`cache/media/`（App 私有缓存，媒体**字节**不入库、不备份；DB v2 的 messages 表只保存 `media_path/media_md5` 元信息，C3 另在 `kv` 保存 `media_last_<talker>` 指针）：
   - 文件命名 `img_<md5或eventId>.<jpg|png|gif|webp>`（先写 `.part` 再原子 rename）；
   - 自动清理：超过 **40 个文件**或总量超过 **32MB** 时，按修改时间从旧到新删除；
   - 系统"清除缓存"、卸载 App、内存不足时系统回收都会删除该目录，属正常现象（图片/表情包消息会回落占位）；
   - 手动清理：`adb shell run-as com.wechatai.app rm -rf cache/media`（不影响 SQLite 中的聊天/记忆文本）；
-  - 媒体文件不进数据库（C3 只在 `kv` 存最近媒体指针，不含字节），因此清空数据库≠清空媒体缓存，两者独立；清空数据会丢失重发指针（重发失效），但缓存文件可能仍在。
+  - 媒体**字节**不进数据库（DB 只存路径/标识等元信息），因此清空数据库≠清空媒体缓存，两者独立；清空数据会丢失重发指针与历史媒体元信息（重发/历史重识别失效），但缓存文件可能仍在。
+  - 历史媒体重识别（C4.4）依赖 `messages.media_path` 指向的文件仍存在；被 trim（40 文件/32MB）或系统清理后，该历史消息重识别返回 `missing`，不会报错。
 
-## 7. 多模态（Phase B 图片 + Phase C1 表情包 + Phase C3 媒体回发 + Phase C4.1/C4.3 缓存与成本统计，已实现）
+## 7. 多模态（Phase B 图片 + Phase C1 表情包 + Phase C3 媒体回发 + Phase C4.1/C4.3 缓存与成本统计 + Phase C4.2/C4.4 媒体落库与历史重识别，已实现）
 
 Phase B 已实现"图片消息 + 视觉模型"两段式，Phase C1 在此基础上补齐表情包语义：
 
@@ -134,6 +135,8 @@ Phase B 已实现"图片消息 + 视觉模型"两段式，Phase C1 在此基础�
 5. **失败降级**：视觉未配置/未同意/媒体缺失/下载失败/HTTP 错误/空描述，任何一步失败都回落 Phase A 占位提示词（"看不到画面、不要编造"文案不变），不阻塞回复、不报错。动图/GIF 表情以原始字节交视觉 API，部分 provider 可能不支持 → 按失败降级。
 6. **媒体回发（C3，新增）**：当用户明确要求"再发一遍/重发刚才那张图或表情"时，App 读取**本会话最近一次**成功缓存的图片/表情（`media_last_<talker>` 指针指向的私有缓存文件），把字节随回复 `reply.media` 交给插件，由插件写入自身缓存目录并调用 WA `sendImage` 发出；文字先发、约 300ms 后再发媒体，一次最多 1 张、源文件 ≤500KB。模型输出 `resend_last_media:true`，或用户文本命中「再发/重发/复读/再来一次/再来一张」的兜底判断，都会触发。重发的是**本机已缓存的原图字节**，不联网、不重新下载、不经过第三方视觉 API；不会重发未缓存或更早的历史媒体，缓存被 trim/清理后回落纯文字；失败只记日志，不影响文字回复。
 7. **视觉描述缓存与成本统计（C4.1 + C4.3，新增）**：视觉识别成功后，按图片内容标识（优先插件上报的 `image_md5`；缺失时用本地媒体文件 SHA-256 前 32 hex）把描述与元信息写入 DB `kv` 的 `vision_desc_*`（desc/provider 类型/BaseURL/model/耗时/prompt+completion tokens/时间；DB 仍为 v1，不新增表）。**命中条件**要求 provider 类型 + BaseURL + model 与当前视觉配置一致（换模型/换服务商/换 BaseURL 自动失效）；命中直接复用描述、**不调用视觉 API**（日志 `视觉描述缓存命中: …`）；识别失败/空描述不缓存；缓存读写异常静默忽略，不影响回复与占位降级。用量与耗时通过 `VisionOutcome(hit|miss|fail, latencyMs, promptTokens, completionTokens)` 汇总到 `AppContainer.EngineState`，由 `/v1/debug/state.vision` 暴露（requests/cache_hits/api_calls/failures/latency_ms_total/prompt_tokens/completion_tokens），App 重启后计数清零、缓存仍在。
+
+8. **媒体落库与历史重识别（C4.2 + C4.4，新增）**：图片/表情包消息的媒体元信息（`msg_type/media_path/media_md5`）随 L0 写入 DB（**DB v1→v2 迁移**：只 ADD COLUMN，旧数据 `msg_type` 默认 `text`、`media_*` 为 NULL，不丢数据；媒体字节仍在 `cache/media/` 不入库）。历史媒体重识别为**按需 debug 能力**（`POST /v1/debug/media/reanalyze`，可用 `talker/limit/force`）：读取最近带媒体的历史消息 → 文件仍在则走视觉链路刷新 C4.1 描述缓存（`force=false` 优先命中缓存不调 API，`force=true` 强制重新识别）→ 返回 `scanned/processed/cache_hits/api_calls/failures/missing` 汇总；**不触发主模型回复**、不写 L1/L2，被 trim/清理的文件计入 `missing` 跳过。`GET /v1/debug/media/history` 可查看已落库媒体（msg_type/media_path/media_md5）。**降级说明**：≤1.4.0 旧版 App 没有 DB v2 的 onDowngrade 处理，回装旧版会因数据库版本降级抛错（需清除 App 数据才能回退）；1.5.0 起实现 onDowngrade 保留数据，未来从更高版本回退到 ≥1.5.0 可安全共存。
 
 配置与费用：
 

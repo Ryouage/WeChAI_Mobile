@@ -1,7 +1,7 @@
 # 测试报告
 
-> 检查点时间：2026-11-27（Phase C4.1「视觉描述缓存」+ C4.3「成本/延迟统计」完成并真机验证；C2「wxgf 原图解码」经 0 号实验后暂停，见 §15）。本文件记录**已实际执行**的验证结果与**待复跑**项，避免把未验证内容写成已通过。
-> 历史记录（Phase A、目标设备部署等）保留在 §5~§10；Phase B 验收见 §11；Phase C1 验收见 §12；Phase C3 验收见 §13；Phase C4.1/C4.3 验收见 §14；C2 0 号实验结论见 §15。
+> 检查点时间：2026-11-27（Phase C4.1「视觉描述缓存」+ C4.3「成本/延迟统计」+ **C4.2 媒体落库（DB v2）** + **C4.4 历史媒体重识别** 完成并真机验证；C2「wxgf 原图解码」经 0 号实验后暂停，见 §15）。本文件记录**已实际执行**的验证结果与**待复跑**项，避免把未验证内容写成已通过。
+> 历史记录（Phase A、目标设备部署等）保留在 §5~§10；Phase B 验收见 §11；Phase C1 验收见 §12；Phase C3 验收见 §13；Phase C4.1/C4.3 验收见 §14；C2 0 号实验结论见 §15；C4.2/C4.4 验收见 §16。
 
 ## 1. 测试环境
 
@@ -13,7 +13,7 @@
 | 构建 | targetSdk 34 / compileSdk 34 / minSdk 26（本地联调机为 Android 12，可正常安装运行 34 target 的应用） |
 | 构建环境 | JDK 17.0.12（HBuilderX 内置 Corretto），Gradle 8.9，Android SDK platform-34 / build-tools 34.0.0 |
 | Mock LLM | 本机 Python HTTP 服务（`tools/mock_llm.py`），通过 `adb reverse` 供手机访问；Phase B 起支持视觉模式（检测到 image_url/inline_data 返回固定描述，`/__stats` 含 `vision` 计数）；Phase C3 起支持重发意图（文本含「再发/重发/复读/再来一次/再来一张」时返回带 `resend_last_media:true` 的回复） |
-| App | com.wechatai.app，debug 构建；Phase C4.1/C4.3 验收版本 **1.4.0（versionCode 7）**，插件 **1.3.2**（构建标记 `c3-media2`，C4 未改插件） |
+| App | com.wechatai.app，debug 构建；Phase C4.2/C4.4 验收版本 **1.5.0（versionCode 8）**（C4.1/C4.3 时为 1.4.0），插件 **1.3.2**（构建标记 `c3-media2`，C4 系列未改插件） |
 
 ## 2. JVM 单元测试（已通过）
 
@@ -25,12 +25,12 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 ./gradlew :app:testDebugUnitTest --no-daemon
 ```
 
-结果：**BUILD SUCCESSFUL**。Phase A 基线 33 项 → Phase B 63 项 → Phase C1 后 83 项 → Phase C3 后 97 项 → **Phase C4.1/C4.3 后共 112 项（2026-11-27 全绿）**：
+结果：**BUILD SUCCESSFUL**。Phase A 基线 33 项 → Phase B 63 项 → Phase C1 后 83 项 → Phase C3 后 97 项 → Phase C4.1/C4.3 后 112 项 → **Phase C4.2/C4.4 后共 124 项（2026-11-27 全绿）**：
 
 | 测试类 | 项数 | 说明 |
 |---|---|---|
 | `CoreTest` | 25 | 工具协议/消毒/检索/人格/JSON + Phase A 媒体字段 + Phase B 图片载荷字段 + Phase C3 `resend_last_media`/`reply.media`/`CachedMedia` JSON |
-| `AgentEngineTest` | 27 | 主流程 + Phase A 占位 + Phase B 视觉两段式 + Phase C1 表情包视觉/降级 + Phase C3 重发媒体/意图兜底 + Phase C4.1 描述缓存命中/失效/降级 + C4.3 统计回调 |
+| `AgentEngineTest` | 33 | 主流程 + Phase A 占位 + Phase B 视觉两段式 + Phase C1 表情包视觉/降级 + Phase C3 重发媒体/意图兜底 + Phase C4.1 描述缓存命中/失效/降级 + C4.3 统计回调 + **C4.4 历史媒体重识别（命中/强制/缺失/过滤/失败）** |
 | `ConsolidatorTest` | 6 | 摘要/记忆/态度/反思/降级/阈值 |
 | `PromptBuilderTest` | 8 | Phase A 占位 + Phase B 图片三态 + Phase C1 表情包有/无描述态 + Phase C3 `hasCachedMedia` 重发段 |
 | `MediaCacheTest` | 19 | Phase B：Base64→魔数→落盘→trim；Phase C1：`storeBytes` 字节落盘 |
@@ -38,6 +38,7 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 | `VisionDescriberTest` | 7 | Phase B 新增：视觉请求/失败降级/双开关；Phase C4.3：`describeDetailed` 返回 usage/耗时 |
 | `MediaFetcherTest` | 5 | Phase C1 新增：SSRF 白名单 + HttpMediaFetcher 失败语义（不发起真实网络请求） |
 | `VisionDescCacheTest` | 8 | Phase C4.1 新增：缓存 JSON 往返/损坏/空描述/空 key/provider/model/BaseURL 失效/存储异常/覆盖写 |
+| `MediaPersistenceTest` | 6 | Phase C4.2 新增：StoredMessage 媒体字段默认/内存 store 往返/带媒体历史过滤与排序/limit/迁移 SQL 契约（仅 ADD COLUMN）/版本幂等 |
 
 覆盖：
 
@@ -50,6 +51,8 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 - `VisionDescriberTest`（Phase B 新增）：OpenAI 视觉请求含 data URL、文件缺失/非图片/HTTP 错误返回 null、视觉未启用或未同意时不发请求、Anthropic 视觉格式；**Phase C4.3 新增**：`describeDetailed` 返回 response usage（10/5）与耗时，`describe` 兼容委托。
 - `MediaFetcherTest`（Phase C1 新增）：SSRF 白名单允许腾讯 CDN 域名（大小写不敏感）、拒绝 file/ftp/localhost/IPv4/IPv6/白名单外域名/仿冒后缀/超长 URL；`HttpMediaFetcher` 对非法 URL 直接返回 null、不发起真实网络请求；`fun interface` 可注入假实现。
 - `VisionDescCacheTest`（Phase C4.1 新增）：kv 缓存 JSON 往返（desc/model/耗时/token/时间）、key 前缀+小写+BaseURL 归一化、损坏 JSON/空描述/空 key 拒绝、换 provider 类型/BaseURL/model 视为 miss、存储读写异常静默、同 key 覆盖写。
+- `MediaPersistenceTest`（Phase C4.2 新增）：StoredMessage 旧数据默认 text/NULL、媒体字段内存 store 往返、`messagesWithMedia` 过滤 text/空路径并按时间倒序/talker/limit、迁移 SQL 清单（3 条 ALTER、无 DROP/DELETE/CREATE、最新版本幂等）。
+- `AgentEngineTest`（Phase C4.4 扩展）：历史媒体重识别命中缓存不调 API、未命中调用并写缓存、`force` 绕过缓存、媒体文件缺失计入 missing、talker/limit 过滤、视觉未配置时全部失败。
 
 ## 3. 插件 JVM 仿真测试（67/67 通过）
 
@@ -165,7 +168,8 @@ python tools/e2e_test.py
 18. **表情包语义（Phase C1）**：第二账号发表情包 → 插件日志 `[EMOJI] rawLen=... md5=... urlLen=... urlHost=vweixinf.tc.qq.com` → App 日志 `表情包缓存成功: .../cache/media/img_<md5>.jpg · N B · jpg` → `/v1/debug/state.media.last_ok=true` → 视觉双开时 App 日志 `视觉识别成功: …` → AI 回复能体现表情含义且不编造；Mock LLM 请求日志含 `data:image/...;base64,`（OpenAI image_url）；
 19. **表情包降级**：断网/视觉关闭/cdnurl 失效时，表情包事件仍正常文字回复（占位提示词），App 日志出现 `表情包缓存失败（回落占位）` 或 `视觉识别失败（回落占位）`，不崩溃；确认图片消息的 `image_url` 仍不触发任何下载（仅 emoji 允许按白名单下载）。
 20. **AI 重发最近媒体（Phase C3）**：第二账号先发一张图/表情包（App 日志 `图片缓存成功`/`表情包缓存成功`），再发文本「再发一遍刚才那个表情」→ App 日志 `已附加重发媒体: emoji …B`（模型漏标记时为 `命中重发意图（模型未加标记，兜底附加媒体）`）→ 插件 trace `resp bytes=…` → `resp media n=1` → `media decoded len=…` → `media sendImage ok`，插件日志 `已重发媒体: wcai_send_….png · N B · kind=emoji`；微信侧先收到文字、约 300ms 后再收到同一张图片/表情（发送文件 sha256 应与源缓存一致）。旧插件（≤1.2.3）忽略 `reply.media`、只发文字属预期，需升级插件复测。
-21. **视觉描述缓存与成本统计（Phase C4.1/C4.3，App 1.4.0）**：同一图片/表情重复出现（同 md5 或同文件内容）→ 第一次 App 日志 `视觉识别成功: …`，第二次 `视觉描述缓存命中: …`；`/v1/debug/state.vision` 的 `cache_hits` 递增而 `api_calls` 不增、Mock LLM `/__stats.vision` 不增；重启 App 后同 md5 仍命中；`PRAGMA user_version` 仍为 1（DB 未迁移）。
+21. **视觉描述缓存与成本统计（Phase C4.1/C4.3，App 1.4.0+）**：同一图片/表情重复出现（同 md5 或同文件内容）→ 第一次 App 日志 `视觉识别成功: …`，第二次 `视觉描述缓存命中: …`；`/v1/debug/state.vision` 的 `cache_hits` 递增而 `api_calls` 不增、Mock LLM `/__stats.vision` 不增；重启 App 后同 md5 仍命中；（C4.1 阶段）`PRAGMA user_version` 仍为 1；C4.2 起 DB 为 v2（见 §16）。
+22. **媒体落库（DB v2，C4.2）与历史媒体重识别（C4.4，App 1.5.0）**：升级安装 1.5.0 后首次启动，`PRAGMA user_version` 由 1 → 2、messages 由 9 列 → 12 列、旧消息数不变；发图片/表情后 `GET /v1/debug/media/history` 能查到 `msg_type/media_path/media_md5`；`POST /v1/debug/media/reanalyze`（`force=false`）应命中 C4.1 缓存（`cache_hits` 增、`api_calls=0`），`force=true` 应强制调用视觉 API 并覆盖缓存；重启 App 后 history/reanalyze 仍有效；C3 重发在 1.5.0 上仍正常。
 
 > Phase A 真机验收可先用 `tools/mock_llm.py`（见 HANDOVER_NEXT.md §3），无需真实 API Key；回复内容为 mock。
 > Phase B 的 B1 通道用 mock 即可验证；B2 视觉识别必须由用户提供真实视觉 API Key（临时填入 App，不写仓库/文档）。
@@ -178,7 +182,7 @@ python tools/e2e_test.py
 日期/执行人：
 目标设备：机型 / Android / root方案+Zygisk / LSPosed版本
 微信版本： / WAuxiliary版本：
-App构建：targetSdk 34, versionName 1.4.0 (versionCode 7) / 插件 1.3.2（构建 c3-media2）
+App构建：targetSdk 34, versionName 1.5.0 (versionCode 8) / 插件 1.3.2（构建 c3-media2）
 结果：通过 X / 失败 Y
 失败项与日志（App 运行日志 / WAuxiliary 日志 / logcat）：
 备注：
@@ -251,6 +255,7 @@ curl -s -H "X-WCAI-Token: $TOKEN" "http://127.0.0.1:18765/v1/debug/state"
 - 2026-11-26：Phase C1（§12）表情包语义真机验收通过；App 单测 **83/83**、插件 harness **59/59**；交付 App 1.2.0 / 插件 1.2.3。
 - 2026-11-26（深夜）：Phase C3（§13）AI 主动重发媒体（最近图片/表情）真机验收通过；App 单测 **97/97**、插件 harness **67/67**；交付 App 1.3.0 / 插件 1.3.2。
 - 2026-11-27：Phase C4.1（§14）视觉描述缓存 + C4.3 成本/延迟统计完成并真机验证（mock 视觉调用次数 4 次请求→2 次 API、重启后 0 次 API）；App 单测 **112/112**、插件 harness **67/67**；交付 App 1.4.0 / 插件 1.3.2（未改）。C2 0 号实验（§15）结论：原图仅在用户点开大图时落盘、事件处理时不可得，**C2 暂停**。
+- 2026-11-27（下午）：Phase C4.2（§16）媒体落库 DB v2（真机 v1 库 99 条消息迁移后 12 列、数据不丢）+ C4.4 历史媒体重识别（history/reanalyze 接口、force 强制刷新、重启持久化）真机验收通过；App 单测 **124/124**、插件 harness **67/67**；交付 App 1.5.0 / 插件 1.3.2（未改）。
 - 待目标设备执行：§5 完整回归清单（新版本部署后复跑；B2/C1 真实视觉、C3 真实主模型需用户临时提供 API Key，填入设备、不写文件）。
 
 ## 9. 目标设备部署实测记录（2026-11-24，OnePlus PJZ110 / Android 17 / KernelSU+Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7）
@@ -524,7 +529,7 @@ WeChatAI 已重发媒体: … · 138429B
 
 ### 14.1 实现要点
 
-1. **缓存存储（不迁移 DB）**：复用 DB `kv` 表，key = `vision_desc_<图片内容标识>`，value = `{desc, provider_type, provider_base_url, model, latency_ms, prompt_tokens, completion_tokens, at}` JSON；**DB 仍为 schema v1**（实测 `PRAGMA user_version=1`），不新增表/列。
+1. **缓存存储（不迁移 DB）**：复用 DB `kv` 表，key = `vision_desc_<图片内容标识>`，value = `{desc, provider_type, provider_base_url, model, latency_ms, prompt_tokens, completion_tokens, at}` JSON；**C4.1 阶段 DB 仍为 schema v1**（实测 `PRAGMA user_version=1`），不新增表/列（C4.2 起 DB 升 v2，见 §16）。
 2. **缓存 key**：优先插件上报的 `image_md5`（表情包为资源 md5，跨消息稳定）；缺失时用本地媒体文件内容 SHA-256 前 32 hex（内容寻址）；两者都不可得则不缓存。
 3. **失效维度**：命中要求 provider 类型 + BaseURL（去尾斜杠）+ model 与当前视觉配置完全一致；换模型/换服务商/换 BaseURL 视为 miss，成功后覆盖为新值。
 4. **命中路径**：`AgentEngine.resolveImageDescription` 先查缓存，命中直接返回描述（日志 `视觉描述缓存命中: …`），**不调用视觉 API**；失败/空描述不写缓存（`视觉识别失败（回落占位）` 行为不变）。
@@ -575,6 +580,40 @@ App 日志：第 1 张 `视觉识别成功: …`、第 2 张 `视觉描述缓存
 2. **时机修正**：原图/hd 只在**设备使用者点开大图**时由微信瞬时落盘（第三轮 <0.5s），未查看时不出现、不会后台自动下载。插件在收图后 <1s 即处理事件 → **事件处理时原图必然不存在**，C2「原图优先」对当前消息不可行。
 3. **格式修正**：抽检 12 个 wxgf 样本（7KB~116KB），结构 = `"wxgf"` + 可变长头（实测 29/34/38/42B…及 ICC 前缀 607/613/697B）+ Annex-B；自首个 `00 00 00 01 40 01`（VPS）起为 VPS(32)/SPS(33)/PPS(34)/IDR(19)。解析器不能写死 38 字节，必须搜索 VPS 并校验序列（若未来有数据源）。
 4. **附带发现**：同刻还会生成 `th_<hash>hd`（普通 JPEG，约缩略图 3× 线性尺寸，如 120×104→349×303、56×125→163×364），若未来做「原图回补」可作解码失败时的即时降级。
-5. **决策**：按用户确认 **暂停 C2 主链路**（不凭假设实现），转 C4；12 个离线样本与格式结论保留在仓库外（`D:/wcai_c2_samples/`，未提交），未来若有数据源（原图回补机制/CDN+AES 路线）可直接复用。
+5. **决策**：按用户确认 **暂停 C2 主链路**（不凭假设实现），转 C4；12 个离线样本已在验证后按用户要求清理（仓库外不保留微信原图），格式/时机/路径结论保留在本文档与 HANDOVER，需要时可按本附录方法重新采集。
+
+## 16. Phase C4.2 媒体落库（DB v2）+ C4.4 历史媒体重识别验收记录（2026-11-27）
+
+**环境**：同 §14（OnePlus PJZ110 / Android 17 / KernelSU+Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7；App **1.5.0**（versionCode 8，debug）；插件 **1.3.2**（未改）；Mock LLM/视觉；真实桥接 127.0.0.1:18765）。
+
+**自动化基线（2026-11-27）**：
+
+- App：`./gradlew :app:testDebugUnitTest --no-daemon` → **124/124**（C4.1 112 + C4.2/C4.4 新增 12：`AgentEngineTest` +6、`MediaPersistenceTest` +6）；
+- 插件：`bash test/plugin-harness/run.sh mock` → **67/67**（未改插件）。
+
+### 16.1 实现要点
+
+1. **DB v2**：messages 增加 `msg_type TEXT DEFAULT 'text'` / `media_path TEXT` / `media_md5 TEXT`；`onUpgrade` 只执行 `ALTER TABLE ADD COLUMN`（SQL 清单在 `DbMigrations`，纯 JVM 单测校验契约；无 DROP/DELETE/CREATE）；`onDowngrade` 保留数据不做破坏性回退（**1.5.0 起有效**；≤1.4.0 旧版 App 无该处理，回装会因版本降级抛错，需清数据才能回退）；`appendMessages/recentMessages/readMessage/messagesWithMedia` 读写新列；媒体**字节仍不落库**。
+2. **L0 落库**：入站 image/emoji 消息写入 `msg_type/media_path/media_md5`（media_path 为解析成功后的私有缓存路径，失败为 NULL）。
+3. **C4.4 重识别**：`AgentEngine.reanalyzeMedia(talker?, limit, settings, force)` 读取 `messagesWithMedia` → 文件仍存在则走视觉链路（复用 C4.1 缓存；`force` 时忽略缓存并覆盖）→ 返回 `scanned/processed/cache_hits/api_calls/failures/missing`；不触发主模型回复、不写 L1/L2；媒体文件被 trim/清理记为 `missing`。
+4. **debug 接口（仅 debug 构建）**：`GET /v1/debug/media/history?limit=&talker=`（只读列出已落库媒体）、`POST /v1/debug/media/reanalyze`（body `{"talker":"可选","limit":5,"force":false}`，limit 1..20；视觉未配置返回 400）；不参与插件协议。
+
+### 16.2 真机证据
+
+1. **v1 → v2 迁移（真实旧库 99 条消息）**：
+   - 升级前快照：`PRAGMA user_version=1`，messages 9 列，99 条（wxid_lj6mn43zqmhi29 98 + 群 1）；
+   - 安装 App 1.5.0 首次启动后：`user_version=2`，12 列（新增 msg_type/media_path/media_md5），**消息数仍为 99**（旧数据保留；旧行 `msg_type` 默认 text、media_* 为 NULL）；
+   - SQL 语法另用 sqlite3 对 v1 schema 模拟执行迁移 ALTER + v2 新建 schema，均通过。
+2. **媒体落库**：真实桥接注入图片事件（`image_md5=feedc0de…`）与文本事件 → `GET /v1/debug/media/history` 返回 `msg_type=image、media_path=/data/user/0/com.wechatai.app/cache/media/img_feedc0de….jpg、media_md5=feedc0de…`；再注入表情事件后 history=2（image+emoji）；拉取 DB `messages` 表同样可见对应行。
+3. **C4.4 重识别**：
+   - 事件处理时已写 C4.1 缓存 → `POST reanalyze {"limit":5,"force":false}` → `{"scanned":1,"processed":1,"cache_hits":1,"api_calls":0,"failures":0,"missing":0}`；
+   - `{"limit":1,"force":true}` → `api_calls:1`，Mock vision 计数 +1；
+   - 图片+表情两条 → `{"scanned":2,"processed":2,"cache_hits":2,"api_calls":0}`。
+4. **重启持久化**：`am force-stop` → 重启 App → history 仍返回相同媒体行，`reanalyze` 仍 `cache_hits=1/api_calls=0`（C4.1 缓存来自 DB kv）；ping engine=ready。
+5. **回归**：1.5.0 上文本/图片/表情均正常回复；C3 重发文本返回 `reply.media` 1 项（kind=emoji、b64 非空）正常。
+6. **说明**：全部使用 Mock LLM/视觉 + 合成事件（无需真实 Key）；验证用的 DB 副本与微信原图样本已在结束后删除（仓库外不保留用户数据）。
+
+**结论**：C4.2/C4.4 通过：旧库自动迁移且不丢数据，媒体元信息随 L0 落库，历史媒体可按需重识别（优先命中 C4.1 缓存、force 可强制刷新），App 重启后数据持久；插件零改动、协议不变（debug 接口不参与插件协议）。
+
 
 
