@@ -1,7 +1,10 @@
 package com.wechatai.app.core
 
 import com.wechatai.app.core.media.HttpMediaFetcher
+import com.wechatai.app.core.media.MediaFetchAttempt
 import com.wechatai.app.core.media.MediaFetcher
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -67,5 +70,148 @@ class MediaFetcherTest {
         }
         assertTrue(fake.fetch("http://vweixinf.tc.qq.com/x", 8L)!!.isNotEmpty())
         assertNull(fake.fetch("", 8L))
+    }
+
+    // ---------- P1-2：重定向目标必须重新过白名单 ----------
+
+    @Test
+    fun redirectToNonWhitelistedHostIsRejected() {
+        val requested = ArrayList<String>()
+        val result = MediaFetcher.fetchFollowingRedirects(
+            "http://vweixinf.tc.qq.com/a.png",
+            1024L,
+        ) { url ->
+            requested.add(url)
+            if (requested.size == 1) {
+                MediaFetchAttempt(302, null, "http://127.0.0.1/x")
+            } else {
+                // 若真的发起第二次请求，这里会被记录（测试据此断言「没有第二次请求」）
+                MediaFetchAttempt(200, byteArrayOf(1, 2, 3))
+            }
+        }
+        assertNull("重定向到白名单外（本地回环）必须返回 null", result)
+        assertEquals("不得对白名单外目标发起第二次请求", 1, requested.size)
+        assertEquals("http://vweixinf.tc.qq.com/a.png", requested[0])
+    }
+
+    @Test
+    fun redirectToNonWhitelistedDomainIsRejectedWithoutSecondRequest() {
+        val requested = ArrayList<String>()
+        val result = MediaFetcher.fetchFollowingRedirects(
+            "http://vweixinf.tc.qq.com/a.png",
+            1024L,
+        ) { url ->
+            requested.add(url)
+            MediaFetchAttempt(301, null, "https://evil.example.com/steal.png")
+        }
+        assertNull("重定向到非腾讯域必须拒绝", result)
+        assertEquals(1, requested.size)
+    }
+
+    @Test
+    fun redirectToWhitelistedHostIsFollowedOnce() {
+        val requested = ArrayList<String>()
+        val payload = byteArrayOf(9, 8, 7)
+        val result = MediaFetcher.fetchFollowingRedirects(
+            "http://vweixinf.tc.qq.com/a.png",
+            1024L,
+        ) { url ->
+            requested.add(url)
+            if (requested.size == 1) {
+                MediaFetchAttempt(302, null, "https://mmsns.qpic.cn/real.png")
+            } else {
+                MediaFetchAttempt(200, payload)
+            }
+        }
+        assertArrayEquals("白名单域之间的重定向应跟随并返回字节", payload, result)
+        assertEquals(2, requested.size)
+        assertEquals("http://vweixinf.tc.qq.com/a.png", requested[0])
+        assertEquals("https://mmsns.qpic.cn/real.png", requested[1])
+    }
+
+    @Test
+    fun redirectChainLongerThanOneHopIsAbandoned() {
+        val requested = ArrayList<String>()
+        val result = MediaFetcher.fetchFollowingRedirects(
+            "http://vweixinf.tc.qq.com/a.png",
+            1024L,
+        ) { url ->
+            requested.add(url)
+            MediaFetchAttempt(302, null, "https://mmsns.qpic.cn/next.png")
+        }
+        assertNull("最多只跟随 1 次，跳数超限返回 null", result)
+        assertEquals("首跳 + 1 次跟随 = 2 次请求后放弃", 2, requested.size)
+        assertEquals(MediaFetcher.MAX_REDIRECT_HOPS, 1)
+    }
+
+    @Test
+    fun relativeLocationIsResolvedAgainstCurrentUrl() {
+        assertEquals(
+            "相对路径按当前 URL 解析",
+            "http://vweixinf.tc.qq.com/100/20401/real.png",
+            MediaFetcher.resolveRedirectLocation(
+                "http://vweixinf.tc.qq.com/100/20401/stodownload?encfilekey=abc",
+                "/100/20401/real.png",
+            ),
+        )
+        assertEquals(
+            "同目录相对地址",
+            "http://vweixinf.tc.qq.com/100/20401/real.png",
+            MediaFetcher.resolveRedirectLocation("http://vweixinf.tc.qq.com/100/20401/stodownload", "real.png"),
+        )
+        assertEquals(
+            "绝对 URL 原样返回",
+            "https://mmsns.qpic.cn/x.png",
+            MediaFetcher.resolveRedirectLocation("http://vweixinf.tc.qq.com/a.png", "https://mmsns.qpic.cn/x.png"),
+        )
+        assertNull("缺 Location 返回 null", MediaFetcher.resolveRedirectLocation("http://vweixinf.tc.qq.com/a.png", null))
+        assertNull("空 Location 返回 null", MediaFetcher.resolveRedirectLocation("http://vweixinf.tc.qq.com/a.png", "  "))
+        assertNull(
+            "相对解析后落到非白名单域返回 null",
+            MediaFetcher.resolveRedirectLocation("http://vweixinf.tc.qq.com/a.png", "//evil.example.com/x.png"),
+        )
+        assertNull(
+            "Location 为 file 协议返回 null",
+            MediaFetcher.resolveRedirectLocation("http://vweixinf.tc.qq.com/a.png", "file:///etc/passwd"),
+        )
+    }
+
+    @Test
+    fun nonRedirectStatusesAreNotFollowed() {
+        val requested = ArrayList<String>()
+        val notFound = MediaFetcher.fetchFollowingRedirects(
+            "http://vweixinf.tc.qq.com/a.png",
+            1024L,
+        ) { url ->
+            requested.add(url)
+            MediaFetchAttempt(404)
+        }
+        assertNull("404 不跟随、不返回字节", notFound)
+        assertEquals(1, requested.size)
+
+        val noLocation = MediaFetcher.fetchFollowingRedirects(
+            "http://vweixinf.tc.qq.com/a.png",
+            1024L,
+        ) { MediaFetchAttempt(302, null, null) }
+        assertNull("3xx 但没有 Location 视为失败", noLocation)
+
+        assertTrue(MediaFetcher.isRedirect(302))
+        assertFalse(MediaFetcher.isRedirect(200))
+    }
+
+    @Test
+    fun empty2xxBodyIsTreatedAsFailure() {
+        assertNull(
+            "2xx 但空字节返回 null",
+            MediaFetcher.fetchFollowingRedirects("http://vweixinf.tc.qq.com/a.png", 1024L) {
+                MediaFetchAttempt(200, ByteArray(0))
+            },
+        )
+        assertNull(
+            "首跳 URL 本身不在白名单时不发起任何请求",
+            MediaFetcher.fetchFollowingRedirects("http://127.0.0.1/a.png", 1024L) {
+                throw AssertionError("不得发起请求")
+            },
+        )
     }
 }
