@@ -25,7 +25,7 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 ./gradlew :app:testDebugUnitTest --no-daemon
 ```
 
-结果：**BUILD SUCCESSFUL**。Phase A 基线 33 项 → Phase B 63 项 → Phase C1 后 83 项 → Phase C3 后 97 项 → Phase C4.1/C4.3 后 112 项 → Phase C4.2/C4.4 后 124 项 → P1/P2 修复后 169 项 → 补测试缺口（第一批）175 项 → **第二批后共 190 项（2026-11-27 全绿；本次条目以 §17 为准）**：
+结果：**BUILD SUCCESSFUL**。Phase A 基线 33 项 → Phase B 63 项 → Phase C1 后 83 项 → Phase C3 后 97 项 → Phase C4.1/C4.3 后 112 项 → Phase C4.2/C4.4 后 124 项 → P1/P2 修复后 169 项 → 补测试缺口（第一批）175 项 → 第二批 190 项 → **P1-3 备份加固后共 197 项（2026-11-27 全绿；本次条目以 §17 为准）**：
 
 | 测试类 | 项数 | 说明 |
 |---|---|---|
@@ -46,6 +46,7 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 | `BridgeAuthTest` | 8 | P2-6 新增：401/200 鉴权路径、定长比较语义、allowRemote 删除后的 JSON 兼容 |
 | `DbMigrationSqliteTest` | 6 | 缺口 3 新增（§17.6）：**真实 SQLite** 执行 v1→v2 迁移——旧库 99 条不丢、12 列、旧行默认值、逐列不变、重复执行被拒、新建库与迁移库 schema 一致 |
 | `RateLimiterTest` | 7 | 缺口 8 新增（§17.7）：限频窗口翻转/逐时间戳滑窗/会话隔离/并发不超发/空闲队列清理 |
+| `BackupRulesTest` | 7 | P1-3 新增（§17.8）：备份排除规则守护——两套规则齐备、settings/db 排除、cloud+transfer 双段、仅 exclude、domain 合法、cache 用 root 域 |
 
 覆盖：
 
@@ -771,3 +772,31 @@ App 日志：第 1 张 `视觉识别成功: …`、第 2 张 `视觉描述缓存
 - **行为一致性验证（真机）**：1.5.2 覆盖安装后 `tools/e2e_test.py` = **33/33**（鉴权、回复、工具、巩固、反思、暂停、去重、心跳、插件联调全部通过），证明 `DbSchema`/`RateLimiter` 重构未改变行为。
 - **e2e 脚本缺陷修复（国区 Windows）**：`tools/e2e_test.py` 的 `run()` 用 `text=True` 但未指定编码，中文 Windows 下按 GBK 解码 adb 输出的 UTF-8 中文会触发解码失败 → 捕获线程崩溃 → `stdout` 变成 `None` → `read_token()` 抛 `TypeError`，脚本直接不可用。改为显式 `encoding="utf-8", errors="replace"`，并对 `r.stdout` 兜底空串。修复后 `read_token()` 正常读到 32 位 token。
 - **未完成**：本轮想在真机上再验一次「`rate_limit_per_min` 调低 → 第 N+1 条 `rate_limited`」的端到端行为，脚本中途把 debug state 里已掩码的 token 回写导致鉴权失败，该用例已放弃（限频逻辑由 `RateLimiterTest` 的 7 项纯 JVM 用例覆盖，含 8 线程并发）；设备设置已用开测前备份完整还原（token 32 位、白名单、rate=20、视觉双开）。
+
+### 17.8 P1-3 备份加固（2026-11-27 晚，**未启动 release 流程**）
+
+审查 P1-3：`allowBackup=true` + `settings_json` 明文含 4 类密钥（provider/vision/search 的 apiKey + bridge.token），备份会把密钥带出设备。本轮只做**加固**，不做 release 打包/签名（用户明确暂缓）。
+
+**做法（保留 allowBackup=true）**：换机/重装仍可迁移人格与记忆，但用两套排除规则把含密钥的 `wechatai_settings.xml`、数据库与缓存排除在云备份/设备迁移之外：
+
+| 文件 | 适用版本 | manifest 属性 |
+|---|---|---|
+| `res/xml/data_extraction_rules.xml` | Android 12+ | `android:dataExtractionRules` |
+| `res/xml/backup_rules.xml` | Android 11 及以下 | `android:fullBackupContent` |
+
+两套口径一致，各 5 条 exclude：`sharedpref/wechatai_settings.xml`、`database/wechatai.db`、`root/cache`、`root/code_cache`、`file/media`（云备份与设备迁移两段都排除，避免漏一个出口）。
+
+**过程中修正的真实缺陷**：初版把缓存写成 `domain="file" path="cache"`——但 `cacheDir` 位于应用私有目录**根下**（`root` 域），不是 `files/`。写错域会让该条规则静默失效。已改为 `root/cache`（`code_cache` 同理），并在测试中锁定「cache 必须用 root 域、不得写成 file 域」。
+
+**守护测试 `BackupRulesTest`（7 项）**：manifest 声明两套规则且 allowBackup=true、两份规则都排除 settings/db、data-extraction 的 cloud-backup 与 device-transfer 两段都排除、规则用 exclude 而非 include 白名单、**所有 domain 都是 AOSP 允许值**、cache/code_cache 归属 root 域、规则与 manifest 中无密钥字面量。
+
+**变异验证**：删掉 `device-transfer` 段里的 settings 排除 → 恰好 `dataExtractionRulesCoverCloudBackupAndDeviceTransfer` 失败；还原后全绿。
+
+**真机验证的边界（如实记录，未把它当作证据）**：
+- `adb backup`（已废弃）**不遵守** manifest 的备份配置——实测即使 `allowBackup=false`，它仍把 `sp/wechatai_settings.xml`（2430B）与 `db/wechatai.db`（73728B）原样导出。因此不能拿 `adb backup` 验证排除规则。
+- 改用真实备份框架（`bmgr` + `com.android.localtransport`）：`backupnow` 报 Success、logcat 可见 `Calling doFullBackup() on com.wechatai.app` 且**无规则解析错误**，但该 ColorOS 设备的 transport 未落盘该包的数据块（`backing-up/` 下为空、`@pm@` 仅含包名元数据），**无法从数据侧判定排除是否生效**。
+- 结论：规则已正确编译进 APK（`aapt2 dump xmltree` 可见 5 条 exclude 与正确 domain）、manifest 属性生效（`aapt2 dump xmltree AndroidManifest.xml` 见 `allowBackup=true` / `fullBackupContent` / `dataExtractionRules`）、domain 取值经 AOSP 允许集校验；**真机端到端备份演练不做结论**，记为待有可落盘 transport 的设备时复验。
+
+**产物**：升 `versionCode 10→11` / `versionName 1.5.2→1.5.3`，重建 `dist/WeChatAI-App-1.5.3-debug.apk`（sha256 `dd36d15ea49198b9aa30548222f3bbbd6ed1189720c7fb3884d5dd3e44921bba`，AAPT 校验 versionCode=11 / versionName=1.5.3）；1.5.0/1.5.1/1.5.2 保留。
+
+**验证**：单测 **190 → 197**（`BackupRulesTest` +7）；harness **71/71** 未变；1.5.3 真机 `tools/e2e_test.py` = **33/33**。

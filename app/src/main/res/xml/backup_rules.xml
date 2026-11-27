@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  P1-3：备份排除规则（Android 11 及以下，android:fullBackupContent）。
+  与 data_extraction_rules.xml 同口径：排除含密钥的 settings prefs、数据库与缓存。
+  注意 cache/ 位于应用根目录（root 域），不是 file 域。
+-->
+<full-backup-content>
+    <exclude domain="sharedpref" path="wechatai_settings.xml" />
+    <exclude domain="database" path="wechatai.db" />
+    <exclude domain="root" path="cache" />
+    <exclude domain="root" path="code_cache" />
+    <exclude domain="file" path="media" />
+</full-backup-content>

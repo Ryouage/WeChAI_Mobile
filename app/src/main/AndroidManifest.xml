@@ -19,9 +19,19 @@
         <package android:name="io.github.wauxv.v1" />
     </queries>
 
+    <!--
+      P1-3：allowBackup 保持 true（用户换机/重装仍可迁移人格与记忆），但用两套规则把
+      **含密钥的 settings prefs**（provider/vision/search 的 apiKey + bridge.token）、
+      数据库与媒体缓存排除在云备份/设备迁移之外：
+        · Android 12+ → android:dataExtractionRules
+        · Android 11 及以下 → android:fullBackupContent
+      两套规则口径一致，见 res/xml/backup_rules.xml 与 data_extraction_rules.xml。
+    -->
     <application
         android:name=".WeChatAiApp"
         android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@drawable/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
