@@ -566,7 +566,7 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 - **顺路** P3-9 删除死字段 `VisionConfig.timeoutMs`；P3-13 注释更正；docs/02/03/04/07 与代码对齐。
 - **测试**：`./gradlew :app:testDebugUnitTest --rerun-tasks` = **169/169**（124 + 45）；`bash test/plugin-harness/run.sh mock` = **67/67**。
 - **交付物**：`./gradlew :app:assembleDebug` → `dist/WeChatAI-App-1.5.1-debug.apk`（sha256 `bb79d17f21958ba69fbb1c2428770130eb2d91d2b340a2b9b0f3d00662310936`，AAPT 校验 versionCode 9 / versionName 1.5.1）；插件 1.3.2 未重建。
-- **待真机复跑（下次会话）**：`curl` 413/401 路径、`am broadcast` 两种 action 对比、表情包真实下载（重定向收紧后仍需直连 200）、kv 清理后 `sqlite3` 行数抽查。
+- **真机复跑（2026-11-27 23:03–23:22，点此已完成）**：1.5.1 覆盖安装数据不变；P2-6 鉴权 200/401×3 通过；P2-5 >2MB 413 且不进 router、恰好 2MB 仍 200；P1-1 临时假 Key 只显示 `tvly****cdef`；P2-1 二次投递 `skip/duplicate` 且 `media.last_at` 不变；P2-7 错误 action/无 action 均无反应、正确 action 才唤醒；P1-4 kv 清理 SQL 在真实 v2 库副本上成立；**P1-2 真实表情包直连 200 缓存成功（9,850B GIF）**；C4.2 落库/C4.4 重识别/C3 重发正常；`tools/e2e_test.py` **33/33**、App 单测 **169/169**、harness **67/67**。详见 `docs/06-testing.md` §17.5。
 
 ---
 

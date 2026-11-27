@@ -686,4 +686,34 @@ App 日志：第 1 张 `视觉识别成功: …`、第 2 张 `视觉描述缓存
 
 - App **1.5.1**（versionCode 9，debug）：`./gradlew :app:assembleDebug` 产物重建为 `dist/WeChatAI-App-1.5.1-debug.apk`（1.5.0 及更早保留在 `dist/`），sha256 见 `docs/03` §2.1。
 - 插件 **1.3.2** 未变（`dist/WeChatAI-Plugin-1.3.2.zip` sha256 不变）。
-- 本次未做真机验证：P2-5/P2-6/P2-7 的真机侧行为（`curl` 413/401、`am broadcast` action 对比、表情包真实下载路径）留待下一次真机会话按 §5 流程复跑。
+- 真机复跑已完成（2026-11-27 23:03–23:22），逐项证据见 §17.5（含 413/401/唤醒 action/表情包真实下载链路/C4.4/C3 与 E2E 33/33）。
+
+### 17.5 真机复跑（2026-11-27 23:03–23:22，App 1.5.1 / 插件 1.3.2，未重推插件）
+
+**环境**：OnePlus PJZ110 / Android 17 / 微信 8.0.65 / WAuxiliary 1.2.7.r1499.4dcd678；Mock LLM+视觉（`tools/mock_llm.py 19090` + `adb reverse`）；桥接 `adb forward tcp:18765`；触发白名单仍仅 `wxid_lj6mn43zqmhi29`。
+
+**安装与数据**：`adb install -r dist/WeChatAI-App-1.5.1-debug.apk` 覆盖 1.5.0 成功；`dumpsys` 显示 versionCode 9 / versionName 1.5.1；`/v1/ping` 返回 `1.5.1`；升级前 107 条消息 / 6 条记忆 / kv 72 键保持不变（覆盖安装不做 DB 动作，`user_version` 仍 2、messages 12 列）。
+
+| 项 | 真机证据 | 结论 |
+|---|---|---|
+| **1.5.1 升级** | versionCode 9/versionName 1.5.1；ping `version=1.5.1`；数据/DB 结构不变 | 通过 |
+| **P2-6 鉴权** | 正确 token → 200；错误 token → 401 `unauthorized`；无 header → 401；空 header → 401；POST /v1/event 错误 token 亦 401 | 通过 |
+| **P2-5 413** | `Content-Length: 2097153` → `HTTP/1.1 413 Payload Too Large` + `{"code":"payload_too_large"}`，**未进入 router**（无 request_id）；恰好 2MB（2,097,139B）→ 仍 200 | 通过 |
+| **P1-1 掩码** | 临时写入假 Key `tvly-FAKEKEY-…` → `/v1/debug/state` 仅返回 `tvly****cdef`，明文不出现在响应；provider/vision/search/bridge 四字段均掩码；`bridge.allowRemote` 与 `vision.timeoutMs` 已不在输出中 | 通过（随后已还原设置） |
+| **P2-1 去重** | 同 event_id 连投两次：首次正常处理（表情包缓存 67B），二次 `{"ok":true,"action":"skip","reason":"duplicate"}`；`media.last_at` 未后移；日志`收到消息`/`表情包缓存成功`各 1 条 | 通过 |
+| **P2-7 唤醒** | App 运行中：`am broadcast -a NOT_WAKE -p com.wechatai.app` → 无日志；`-n com.wechatai.app/.service.WakeReceiver`（无 action）→ 无日志；`-a com.wechatai.app.action.WAKE` → `收到唤醒广播: com.wechatai.app.action.WAKE` | 通过 |
+| **P1-4 kv** | 真实 DB（v2，kv 77 键）副本上执行实现同款 SQL：7 天 TTL 删过期/留新（合成探针验证）；500 上限裁剪 18 条后=500；`clearContactData` 精确键删 3 个且不误删 `media_last_wxid_other` | 通过（SQL 契约在真实 schema 上成立） |
+| **P1-2 表情包真实链路** | 第二账号发表情包 → 插件 `[EMOJI] rawLen=2073 md5=724955b5… urlLen=284 urlHost=wxapp.tc.qq.com` → App `表情包缓存成功: …/img_724955b5….gif · 9850B · gif` → `state.media.last_ok=true` → 视觉 mock 计数 0→1 → 微信侧 `已回复 渚 · 1 段 · 347ms`；**无** `表情包缓存失败（回落占位）` | 通过（收紧重定向未破坏成功路径） |
+| **CDN 重定向旁证** | 对 `wxapp.tc.qq.com`/`vweixinf.tc.qq.com` 根路径探测：均为 404 且无 `Location`（无 30x），与真机直连 200 一致 | 佐证 |
+| **C4.2 落库** | 真实 emoji 行：`msg_type=emoji`、`media_path=…/img_724955b5….gif`、`media_md5=724955b5…`；`messages` 12 列、`user_version=2`；media_path/md5 最大长度 82/32（无字节入库） | 通过 |
+| **C4.4 重识别** | `GET /v1/debug/media/history?limit=5` → 2 条（真实 emoji + 合成 image）；`reanalyze {"limit":3,"force":false}` → `scanned:2 processed:2 cache_hits:1 api_calls:1`；`{"limit":1,"force":true}` → `outcome=api`、mock vision 计数 +1 | 通过 |
+| **C3 重发** | 文本「再发一遍刚才那个表情」→ `action=reply` 且 `reply.media` 1 项（kind=emoji、mime=image/png、b64 非空） | 通过 |
+| **文本链路回归** | 普通文本、图片占位、表情包后续文本均正常回复；`/v1/debug/consolidate` 正常（摘要/记忆/态度） | 通过 |
+| **App E2E** | `python tools/e2e_test.py` → **33/33** | 通过 |
+| **自动化基线** | `./gradlew :app:testDebugUnitTest --rerun-tasks` = **169/169**；`bash test/plugin-harness/run.sh mock` = **67/67** | 通过 |
+
+**A/B 对照（重要）**：首次跑 e2e 出现 2 个失败（`摘要内容落库`/`记忆内容落库`，均断言「火锅」）。用 `adb install -r -d` 回装 1.5.0 基线复跑，**同样 31/33 且失败项完全相同** → 与本次 P1/P2 改动无关。根因是 `tools/mock_llm.py` 的 `detect_facts` **变量遮蔽**：`for kw, kind, text, tags in rules` 覆盖了函数参数 `text`，判断退化为「关键词是否出现在规则自身文本里」→ 15 条规则恒命中，「火锅」默认分支不可达。已修复（循环变量改名），并同步把 e2e 两条断言改为验证「本会话对话内容（考试）被巩固落库」，修复后 33/33。详见 commit `0cedb24`。
+
+**遗留（非阻塞）**：本轮为缺陷修复迭代，未做真实视觉 API / 真实主模型复测（沿用 Mock）；未重推插件（零改动，仍 1.3.2 / `c3-media2`）。
+
+**说明**：复跑过程中曾把 debug state 中**已掩码**的 token 误回写设置（存储变成 `1239****b467`），已用开测前的原始 settings 备份完整还原 32 位真实 token，并校验 `len=32`、全 hex、`/v1/ping` 正常、插件心跳恢复；无残留影响。
