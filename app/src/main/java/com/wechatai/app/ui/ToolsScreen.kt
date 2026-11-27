@@ -30,7 +30,7 @@ private data class ToolDef(val id: String, val title: String, val desc: String)
 
 private val TOOL_DEFS = listOf(
     ToolDef("memory_search", "检索记忆", "聊天中主动检索长期记忆（按相关度召回）"),
-    ToolDef("memory_save", "写入记忆", "把重要信息主动写入长期记忆（去重合并）"),
+    ToolDef("memory_save", "写入记忆", "把重要信息主动写入长期记忆（去重合并；默认关闭，可按联系人单独开）"),
     ToolDef("time_now", "当前时间", "获取日期、时间与星期"),
     ToolDef("web_search", "联网搜索", "搜索实时信息，需要先在设置中配置搜索服务"),
     ToolDef("note_add", "添加笔记", "给主人记录一条备忘"),
@@ -49,6 +49,12 @@ fun ToolsScreen(vm: MainViewModel) {
             SectionCard("工具权限") {
                 Text(
                     "AI 只能使用这里允许的工具；未授权工具会被直接拒绝并记录审计日志。后台场景没有「确认」交互，因此只有「关闭/自动执行」两档。",
+                    style = MaterialTheme.typography.bodySmall, color = WcaiMuted,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "「写入记忆」默认关闭（防被对话诱导固化记忆）。打开后仍可在「联系人档案 → 记忆权限」对单个联系人或群单独禁止；" +
+                        "关闭的会话无论全局如何都不会写入记忆，也不会自动巩固。",
                     style = MaterialTheme.typography.bodySmall, color = WcaiMuted,
                 )
                 Spacer(Modifier.height(6.dp))

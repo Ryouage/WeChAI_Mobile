@@ -147,7 +147,10 @@ data class ToolPermissions(val modes: Map<String, String> = emptyMap()) {
         const val MODE_AUTO = "auto"
         val DEFAULT_MODES = mapOf(
             "memory_search" to MODE_AUTO,
-            "memory_save" to MODE_AUTO,
+            // P2-4（2026-11-28，用户确认）：memory_save 默认 OFF，防记忆投毒/被诱导固化。
+            // AI 仍可检索记忆（memory_search 保持 auto）；如需让 AI 主动写记忆，在「工具权限」打开，
+            // 并可按联系人在「联系人档案 → 记忆权限」单独开/关。
+            "memory_save" to MODE_OFF,
             "time_now" to MODE_AUTO,
             "web_search" to MODE_OFF,
             "note_add" to MODE_OFF,

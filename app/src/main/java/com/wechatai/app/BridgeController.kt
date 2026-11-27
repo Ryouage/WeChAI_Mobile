@@ -278,6 +278,12 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
             val talker = o.optString("talker", "")
             val name = o.optString("display_name", talker)
             if (talker.isBlank()) return json(400, BridgeJson.errorResponse("bad_request", "talker required"))
+            // P2-4：该会话关闭记忆写入时，手动巩固同样拒绝（与自动巩固同一口径）
+            if (!container.engine.memoryWritingAllowed(talker, container.settings.current())) {
+                return json(200, JSONObject().put("ok", false)
+                    .put("code", "memory_disabled")
+                    .put("message", "该会话已关闭记忆写入"))
+            }
             val report = synchronized(container.contactLock(talker)) {
                 container.engine.consolidator.consolidate(talker, name, container.settings.current())
             }

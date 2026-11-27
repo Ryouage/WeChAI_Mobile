@@ -47,10 +47,11 @@ class KVRetentionTest {
     @Test
     fun contactKeysAreExactAndParameterFriendly() {
         val keys = KvRetention.contactKeys(talker)
-        assertEquals(3, keys.size)
+        assertEquals("P2-4 起为 4 项（新增记忆开关键）", 4, keys.size)
         assertEquals(KvRetention.MEDIA_LAST_PREFIX + talker, keys[0])
         assertEquals(KvRetention.LAST_CONSOLIDATED_PREFIX + talker, keys[1])
         assertEquals(KvRetention.MUTE_PREFIX + talker, keys[2])
+        assertEquals("P2-4：记忆开关键也必须随联系人清空", com.wechatai.app.core.memory.MemoryPolicy.keyFor(talker), keys[3])
         assertTrue(KvRetention.isContactKey(KvRetention.MEDIA_LAST_PREFIX + talker, talker))
         assertFalse("前缀相同但不是同一联系人", KvRetention.isContactKey(KvRetention.MEDIA_LAST_PREFIX + talker + "x", talker))
         // 键名里带引号/分号也只作为绑定参数值，不影响 SQL 结构

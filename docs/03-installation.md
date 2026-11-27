@@ -27,26 +27,26 @@
 
 ## 2. 安装 App
 
-> 当前交付版本：**App 1.5.3（versionCode 11，debug）/ 插件 1.3.2**；桥接协议仍为 **v1**（Phase B/C1/C3 新增字段全部可选，Phase C4.1/C4.3 与 C4.2/C4.4 均未新增协议字段，向后兼容）。
+> 当前交付版本：**App 1.5.4（versionCode 12，debug）/ 插件 1.3.2**；桥接协议仍为 **v1**（Phase B/C1/C3 新增字段全部可选，Phase C4.1/C4.3 与 C4.2/C4.4 均未新增协议字段，向后兼容）。
 > App 1.5.0 支持 Phase B（图片消息本地缩略图 Base64 上报、私有媒体缓存、视觉两段式识别与失败降级）、**Phase C1「表情包语义」**（插件从原始 XML 解析表情 `md5`/`cdnurl` 上报，App 仅对白名单腾讯 CDN 下载表情图片 → 私有缓存 → 视觉模型识别图案含义 → 主模型自然回应；下载/识别失败回落占位；插件全程不下载、不联网、不调用 WA `downloadImg`）与 **Phase C3「AI 主动重发媒体」**：用户明确要求「再发一遍/重发刚才那张图或表情」时，App 把本会话最近一次缓存的图片/表情随回复 `reply.media` 下发给插件，插件写缓存后调用 WA `sendImage` 再发一次（一次最多 1 张、源文件 ≤500KB；失败只记日志、不影响文字回复）。App 1.4.0 另新增 **Phase C4.1「视觉描述缓存」与 C4.3「成本/延迟统计」**：按 `image_md5`（缺失时用本地文件内容 SHA-256）把视觉识别结果缓存到 DB `kv`（key `vision_desc_*`，含 provider/model/耗时/token/时间；换 provider/model/BaseURL 自动失效；命中不调视觉 API、失败不缓存），并在 `/v1/debug/state.vision` 暴露 requests/cache_hits/api_calls/failures/latency/tokens 统计；**DB 仍为 v1，插件零改动**。App 1.5.0 再新增 **Phase C4.2「媒体落库（DB v2）」与 C4.4「历史媒体重识别」**：messages 表增加 `msg_type/media_path/media_md5`（`onUpgrade` v1→v2 只做 ADD COLUMN，旧数据默认 `text`/NULL，不丢数据；**降级说明**：≤1.4.0 旧版 App 遇到 v2 数据库会因版本降级抛错，需清除 App 数据才能回退；1.5.0 起新增 `onDowngrade` 保留数据，未来回退到 ≥1.5.0 可安全共存）；带媒体的历史消息可按需通过 debug 接口 `POST /v1/debug/media/reanalyze`（body `{"talker":"可选","limit":5,"force":false}`，仅 debug）重跑视觉链路、刷新 C4.1 描述缓存（`force=true` 强制重新识别），`GET /v1/debug/media/history` 可查看已落库媒体。
 > 历史产物仍保留：App 1.0.1 / 1.1.0 / 1.1.1 / 1.2.0，插件 1.0.8 / 1.1.2 / 1.2.3（Phase A/B/C1 验收记录见 `docs/06-testing.md` §10/§11/§12）；C1 的插件 1.2.1/1.2.2、C3 的插件 1.3.0/1.3.1 为开发中间版本，**最终交付为 App 1.5.0 + 插件 1.3.2**。
 
 ```bash
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 # 或使用交付物：
-adb install -r dist/WeChatAI-App-1.5.3-debug.apk
+adb install -r dist/WeChatAI-App-1.5.4-debug.apk
 ```
 
 ### 2.1 交付物与 sha256 校验
 
 | 交付物 | sha256 |
 |---|---|
-| `dist/WeChatAI-App-1.5.3-debug.apk` | `dd36d15ea49198b9aa30548222f3bbbd6ed1189720c7fb3884d5dd3e44921bba` |
+| `dist/WeChatAI-App-1.5.4-debug.apk` | `35fb37184b8a8ebcc601f7d435f7070327f7c66f0e269916a07f7f9cf9b4fc69` |
 | `dist/WeChatAI-Plugin-1.3.2.zip` | `b82e43787108906868cb5933fa5fc45c47329c2b925e81383f2a05a5ba33e29f`（未重建，与 C3 交付一致） |
 
 ```bash
 # Git Bash / Linux / macOS
-sha256sum dist/WeChatAI-App-1.5.3-debug.apk dist/WeChatAI-Plugin-1.3.2.zip
+sha256sum dist/WeChatAI-App-1.5.4-debug.apk dist/WeChatAI-Plugin-1.3.2.zip
 # Windows PowerShell
 Get-FileHash dist\WeChatAI-App-1.5.1-debug.apk -Algorithm SHA256
 ```
@@ -57,7 +57,9 @@ Get-FileHash dist\WeChatAI-App-1.5.1-debug.apk -Algorithm SHA256
 >
 > **App 1.5.2（2026-11-27）**：测试加固迭代，**无功能/协议/DB 变更**——把建表 DDL 抽到 `DbSchema`（与运行时同源，供真实 SQLite 迁移测试使用）、把限频抽为纯 JVM `RateLimiter`（`AppContainer.allowRate` 委托，行为一致），并补齐测试缺口 3/4/8 与插件 harness 大响应回归；单测 190、harness 71。从 1.5.1 直接覆盖安装即可。详见 `docs/06-testing.md` §17.6/§17.7。
 >
-> **App 1.5.3（2026-11-27，当前）**：**P1-3 备份加固**，无功能/协议/DB 变更。保留 `allowBackup=true`（换机仍可迁移人格与记忆），但新增两套备份排除规则（Android 12+ 的 `dataExtractionRules` 与 Android 11 及以下的 `fullBackupContent`），把**含 4 类密钥的 settings prefs**、数据库与缓存排除在云备份与设备迁移之外。**这不是 release 打包**（release/签名/关闭 debug 接口仍暂缓）；从 1.5.2 直接覆盖安装即可。详见 `docs/06-testing.md` §17.8。
+> **App 1.5.4（2026-11-28，当前）**：**P2-4 记忆写入默认关闭 + 按会话单独控制**，无协议/DB 变更。`memory_save` 全局默认 **off**（防记忆投毒；`memory_search` 仍开启）；打开后仍可在「联系人档案 → 记忆权限」对单个联系人或群设为「允许/禁止/跟随全局」——禁止时该会话既不写入 `memory_save`、也不做自动巩固（对话与回复不受影响），已存记忆保留。群聊按会话独立设置。详见 `docs/06-testing.md` §17.11。
+>
+> **App 1.5.3（2026-11-27）**：**P1-3 备份加固**，无功能/协议/DB 变更。保留 `allowBackup=true`（换机仍可迁移人格与记忆），但新增两套备份排除规则（Android 12+ 的 `dataExtractionRules` 与 Android 11 及以下的 `fullBackupContent`），把**含 4 类密钥的 settings prefs**、数据库与缓存排除在云备份与设备迁移之外。**这不是 release 打包**（release/签名/关闭 debug 接口仍暂缓）；从 1.5.2 直接覆盖安装即可。详见 `docs/06-testing.md` §17.8。
 >
 > 关于插件内置副本：**App 1.5.1 交付版 APK 的 assets 内置插件副本仍为 1.3.2**（C4.1/C4.3/C4.2/C4.4 均未改插件），与 `dist/WeChatAI-Plugin-1.3.2.zip` 一致；一键部署（§3 方式 A）与 zip/手动部署（方式 B/C）效果一致。
 > **数据库升级提示**：从 App ≤1.4.0 升级到 1.5.0 时，首次启动会自动把 DB 从 v1 迁移到 v2（只加列、不丢数据）；已升级到 v2 后如临时回装旧版 App（≤1.4.0），旧版按显式列名读写仍可用（v2 多余列有默认值），但不要再回写不兼容的数据结构。
@@ -128,7 +130,7 @@ bash tools/check_target.sh
 目标设备连接 adb 后，可运行：
 
 ```bash
-bash tools/install_on_target.sh   # 安装 App 1.5.3 并推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.5.3-debug.apk）
+bash tools/install_on_target.sh   # 安装 App 1.5.4 并推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.5.4-debug.apk）
 # 若脚本内置默认 APK 变量仍指向旧版本，用 APK=... 覆盖即可
 ```
 

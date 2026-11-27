@@ -10,6 +10,7 @@ import com.wechatai.app.core.llm.LlmMessage
 import com.wechatai.app.core.llm.LlmRequest
 import com.wechatai.app.core.media.LlmVisionDescriber
 import com.wechatai.app.core.memory.AgentStore
+import com.wechatai.app.core.memory.MemoryPolicy
 import com.wechatai.app.core.memory.StoreStats
 import com.wechatai.app.core.model.ChatEvent
 import com.wechatai.app.core.model.ContactAttitude
@@ -40,6 +41,8 @@ data class ContactDetailData(
     val memories: List<MemoryItem>,
     val evolutions: List<EvolutionRecord>,
     val messages: List<com.wechatai.app.core.model.StoredMessage>,
+    /** P2-4：该会话的记忆写入状态（inherit/on/off） */
+    val memoryState: String = MemoryPolicy.STATE_INHERIT,
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -278,7 +281,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 memories = container.db.memoriesFor(talker, 100),
                 evolutions = container.db.listEvolutions("attitude:" + talker, 30),
                 messages = container.db.recentMessages(talker, 40),
+                memoryState = memoryStateOf(talker),
             )
+        }
+    }
+
+    /** P2-4：读取某会话的记忆写入状态（inherit / on / off） */
+    fun memoryStateOf(talker: String): String = try {
+        MemoryPolicy.stateOf(container.db.meta(MemoryPolicy.keyFor(talker)))
+    } catch (e: Exception) {
+        MemoryPolicy.STATE_INHERIT
+    }
+
+    /** P2-4：设置某会话的记忆写入状态；inherit 表示删除该键、跟随全局 */
+    fun setMemoryState(talker: String, state: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val value = MemoryPolicy.valueFor(state)
+                if (value == null) {
+                    container.db.deleteMeta(MemoryPolicy.keyFor(talker))
+                } else {
+                    container.db.setMeta(MemoryPolicy.keyFor(talker), value)
+                }
+                showToast("已更新：" + MemoryPolicy.describe(state))
+                loadContactDetail(talker)
+            } catch (e: Exception) {
+                showToast("保存失败: " + e.message)
+            }
         }
     }
 

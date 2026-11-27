@@ -63,6 +63,12 @@ interface AgentStore {
     fun meta(key: String): String?
     fun setMeta(key: String, value: String)
 
+    /** 删除单个 kv 键（nullable 语义：不存在时静默）；默认空实现供旧/测试实现兼容。 */
+    fun deleteMeta(key: String) {
+        // 默认实现：用空值近似删除（真实实现见 WeChatAiDb/InMemoryAgentStore）
+        setMeta(key, "")
+    }
+
     /**
      * P1-4b：清理过期的事件去重键（`seen_event_*`）。
      *

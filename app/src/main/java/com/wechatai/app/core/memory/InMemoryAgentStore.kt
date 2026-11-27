@@ -126,6 +126,10 @@ class InMemoryAgentStore : AgentStore {
         metas[key] = value
     }
 
+    override fun deleteMeta(key: String) {
+        metas.remove(key)
+    }
+
     override fun stats(): StoreStats = StoreStats(
         messages = messages.size,
         memories = memories.size,

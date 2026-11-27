@@ -136,7 +136,9 @@ def base_settings(token, old):
             "groupReplyEnabled": True,
             "proactiveEnabled": False,
         },
-        "tools": {},
+        # P2-4（2026-11-28）：memory_save 默认改为 off（防记忆投毒）。本脚本要验证「巩固产生摘要/记忆」，
+        # 因此显式打开 memory_save（否则 debug 巩固接口会返回 memory_disabled）。
+        "tools": {"memory_save": "auto", "memory_search": "auto", "time_now": "auto"},
         "search": {"provider": "none", "endpoint": "", "apiKey": "", "maxResults": 5},
         "bridge": {"port": BRIDGE_PORT, "token": token, "authEnabled": True, "allowRemote": False},
         "triggers": {

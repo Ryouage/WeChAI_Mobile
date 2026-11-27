@@ -274,6 +274,19 @@ class AppContainer(val context: Context) {
 
     fun scheduleConsolidation(talker: String, displayName: String) {
         val cfg = settings.current()
+        // P2-4（方案 B）：该会话关闭记忆写入时，连自动巩固也跳过——否则「我关了记忆，它还自己记」。
+        // 对话本身不受影响（回复照常），只是不再产生 L1/L2 写入。
+
+        // P2-4（方案 B）：该会话关闭记忆写入时，连自动巩固也跳过——否则「我关了记忆，它还自己记」。
+        // 对话本身不受影响（回复照常），只是不再产生 L1/L2 写入。
+        // P2-4（方案 B）：该会话关闭记忆写入时，连自动巩固也跳过——否则「我关了记忆，它还自己记」。
+        // 对话本身不受影响（回复照常），只是不再产生 L1/L2 写入。
+        // 注意：本守卫位于 Android 侧（AppContainer 依赖 Context），当前只有策略层单测覆盖（MemoryPolicyTest/
+        // AgentEngineTest），没有容器级测试；改动此处必须同步确认 memoryWritingAllowed 的契约仍成立。
+        if (!engine.memoryWritingAllowed(talker, cfg)) {
+            log("INFO", "该会话记忆写入已关闭，跳过巩固: " + talker)
+            return
+        }
         if (!engine.consolidator.shouldConsolidate(talker, cfg.agent.consolidationEveryMessages)) return
         scope.launch {
             try {

@@ -505,6 +505,10 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
         writableDatabase.insertWithOnConflict("kv", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
+    override fun deleteMeta(key: String) {
+        writableDatabase.delete("kv", "key=?", arrayOf(key))
+    }
+
     override fun stats(): StoreStats {
         fun count(table: String): Int {
             readableDatabase.rawQuery("SELECT COUNT(*) FROM " + table, null).use { c ->

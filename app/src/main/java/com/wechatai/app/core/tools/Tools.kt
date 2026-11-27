@@ -25,6 +25,11 @@ data class ToolContext(
     val transport: LlmTransport,
     val store: AgentStore,
     val reflection: Boolean = false,
+    /**
+     * P2-4：本会话是否允许写入记忆（由引擎按 [com.wechatai.app.core.memory.MemoryPolicy] 计算后注入）。
+     * 默认 true 以保持旧测试/旧调用点行为；真实运行路径一定会显式传值。
+     */
+    val memoryWriteAllowed: Boolean = true,
 )
 
 data class ToolResult(val ok: Boolean, val output: String, val summary: String = "") {
@@ -66,10 +71,18 @@ class MemorySearchTool : AgentTool {
 }
 
 class MemorySaveTool : AgentTool {
-    override val name = "memory_save"
+    override val name = NAME
+
+    companion object {
+        /** 工具名常量（引擎与 UI 共用，避免字面量散落） */
+        const val NAME = "memory_save"
+    }
+
     override val description = "把值得长期记住的信息写入记忆"
     override val argsHint = "{\"text\":\"要记住的内容\",\"kind\":\"fact|preference|event|promise\",\"importance\":1-10}"
     override fun run(ctx: ToolContext, args: JSONObject): ToolResult {
+        // P2-4：会话级「记忆写入」开关（全局 off 已在 ToolRegistry.execute 前被拦，这里管会话级）
+        if (!ctx.memoryWriteAllowed) return ToolResult.error("该会话未开启记忆写入（可在联系人档案里打开）")
         val text = args.optString("text", "").trim()
         if (text.isEmpty()) return ToolResult.error("text 不能为空")
         if (text.length > 500) return ToolResult.error("内容过长")

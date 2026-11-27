@@ -25,12 +25,13 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 ./gradlew :app:testDebugUnitTest --no-daemon
 ```
 
-结果：**BUILD SUCCESSFUL**。Phase A 基线 33 项 → Phase B 63 项 → Phase C1 后 83 项 → Phase C3 后 97 项 → Phase C4.1/C4.3 后 112 项 → Phase C4.2/C4.4 后 124 项 → P1/P2 修复后 169 项 → 补测试缺口（第一批）175 项 → 第二批 190 项 → P1-3 备份加固 197 项 → **P2-3 媒体边界后共 204 项（2026-11-28 全绿；本次条目以 §17 为准）**：
+结果：**BUILD SUCCESSFUL**。Phase A 基线 33 项 → Phase B 63 项 → Phase C1 后 83 项 → Phase C3 后 97 项 → Phase C4.1/C4.3 后 112 项 → Phase C4.2/C4.4 后 124 项 → P1/P2 修复后 169 项 → 补测试缺口（第一批）175 项 → 第二批 190 项 → P1-3 备份加固 197 项 → P2-3 媒体边界 204 项 → **P2-4 记忆开关后共 219 项（2026-11-28 全绿；本次条目以 §17 为准）**：
 
 | 测试类 | 项数 | 说明 |
 |---|---|---|
 | `CoreTest` | 25 | 工具协议/消毒/检索/人格/JSON + Phase A 媒体字段 + Phase B 图片载荷字段 + Phase C3 `resend_last_media`/`reply.media`/`CachedMedia` JSON |
 | `AgentEngineTest` | 39 | 主流程 + Phase A 占位 + Phase B 视觉两段式 + Phase C1 表情包视觉/降级 + Phase C3 重发媒体/意图兜底 + Phase C4.1 描述缓存命中/失效/降级 + C4.3 统计回调 + **C4.4 历史媒体重识别（命中/强制/缺失/过滤/失败）** |
+| `MemoryPolicyTest` | 10 | P2-4 新增（§17.11）：默认 off/会话级三态覆盖/群独立/工具拦截/清空联系人删键/deleteMeta |
 | `ConsolidatorTest` | 17 | 摘要/记忆/态度/反思/降级/阈值 + §17.7 阈值下限/游标边界 + §17.9 媒体一律不进 L1（类型判定/文案漂移/旧数据）与 L2 路径测量 |
 | `PromptBuilderTest` | 12 | Phase A 占位 + Phase B 图片三态 + Phase C1 表情包有/无描述态 + Phase C3 `hasCachedMedia` 重发段 |
 | `MediaCacheTest` | 19 | Phase B：Base64→魔数→落盘→trim；Phase C1：`storeBytes` 字节落盘 |
@@ -853,3 +854,44 @@ val peerMsgs = msgs.filter { !it.isSelf && !isMediaMessage(it) && !isMediaPlaceh
 **未改**：L1 的「媒体一律不进」边界（§17.9）不变；视觉描述仍只用于当轮提示词、从不写 L0/L1/L2。
 
 **计数**：App 单测仍 **204/204**（用例改造而非新增）；harness **71/71**。
+
+### 17.11 P2-4 记忆写入默认关闭 + 按会话单独控制（2026-11-28，用户确认）
+
+**决策**：`memory_save` 全局默认 **off**（防记忆投毒/被对话诱导固化），并按用户要求做成**可在 UI 按联系人或群单独设置**；关闭采用方案 B——**该会话的全部记忆写入都停**（`memory_save` 工具 + 自动巩固），对话本身照常回复；群聊按会话（`xxx@chatroom`）独立成一个条目。
+
+**实现**：
+
+| 层级 | 位置 | 行为 |
+|---|---|---|
+| 全局 | `ToolPermissions.DEFAULT_MODES` | `memory_save` → `MODE_OFF`（`memory_search` 仍 `auto`，检索不受影响） |
+| 会话级 | `kv` 键 `memory_policy_<talker>` | `"1"`=禁止、`"0"`=显式允许、键不存在=跟随全局 |
+| 判定 | `MemoryPolicy.writingAllowed(全局, kv值)`（纯 JVM） | 显式禁止 > 全局；显式允许 > 全局（用户为该会话放行） |
+| 工具 | `MemorySaveTool.run` + `ToolContext.memoryWriteAllowed` | 关闭时返回「该会话未开启记忆写入（可在联系人档案里打开）」并记审计 |
+| 自动巩固 | `AppContainer.scheduleConsolidation` | 关闭时**跳过巩固**（否则「我关了记忆它还自己记」） |
+| 手动巩固 | `POST /v1/debug/consolidate` | 关闭时返回 `{"ok":false,"code":"memory_disabled"}`（防止绕过） |
+| 清理 | `KvRetention.contactKeys` | 清空联系人时一并删 `memory_policy_*`（4 个键） |
+
+**UI**：
+- 「联系人档案」新增**记忆权限**卡片：跟随全局 / 允许 / 禁止 三态按钮 + 说明（关闭后不写记忆、不更新摘要，已存记忆保留，聊天照常）。
+- 「记忆」页联系人列表行内显示红色「记忆已关闭」标记。
+- 「工具权限」页补充说明：写入记忆默认关闭，打开后仍可按联系人单独禁止。
+
+**新增 `AgentStore.deleteMeta(key)`**（默认实现 + `WeChatAiDb`/内存实现）：`inherit` 语义要求**删除键**而不是写空串，否则 `stateOf("")` 与「键不存在」虽同为 inherit，但会污染 kv。
+
+**测试**：
+- 新增 `MemoryPolicyTest` **10 项**：默认 off、inherit 跟随全局、显式覆盖、状态值往返、群与私聊隔离、工具被拦/放行、全局 off 时授权层先拒、清空联系人删键、`deleteMeta` 真删。
+- `AgentEngineTest` **+3**：全局默认 off 判定、会话级覆盖、群独立；另 +1「全局开时巩固能正常写摘要/记忆」。
+- `KVRetentionTest` 同步为 4 个联系人键。
+- **共 219/219**（原 204 + 15）。
+
+**变异验证**：① 把 `memory_save` 默认改回 `auto` → 3 项立即失败；② 删掉 `AppContainer` 的巩固守卫 → **测试未能捕获**（该守卫在 Android 层，无容器级测试），已在源码注释中标注该缺口，并把契约固定在 `memoryWritingAllowed` 的 3 项引擎测试上。
+
+**真机验证（1.5.4）**：
+- 设备 `settings.tools = {}`（未落显式权限）→ 走默认 off。
+- `POST /v1/debug/consolidate`（全局 off）→ `{"ok":false,"code":"memory_disabled","message":"该会话已关闭记忆写入"}`。
+- 显式下发 `memory_save=auto` → 同一接口返回 `{"ok":true,"summarized":true,...}`，说明开关双向有效。
+- 设备无 `sqlite3` 命令，**会话级开关未能在真机上直接注入验证**（需经 UI 点击）；其判定由 10+3 项单测覆盖，UI 路径待下次人工点检。
+
+**e2e 脚本同步**：`base_settings` 的 `tools` 从 `{}` 改为显式 `{"memory_save":"auto",...}`——脚本要验证「巩固产生摘要/记忆」，必须显式打开；否则会得到 `memory_disabled`（这正是新默认生效的证明）。改后 `tools/e2e_test.py` = **33/33**。
+
+**产物**：升 `versionCode 11→12` / `versionName 1.5.3→1.5.4`，重建 `dist/WeChatAI-App-1.5.4-debug.apk`（sha256 `35fb37184b8a8ebcc601f7d435f7070327f7c66f0e269916a07f7f9cf9b4fc69`）；1.5.0~1.5.3 保留。

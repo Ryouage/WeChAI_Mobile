@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.wechatai.app.core.memory.MemoryPolicy
 import com.wechatai.app.core.model.ContactAttitude
 import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.ui.components.AppTextField
@@ -166,6 +167,10 @@ private fun AttitudeRow(a: ContactAttitude, vm: MainViewModel, onClick: () -> Un
                 )
                 if (a.stance.isNotBlank()) Text("立场：" + a.stance, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = WcaiAmber)
                 if (a.narrative.isNotBlank()) Text(a.narrative, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, maxLines = 2)
+                // P2-4：一眼看出该会话是否关闭了记忆写入
+                if (vm.memoryStateOf(a.contactId) == MemoryPolicy.STATE_OFF) {
+                    Text("记忆已关闭", style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = WcaiRed)
+                }
             }
             Text("›", color = WcaiMuted, style = androidx.compose.material3.MaterialTheme.typography.titleLarge)
         }
@@ -200,6 +205,41 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
                         Text(a.narrative, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium)
                     }
                 }
+            }
+        }
+        item {
+            // P2-4：按会话单独控制记忆写入（关闭后 memory_save 与自动巩固都跳过，对话照常）
+            val state = d.memoryState
+            SectionCard("记忆权限") {
+                Text(
+                    MemoryPolicy.describe(state),
+                    style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
+                    color = if (state == MemoryPolicy.STATE_OFF) WcaiRed else WcaiMuted,
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryButton(
+                        (if (state == MemoryPolicy.STATE_INHERIT) "● " else "") + "跟随全局",
+                        { vm.setMemoryState(talker, MemoryPolicy.STATE_INHERIT) },
+                        Modifier.weight(1f),
+                    )
+                    SecondaryButton(
+                        (if (state == MemoryPolicy.STATE_ON) "● " else "") + "允许",
+                        { vm.setMemoryState(talker, MemoryPolicy.STATE_ON) },
+                        Modifier.weight(1f),
+                    )
+                    SecondaryButton(
+                        (if (state == MemoryPolicy.STATE_OFF) "● " else "") + "禁止",
+                        { vm.setMemoryState(talker, MemoryPolicy.STATE_OFF) },
+                        Modifier.weight(1f),
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "关闭后：AI 不再把此人的信息写入记忆（含自动巩固），也不会更新关系摘要；已存的记忆保留，聊天照常回复。",
+                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                    color = WcaiMuted,
+                )
             }
         }
         item {

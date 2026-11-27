@@ -2,6 +2,7 @@ package com.wechatai.app.core
 
 import com.wechatai.app.core.agent.AgentEngine
 import com.wechatai.app.core.agent.Clock
+import com.wechatai.app.core.agent.Consolidator
 import com.wechatai.app.core.agent.MediaReanalysisItem
 import com.wechatai.app.core.agent.VisionOutcome
 
@@ -19,6 +20,7 @@ import com.wechatai.app.core.media.VisionDescStore
 import com.wechatai.app.core.llm.HttpResponse
 import com.wechatai.app.core.memory.InMemoryAgentStore
 import com.wechatai.app.core.memory.KvRetention
+import com.wechatai.app.core.memory.MemoryPolicy
 import com.wechatai.app.core.model.ChatEvent
 import com.wechatai.app.core.model.HistoryItem
 import com.wechatai.app.core.model.MemoryItem
@@ -1035,6 +1037,82 @@ class AgentEngineTest {
         assertTrue("长度合规的非 hex 串仍作为 key（现状语义）", rec.puts.any { it == "vision_desc_zzzz-not-hex-key" })
     }
 
+    // ---------- P2-4：会话级记忆写入开关（引擎判定） ----------
+
+    @Test
+    fun memoryWritingAllowedFollowsGlobalDefaultOff() {
+        val store = InMemoryAgentStore()
+        val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, mainReplyTransport())
+        // 默认 Tools 权限：memory_save = off
+        assertFalse("默认全局 off 时不允许写记忆", engine.memoryWritingAllowed("wxid_friend", settings()))
+        // 全局打开后才可能写
+        val on = settings().copy(tools = ToolPermissions().withMode("memory_save", ToolPermissions.MODE_AUTO))
+        assertTrue(engine.memoryWritingAllowed("wxid_friend", on))
+    }
+
+    @Test
+    fun memoryWritingAllowedHonoursPerConversationOverride() {
+        val store = InMemoryAgentStore()
+        val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, mainReplyTransport())
+        val on = settings().copy(tools = ToolPermissions().withMode("memory_save", ToolPermissions.MODE_AUTO))
+        // 该会话显式关闭 → 即使全局开也禁止
+        store.setMeta(MemoryPolicy.keyFor("wxid_friend"), "1")
+        assertFalse(engine.memoryWritingAllowed("wxid_friend", on))
+        // 另一个会话不受影响
+        assertTrue(engine.memoryWritingAllowed("wxid_other", on))
+        // 显式开启 → 即使全局关也允许（用户为该会话放行）
+        store.setMeta(MemoryPolicy.keyFor("wxid_other"), "0")
+        assertTrue(engine.memoryWritingAllowed("wxid_other", settings()))
+    }
+
+    @Test
+    fun groupMemorySwitchIsIndependentFromPrivateChat() {
+        val store = InMemoryAgentStore()
+        val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, mainReplyTransport())
+        val on = settings().copy(tools = ToolPermissions().withMode("memory_save", ToolPermissions.MODE_AUTO))
+        store.setMeta(MemoryPolicy.keyFor("123@chatroom"), "1")
+        assertFalse(engine.memoryWritingAllowed("123@chatroom", on))
+        assertTrue("群关闭不影响同一成员的私聊", engine.memoryWritingAllowed("wxid_friend", on))
+    }
+
+
+    // ---------- P2-4：关闭记忆写入后，巩固不应产生 L1/L2 ----------
+
+    @Test
+    fun consolidationStillWritesWhenMemoryAllowed() {
+        val store = InMemoryAgentStore()
+        val transport = ScriptedTransport()
+        transport.responder = ScriptedTransport.Responder { _, body ->
+            when {
+                body.contains("长期记忆提取器") -> ScriptedTransport.openAiText(
+                    "{\"memories\":[{\"kind\":\"fact\",\"text\":\"对方养了一只猫\",\"importance\":7,\"tags\":[\"宠物\"]}]}"
+                )
+                else -> ScriptedTransport.openAiText("{\"summary\":\"两人是朋友\",\"topics\":[\"闲聊\"]}")
+            }
+        }
+        store.appendMessages(
+            listOf(
+                StoredMessage(talker = "wxid_x", sender = "wxid_x", senderName = "张三", isSelf = false,
+                    text = "我养了一只猫", createTime = 1_700_000_000_000L),
+            )
+        )
+        val on = settings().copy(tools = ToolPermissions().withMode("memory_save", ToolPermissions.MODE_AUTO))
+        Consolidator(store, Clock { 1_700_000_200_000L }, transport).consolidate("wxid_x", "张三", on)
+        assertTrue("允许时应写入摘要", store.getSummary("wxid_x") != null)
+        assertTrue("允许时应写入 L1 记忆", store.memoriesFor("wxid_x", 10).isNotEmpty())
+    }
+
+    @Test
+    fun memoryWritingAllowedGatesAutomaticConsolidation() {
+        // 契约：AppContainer.scheduleConsolidation 先调用 memoryWritingAllowed，false 则跳过巩固。
+        // 这里把「关闭 → 不可写」的判定固定在引擎侧，防止有人去掉那道守卫。
+        val store = InMemoryAgentStore()
+        val engine = AgentEngine(store, Clock { 1_700_000_200_000L }, mainReplyTransport())
+        val on = settings().copy(tools = ToolPermissions().withMode("memory_save", ToolPermissions.MODE_AUTO))
+        store.setMeta(MemoryPolicy.keyFor("wxid_x"), "1")
+        assertFalse("会话关闭时自动巩固必须被跳过", engine.memoryWritingAllowed("wxid_x", on))
+        assertTrue("其它会话仍可巩固", engine.memoryWritingAllowed("wxid_other", on))
+    }
     private fun sha256Hex32(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->

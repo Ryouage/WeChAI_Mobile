@@ -16,6 +16,7 @@ import com.wechatai.app.core.media.VisionDescCache
 import com.wechatai.app.core.media.VisionDescResult
 import com.wechatai.app.core.memory.AgentStore
 import com.wechatai.app.core.memory.KvRetention
+import com.wechatai.app.core.memory.MemoryPolicy
 import com.wechatai.app.core.memory.MemoryRetrieval
 import com.wechatai.app.core.model.AgentReply
 import com.wechatai.app.core.model.ChatEvent
@@ -26,6 +27,7 @@ import com.wechatai.app.core.model.ReplyMedia
 import com.wechatai.app.core.model.StoredMessage
 import com.wechatai.app.core.model.ToolTrace
 import com.wechatai.app.core.persona.PersonaEngine
+import com.wechatai.app.core.tools.MemorySaveTool
 import com.wechatai.app.core.tools.ToolContext
 import com.wechatai.app.core.tools.ToolRegistry
 import java.io.File
@@ -267,6 +269,8 @@ class AgentEngine(
                             search = settings.search,
                             transport = transport,
                             store = store,
+                            // P2-4：会话级记忆写入开关（全局 off 时 isAllowed 已为 false）
+                            memoryWriteAllowed = memoryWritingAllowed(event.talker, settings),
                         )
                         val result = toolRegistry.execute(parsed.tool, parsed.args, settings.tools, ctx)
                         traces.add(ToolTrace(parsed.tool, result.ok, parsed.args.toString(), result.summary))
@@ -332,6 +336,21 @@ class AgentEngine(
             media = media,
             toolCalls = traces,
         )
+    }
+
+    /**
+     * P2-4：该会话当前是否允许写入记忆（`memory_save` 工具与自动巩固共用同一判定）。
+     *
+     * 全局：`settings.tools.isAllowed("memory_save")`（默认 off）；
+     * 会话级：`kv` 的 `memory_policy_<talker>` 可显式关闭或显式开启（见 MemoryPolicy）。
+     */
+    fun memoryWritingAllowed(talker: String, settings: AppSettings): Boolean {
+        val raw = try {
+            store.meta(MemoryPolicy.keyFor(talker))
+        } catch (e: Exception) {
+            null
+        }
+        return MemoryPolicy.writingAllowed(settings.tools.isAllowed(MemorySaveTool.NAME), raw)
     }
 
     /** Phase C3：用户文本是否明确要求重发最近媒体（模型未输出 JSON 标记时的兜底判断） */

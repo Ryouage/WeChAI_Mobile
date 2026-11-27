@@ -33,6 +33,8 @@ object KvRetention {
         MEDIA_LAST_PREFIX + contactId,
         LAST_CONSOLIDATED_PREFIX + contactId,
         MUTE_PREFIX + contactId,
+        // P2-4：清空联系人数据时一并清掉该会话的记忆开关，避免残留配置影响后续使用
+        MemoryPolicy.KEY_PREFIX + contactId,
     )
 
     /** 是否属于该联系人的指针键（内存实现用；与 contactKeys 语义一致） */
