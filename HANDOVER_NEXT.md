@@ -38,7 +38,7 @@
 2. **C4.4 历史媒体重识别**：`AgentEngine.reanalyzeMedia(talker?, limit, settings, force)` 读取 `messagesWithMedia` → 文件仍在则走视觉链路（复用 C4.1 缓存；force 时强制重识别并覆盖）→ 返回 scanned/processed/cache_hits/api_calls/failures/missing；不触发主模型回复、不写 L1/L2。debug 路由：`GET /v1/debug/media/history`、`POST /v1/debug/media/reanalyze`（仅 debug）。
 3. **C2 暂停**（同上，结论见 §5.7）。
 
-**验收**：App JVM 单测 **169/169**（C4.1 112 + C4.2/C4.4 新增 12 + P1/P2 修复新增 45）、插件 harness **67/67**、C4.1/C4.3 与 C4.2/C4.4 真机验证通过（C4.2：v1 库 99 条消息迁移后 12 列不丢数据；C4.4：history/reanalyze 命中缓存、force 调 API、重启持久，证据见 §5.6/§5.8）。
+**验收**：App JVM 单测 **175/175**（C4.1 112 + C4.2/C4.4 新增 12 + P1/P2 修复新增 45 + 测试缺口补齐新增 6）、插件 harness **71/71**（67 + 大响应回归 4）、C4.1/C4.3 与 C4.2/C4.4 真机验证通过（C4.2：v1 库 99 条消息迁移后 12 列不丢数据；C4.4：history/reanalyze 命中缓存、force 调 API、重启持久，证据见 §5.6/§5.8）。
 
 **版本**：App **1.5.1**（versionCode 9，debug，minSdk 26 / targetSdk 34；仅 P1/P2 修复，协议/DB schema 未变）/ 插件 **1.3.2**（构建标记 `c3-media2`，C4 系列未改插件）/ 桥接协议 **v1**（Phase B/C1/C3 新增字段全部可选，C4 系列未新增字段，向后兼容）。
 
@@ -64,7 +64,7 @@
 | `app/` | Android App（Kotlin/Compose） | 必读关键文件见下 |
 | `app/src/main/java/com/wechatai/app/core/media/` | **Phase B/C1/C3/C4**：图片缓存/解析/视觉描述 + `MediaFetcher`（表情包 URL 下载/SSRF 白名单）+ `LastMedia`（最近媒体指针/重发）+ `VisionDescCache`（C4.1 描述缓存） | 改图片/表情包/重发/视觉链路时必读 |
 | `plugin/WeChatAI/` | WAuxiliary 插件（BeanShell：main.java + src/*.java） | 必读 |
-| `test/plugin-harness/` | 插件 JVM 仿真测试（BeanShell + MockHost，**67 断言**） | 改插件时读 |
+| `test/plugin-harness/` | 插件 JVM 仿真测试（BeanShell + MockHost，**71 断言**） | 改插件时读 |
 | `tools/` | 构建/部署/测试脚本、Mock LLM（含视觉模式） | 用到时读 |
 | `docs/` | 01 架构、02 桥接协议、03 安装、04 记忆人格、05 工具安全、06 测试、07 限制 | 选读（细节权威文档） |
 | `dist/` | 交付物：App 1.5.1 APK + 插件 1.3.2 zip（历史版本保留） | 发布时更新 |
@@ -373,7 +373,7 @@ python tools/e2e_test.py     # 33 项检查（含插件↔App 集成；**不含�
 
 ## 5. Phase B/C1/C3/C4 真机验收证据（2026-11-25 / 11-26 / 11-27）
 
-自动化基线：Phase B 时 App **63/63**、插件 **54/54**；Phase C1 后 App **83/83**、插件 **59/59**；Phase C3 后 App **97/97**、插件 **67/67**；Phase C4.1/C4.3 后 App 112/112；**Phase C4.2/C4.4 后 App 124/124、插件 67/67**；**P1/P2 修复后 App 169/169、插件 67/67（插件零改动）**（2026-11-27 复跑，详见 `docs/06-testing.md` §2/§3/§12/§13/§14/§16）。
+自动化基线：Phase B 时 App **63/63**、插件 **54/54**；Phase C1 后 App **83/83**、插件 **59/59**；Phase C3 后 App **97/97**、插件 **67/67**；Phase C4.1/C4.3 后 App 112/112；**Phase C4.2/C4.4 后 App 124/124、插件 67/67**；**P1/P2 修复后 App 169/169、插件 67/67（插件零改动）**；**补测试缺口后 App 175/175、插件 71/71（§17.6）**（2026-11-27 复跑，详见 `docs/06-testing.md` §2/§3/§12/§13/§14/§16/§17）。
 
 ### 5.1 B1 图片传输（2026-11-25 21:26 探针 + 21:44 验收）
 
@@ -564,8 +564,9 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 - **P2-6** token 比较改 `MessageDigest.isEqual`；删除死字段 `BridgeConfig.allowRemote`。
 - **P2-7** `WakeReceiver` 只处理 `ACTION_WAKE`（不加 permission、exported 维持现状）。
 - **顺路** P3-9 删除死字段 `VisionConfig.timeoutMs`；P3-13 注释更正；docs/02/03/04/07 与代码对齐。
-- **测试**：`./gradlew :app:testDebugUnitTest --rerun-tasks` = **169/169**（124 + 45）；`bash test/plugin-harness/run.sh mock` = **67/67**。
+- **测试**：`./gradlew :app:testDebugUnitTest --rerun-tasks` = **169/169**（124 + 45）；`bash test/plugin-harness/run.sh mock` = **67/67**。后续补测试缺口（§17.6）为 **175/175** 与 **71/71**。
 - **交付物**：`./gradlew :app:assembleDebug` → `dist/WeChatAI-App-1.5.1-debug.apk`（sha256 `bb79d17f21958ba69fbb1c2428770130eb2d91d2b340a2b9b0f3d00662310936`，AAPT 校验 versionCode 9 / versionName 1.5.1）；插件 1.3.2 未重建。
+- **测试缺口补齐（2026-11-27 晚，§17.6，纯 JVM 无行为变更）**：① DB 迁移从「只断言 SQL 字符串」升级为**真实 SQLite 执行**（新增 `sqlite-jdbc` 测试依赖；DDL 抽到 `DbSchema` 与运行时同源；`DbMigrationSqliteTest` 6 项：v1 库 99 条迁移后不丢、12 列、旧行默认 text/NULL、逐列不变、重复 ALTER 被拒、新建库与迁移库 schema 一致；已用变异测试证明非空转）；② 插件 harness 补 **>1MB 大响应**回归 4 项（复现 v1.3.2 卡死场景，`Http.java` 未改）。计数 169→**175** / 67→**71**。
 - **真机复跑（2026-11-27 23:03–23:22，点此已完成）**：1.5.1 覆盖安装数据不变；P2-6 鉴权 200/401×3 通过；P2-5 >2MB 413 且不进 router、恰好 2MB 仍 200；P1-1 临时假 Key 只显示 `tvly****cdef`；P2-1 二次投递 `skip/duplicate` 且 `media.last_at` 不变；P2-7 错误 action/无 action 均无反应、正确 action 才唤醒；P1-4 kv 清理 SQL 在真实 v2 库副本上成立；**P1-2 真实表情包直连 200 缓存成功（9,850B GIF）**；C4.2 落库/C4.4 重识别/C3 重发正常；`tools/e2e_test.py` **33/33**、App 单测 **169/169**、harness **67/67**。详见 `docs/06-testing.md` §17.5。
 
 ---
@@ -683,7 +684,7 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 1. `cd D:/WeChatAI_Mobile && git log --oneline -5 && git status`（确认改动范围，不要回滚他人未提交改动）
 2. 完整读本文；按 §1.2 定点读文件，先输出「阅读文件清单 + 计划 + 风险」再动手。
 3. `adb devices`（应看到 `8d70e509`；锁屏需请用户解锁）
-4. 自动化基线：`./gradlew :app:testDebugUnitTest --rerun-tasks`（应 **169/169**）；`bash test/plugin-harness/run.sh mock`（应 **67/67**）
+4. 自动化基线：`./gradlew :app:testDebugUnitTest --rerun-tasks`（应 **175/175**）；`bash test/plugin-harness/run.sh mock`（应 **71/71**）
 5. 桥接：`adb forward tcp:18765 tcp:18765` + 取 token + `/v1/ping`（engine=ready）；需要时确认 `/v1/debug/state.media`（图片/表情包共用 `last_*`）与 **`/v1/debug/state.vision`（C4.3：requests/cache_hits/api_calls/failures/latency_ms_total/prompt_tokens/completion_tokens）**。
 6. 插件：看 `plugin.log` 是否 `v1.3.2 已加载 · 构建 c3-media2` + 配置同步；改插件后按 §3 缓存坑重升版本重推（**C4.1/C4.3 未改插件**）。
 7. Mock：需要时 `python tools/mock_llm.py 19090` + `adb reverse tcp:19090 tcp:19090`；视觉/表情包联调用其视觉模式（`/__stats.vision`），C3 重发用其重发意图模式；**C4.1 缓存验证：同 md5 媒体事件注入两次 → `/__stats.vision` 只增 1、`state.vision.cache_hits` 增 1，App 日志 `视觉描述缓存命中: …`**。
@@ -694,7 +695,7 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 
 ## 10. 完整代码审查（新对话入口）
 
-对当前交付状态（App 1.5.1 / 插件 1.3.2 / 协议 v1 / DB v2 / 169+67 测试）做一次**只读、可执行**的完整代码审查时：
+对当前交付状态（App 1.5.1 / 插件 1.3.2 / 协议 v1 / DB v2 / 175+71 测试）做一次**只读、可执行**的完整代码审查时：
 
 1. 新开一个对话，把 **`docs/prompts/code-review.md` 的全文**作为第一条用户消息发送（文件内已包含：上下文预算规则、必读文件、12 个审查维度、可运行只读命令、报告格式与红线）。
 2. 审查者会先完整读本文，再按 §1.2 定点读代码；**不会修改源码**，只写 `reports/code-review-<日期>.md`（gitignored）并在聊天里给 10 行摘要。

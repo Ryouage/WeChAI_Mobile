@@ -25,7 +25,7 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 ./gradlew :app:testDebugUnitTest --no-daemon
 ```
 
-结果：**BUILD SUCCESSFUL**。Phase A 基线 33 项 → Phase B 63 项 → Phase C1 后 83 项 → Phase C3 后 97 项 → Phase C4.1/C4.3 后 112 项 → Phase C4.2/C4.4 后 124 项 → **P1/P2 修复后共 169 项（2026-11-27 全绿；本次条目以 §17 为准）**：
+结果：**BUILD SUCCESSFUL**。Phase A 基线 33 项 → Phase B 63 项 → Phase C1 后 83 项 → Phase C3 后 97 项 → Phase C4.1/C4.3 后 112 项 → Phase C4.2/C4.4 后 124 项 → P1/P2 修复后 169 项 → **补测试缺口后共 175 项（2026-11-27 全绿；本次条目以 §17 为准）**：
 
 | 测试类 | 项数 | 说明 |
 |---|---|---|
@@ -44,6 +44,7 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 | `KVRetentionTest` | 7 | P1-4 新增：清空联系人删 kv 指针/seen_event 7 天过期清理/vision_desc 500 上限/默认实现空操作 |
 | `LocalHttpServerTest` | 8 | P2-5 新增：真实 socket 级 413/200/超长 header 行/畸形请求行/连接关闭/query 拆分 |
 | `BridgeAuthTest` | 8 | P2-6 新增：401/200 鉴权路径、定长比较语义、allowRemote 删除后的 JSON 兼容 |
+| `DbMigrationSqliteTest` | 6 | 缺口 3 新增（§17.6）：**真实 SQLite** 执行 v1→v2 迁移——旧库 99 条不丢、12 列、旧行默认值、逐列不变、重复执行被拒、新建库与迁移库 schema 一致 |
 
 覆盖：
 
@@ -60,7 +61,7 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 - `AgentEngineTest`（Phase C4.4 扩展）：历史媒体重识别命中缓存不调 API、未命中调用并写缓存、`force` 绕过缓存、媒体文件缺失计入 missing、talker/limit 过滤、视觉未配置时全部失败；**P1-4b 扩展**：过期 `seen_event_*` 清理与 24h 节流。
 - `PromptBuilderTest`（P2-2 扩展）、`MediaFetcherTest`（P1-2 扩展）、`SettingsRedactionTest`/`EventGateTest`/`KVRetentionTest`/`LocalHttpServerTest`/`BridgeAuthTest`（P1-1/P2-1/P1-4/P2-5/P2-6 新增）见 §17.1。
 
-## 3. 插件 JVM 仿真测试（67/67 通过）
+## 3. 插件 JVM 仿真测试（71/71 通过）
 
 命令：
 ```bash
@@ -470,7 +471,7 @@ WeChatAI 已回复 渚 · 1 段 · 1496ms
 **自动化基线（2026-11-26 全绿）**：
 
 - App：`./gradlew :app:testDebugUnitTest --no-daemon` → **97/97**（Phase C1 83 + C3 新增 14）；
-- 插件：`bash test/plugin-harness/run.sh mock` → **67/67**（Phase B 54 + C1 5 + C3 8）。
+- 插件：`bash test/plugin-harness/run.sh mock` → **71/71**（Phase B 54 + C1 5 + C3 8 + §17.6 大响应回归 4；67 → 71 见 §17.6）。
 
 ### 13.1 实现要点
 
@@ -651,7 +652,7 @@ App 日志：第 1 张 `视觉识别成功: …`、第 2 张 `视觉描述缓存
 ### 17.2 测试计数变化
 
 - **App JVM 单测：124 → 169**（新增 `SettingsRedactionTest` 4、`KVRetentionTest` 7、`EventGateTest` 5、`LocalHttpServerTest` 8、`BridgeAuthTest` 8；扩展 `MediaFetcherTest` +7、`AgentEngineTest` +2、`PromptBuilderTest` +4）。
-- **插件 harness：67/67 未变**（本次**插件零改动**，仍为 1.3.2 / 构建标记 `c3-media2`）。
+- **插件 harness：67 → 71**（本次**插件零改动**，仍为 1.3.2 / `c3-media2`；+4 为大响应回归，见 §17.6）。
 - 命令与基线一致：`./gradlew :app:testDebugUnitTest --rerun-tasks --no-daemon`（**必须 --rerun-tasks**）、`bash test/plugin-harness/run.sh mock`。
 
 | 测试类 | 项数 | 本次变化 |
@@ -710,10 +711,34 @@ App 日志：第 1 张 `视觉识别成功: …`、第 2 张 `视觉描述缓存
 | **C3 重发** | 文本「再发一遍刚才那个表情」→ `action=reply` 且 `reply.media` 1 项（kind=emoji、mime=image/png、b64 非空） | 通过 |
 | **文本链路回归** | 普通文本、图片占位、表情包后续文本均正常回复；`/v1/debug/consolidate` 正常（摘要/记忆/态度） | 通过 |
 | **App E2E** | `python tools/e2e_test.py` → **33/33** | 通过 |
-| **自动化基线** | `./gradlew :app:testDebugUnitTest --rerun-tasks` = **169/169**；`bash test/plugin-harness/run.sh mock` = **67/67** | 通过 |
+| **自动化基线** | `./gradlew :app:testDebugUnitTest --rerun-tasks` = **169/169**（补缺口后 175/175，见 §17.6）；`bash test/plugin-harness/run.sh mock` = **67/67**（补缺口后 71/71） | 通过 |
 
 **A/B 对照（重要）**：首次跑 e2e 出现 2 个失败（`摘要内容落库`/`记忆内容落库`，均断言「火锅」）。用 `adb install -r -d` 回装 1.5.0 基线复跑，**同样 31/33 且失败项完全相同** → 与本次 P1/P2 改动无关。根因是 `tools/mock_llm.py` 的 `detect_facts` **变量遮蔽**：`for kw, kind, text, tags in rules` 覆盖了函数参数 `text`，判断退化为「关键词是否出现在规则自身文本里」→ 15 条规则恒命中，「火锅」默认分支不可达。已修复（循环变量改名），并同步把 e2e 两条断言改为验证「本会话对话内容（考试）被巩固落库」，修复后 33/33。详见 commit `0cedb24`。
 
 **遗留（非阻塞）**：本轮为缺陷修复迭代，未做真实视觉 API / 真实主模型复测（沿用 Mock）；未重推插件（零改动，仍 1.3.2 / `c3-media2`）。
 
 **说明**：复跑过程中曾把 debug state 中**已掩码**的 token 误回写设置（存储变成 `1239****b467`），已用开测前的原始 settings 备份完整还原 32 位真实 token，并校验 `len=32`、全 hex、`/v1/ping` 正常、插件心跳恢复；无残留影响。
+### 17.6 测试缺口补齐（2026-11-27 晚，纯 JVM，无行为变更）
+
+针对审查报告 §4「测试缺口清单」的第 1、3、6① 项补齐两处真实执行证据。
+
+**缺口 3：DB 迁移只有 SQL 契约单测 → 补真实 SQLite 执行**
+
+- 技术选型：新增测试依赖 `org.xerial:sqlite-jdbc:3.46.1.3`（约 14MB），在**真实 SQLite** 上执行迁移 SQL；未引入 Robolectric（其 `android-all` 预置包 151MB，而本项只需 SQLite 引擎，不需要 Android 运行时）。
+- 防漂移改造：把建表/建索引 DDL 从 `WeChatAiDb.onCreate` 抽到 `DbSchema`（生产代码行为完全不变，`onCreate` 改为遍历 `DbSchema.CREATE_ALL`）；测试与运行时共用同一份 SQL，不存在两套 DDL。
+- 新增 `DbMigrationSqliteTest`（**6 项**）：
+  1. `v1ToV2MigrationKeepsAllOldRowsAndAddsColumns`：构造真实 v1 库（messages 9 列 + 99 条旧消息）→ 执行 `DbMigrations.sqlFor(1,2)` → 断言 user_version=2、12 列、**99 条一条不丢**、旧行 `msg_type` 默认 `text` 且 `media_*` 为 NULL；
+  2. `migrationIsAdditiveAndDoesNotTouchExistingColumns`：迁移前后逐列比对 9 个旧列的值完全一致；
+  3. `migrationSqlIsIdempotentWhenReappliedOrAlreadyV2`：`sqlFor(2,2)` 为空；重复执行同一批 ALTER 被 SQLite 拒绝（证明必须靠版本号避免重复执行）；
+  4. `freshV2DatabaseMatchesMigratedSchema`：新建库（onCreate）与「v1 迁移上来的库」messages/kv 列与版本号完全一致；
+  5. `newColumnsAcceptMediaMetadataForNewRows`：迁移后新行可写 `msg_type/media_path/media_md5`，与旧行共存；
+  6. `productionDdlMatchesDeclaredColumns`：生产建表语句与声明的列清单一致（防两边漂移）。
+- **变异验证（证明测试非空转）**：把 `V1_TO_V2` 中一条 ALTER 临时改成 `DROP COLUMN event_id`，5 项立即 FAIL；还原后全绿（`git diff` 确认 `DbMigrations.kt` 无残留改动）。
+
+**缺口 6①：插件 harness 缺大响应回归 → 补 >1MB 响应用例**
+
+- `MockHost` 新增 `replyMode="media-large"`：响应体 >1MB 且含 1,400,000 字符 base64（对应 v1.3.2 修过的「逐字符读响应卡死 worker」的真实场景）。
+- `Harness` 新增 4 项（**67 → 71**）：>1MB 响应仍能读完并回复、处理未卡死 worker（≤15s）、超过 b64 上限时不调用 `sendImage`、大响应之后文本链路立刻恢复。
+- 红线核对：仅新增测试夹具，**未改 `Http.java`**（分块 `byte[16KB]` + 一次性 UTF-8 解码保持原样），未放宽任何协议上限。
+
+**计数**：App JVM 单测 **169 → 175**（`DbMigrationSqliteTest` +6）；插件 harness **67 → 71**（大响应 +4）。命令同 §2/§3，均**真实执行通过**（`--rerun-tasks`）。
