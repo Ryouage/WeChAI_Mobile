@@ -542,8 +542,14 @@ WeChatAI 已重发媒体: … · 138429B
 App 日志：第 1 张 `视觉识别成功: …`、第 2 张 `视觉描述缓存命中: …`；表情包同样。
 2. **DB 持久化**：拉取 `databases/wechatai.db` 校验 `PRAGMA user_version=1`；`kv` 中 `vision_desc_*` 共 2 条，含 `desc/model/latency_ms/prompt_tokens/completion_tokens/at`。
 3. **跨进程有效**：`am force-stop com.wechatai.app` → 重新启动 → 注入同 md5 图片/表情事件 → `mock /__stats.vision` 增量 **0**；`state.vision = {"requests":2,"cache_hits":2,"api_calls":0,...}`。
-4. **1.4.0 回归（合成事件）**：文本消息正常回复；新图片（新 md5）调用视觉、同图第二次命中（mock vision 增量 2 = 新图片 + 新表情）；表情包正常；C3 重发文本返回 `reply.media` 1 项（kind=emoji、mime=image/png、b64 非空），`state.media.last_ok=true`。
-5. **说明**：本次全部使用合成事件 + Mock LLM/视觉（无需真实 Key）；C2 已暂停（见 §15），未做原图对比。
+4. **1.4.0 合成事件回归**：文本消息正常回复；新图片（新 md5）调用视觉、同图第二次命中（mock vision 增量 2 = 新图片 + 新表情）；表情包正常；C3 重发文本返回 `reply.media` 1 项（kind=emoji、mime=image/png、b64 非空），`state.media.last_ok=true`。
+5. **真实微信回归（2026-11-27 13:16–13:17，第二账号 wxid_lj6mn43zqmhi29，Mock LLM/视觉，插件 1.3.2 未改）**：
+   - 文本「在吗」→ App 日志 `收到消息` → `回复(Mock LLM/mock-model, 18ms)`；插件日志 `WeChatAI 已回复 渚 · 1 段`；
+   - 图片 → 插件 `图片本地命中: …/image2/f7/a1/th_f7a1234b…` → App `图片缓存成功` + `视觉识别成功` → 回复（71ms）；DB 新增 `vision_desc_4e4fca753d7af9e4311a1b3b9816eeb6`（latency 42ms、prompt/completion=100/50）；
+   - 表情包 → 插件 `[EMOJI] rawLen=1764 md5=d15bfd82dee962dde42d4f8a19404124 urlLen=324 urlHost=vweixinf.tc.qq.com` → App `表情包缓存成功`（GIF 61,723B）+ `视觉识别成功` → 回复（377ms）；DB 新增 `vision_desc_d15bfd82dee962dde42d4f8a19404124`（latency 50ms）；
+   - 「再发一遍刚才那个表情」→ App `已附加重发媒体: emoji 61723B` → 插件 `WeChatAI 已重发媒体: wcai_send_d15bfd82….gif · 61723B · kind=emoji`（13:17:36 文字、13:17:37 媒体），微信侧收到同一表情；
+   - 统计：本次真实回归 `state.vision` 增量 requests=2、api_calls=2、cache_hits=0（均为新内容）；累计 `{"requests":5,"cache_hits":1,"api_calls":4,"failures":0,"latency_ms_total":100,"prompt_tokens":400,"completion_tokens":200}`；App 无 ERROR、插件无发送失败。
+6. **说明**：C4.1 缓存验证 = 可控合成事件（同 md5 两次）+ 真实微信回归（真实图片/表情各写入 1 条缓存）；Mock LLM/视觉无需真实 Key；C2 已暂停（见 §15），未做原图对比。
 
 **结论**：C4.1/C4.3 通过：同一内容（同 md5 / 同文件哈希）的重复视觉查询不再调用视觉 API，缓存跨 App 重启有效，DB 未迁移；成本/延迟可在 `/v1/debug/state.vision` 观测。插件零改动、协议不变（仍 v1）。
 

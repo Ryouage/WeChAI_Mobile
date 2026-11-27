@@ -493,7 +493,9 @@ DB（拉取 databases/wechatai.db）：PRAGMA user_version=1（未迁移）；
 kv 中 vision_desc_* 2 条，含 desc/model=mock-vision/latency_ms/prompt_tokens=100/completion_tokens=50/at
 ```
 
-回归（合成事件）：文本正常回复；新图片（新 md5）调用视觉、同图第二次命中；表情包正常；C3 重发文本返回 `reply.media` 1 项（kind=emoji、mime=image/png）。插件 harness 67/67 未变。
+回归：
+- **合成事件**：文本正常回复；新图片（新 md5）调用视觉、同图第二次命中；表情包正常；C3 重发文本返回 `reply.media` 1 项（kind=emoji、mime=image/png）。
+- **真实微信（13:16–13:17，第二账号）**：文本回复 18ms；图片（`th_f7a1234b…`）→ 视觉识别 → 回复；表情包（md5 `d15bfd82…`，GIF 61,723B）→ 视觉识别 → 回复（377ms）；「再发一遍刚才那个表情」→ App 附加 61,723B → 插件 `wcai_send_d15bfd82….gif` sendImage（13:17:36 文字 / 13:17:37 媒体），微信侧收到同一表情。DB 新增真实图片/表情两条 `vision_desc_*`；App 无 ERROR、插件无发送失败。插件 harness 67/67 未变。
 
 ### 5.7 Phase C2 0 号实验：wxgf 原图获取时机（2026-11-27，C2 暂停）
 
@@ -605,7 +607,7 @@ kv 中 vision_desc_* 2 条，含 desc/model=mock-vision/latency_ms/prompt_tokens
   3. C1 的 `Service.java` 重复 helper 清理已完成（`564234d`）；C4.1/C4.3 未改插件；
   4. C1/C3 真实模型/视觉 Key 复测均已完成，临时 Key 已从设备清除；C4 验收全用 Mock，无需真实 Key；
   5. C2 暂停结论与 12 个 wxgf 离线样本在仓库外 `D:/wcai_c2_samples/`（未提交；含用户微信原图样本，仅本地开发用，勿入库）；如需清理可整目录删除后按 §7.2.1 重新采集；
-  6. C3/C4 验收未收集截图（日志与 Debug 接口为证据，见 §5.4/§5.6）。
+  6. C3/C4 验收未收集聊天截图（日志与 Debug 接口为证据，见 §5.4/§5.6；本地 App 状态截图仅存 `D:/wcai_c2_samples/`，未提交）。
 - 工作区：`app/build/`、`.gradle/`、`.kotlin/`、`test/plugin-harness/out/` 属构建缓存，**不要提交**；`dist/`、`toolchain/`、`reports/`（gitignored）、`research/`（gitignored）保留。首次构建会重新生成部分目录，属正常。
 - 设备：Phase C3 验收后保持可继续开发状态；测试后已恢复 Mock 配置、关闭 trace、清除临时 Key；新会话先检查配置，不要假设真实 Key 存在。
 
