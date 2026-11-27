@@ -175,10 +175,10 @@ App 侧处理规则（B1 + C1）：
 - **图片消息（image）**：只接受 `image_b64` → Base64 解码 → 魔数校验（JPEG/PNG/GIF/WEBP，其他丢弃）→ 解码后超过 **1,200,000 字节**丢弃 → 原子写 `<cacheDir>/media/img_<md5或eventId>.<ext>`（先写 `.part` 再 rename）→ trim（最多 40 个文件且总量 ≤32MB）→ 写入 `ChatEvent.mediaPath`。**`image_url` 是 CDN key，绝不 HTTP 下载。**
 - **表情包消息（emoji）**：优先 `image_b64`（若有）；没有则校验 `image_url` 通过 **SSRF 白名单**后下载，再走与图片相同的 `storeBytes` 落盘（魔数校验、原子写、trim）：
   - 仅 `http`/`https`；URL ≤ **4096**；host 必须以下列腾讯后缀之一结尾（含前导点）：`.qq.com` / `.qpic.cn` / `.weixin.qq.com` / `.wechat.com` / `.gtimg.cn` / `.tencent.com`；拒绝 `localhost`、IP 字面量（IPv4/IPv6）、`file://` 等其他协议与白名单外域名；
-  - `HttpURLConnection`：建连超时 **4s**、读超时 **6s**、跟随重定向、微信 UA、仅接受 **2xx**、分块读取超过 **1,200,000 字节**立即放弃；
+  - `HttpURLConnection`：建连超时 **4s**、读超时 **6s**、微信 UA、分块读取超过 **1,200,000 字节**立即放弃；**不自动跟随重定向**（P1-2）：3xx 时手动解析 `Location`（相对地址按当前 URL 解析），下一跳必须重新通过上面同一套白名单，最多跟随 **1** 次，最终仍只接受 **2xx**（白名单域 302 → 非白名单/超跳数一律放弃并回落占位）；
   - 任一失败（非法 URL/非 2xx/超时/超限/非图片/落盘失败）返回 `mediaPath=null`，记 WARN `表情包缓存失败（回落占位）`；成功记 INFO `表情包缓存成功: <path> · <N>B · <ext>`。
 - 字段缺失时静默回落；带媒体载荷但解码/校验/下载/落盘失败时保持 `mediaPath=null` 并记 WARN 日志。图片与表情包失败都回落 Phase A 占位提示词，不阻塞、不崩溃。
-- 媒体**不落库**：DB 仍为 schema v1，媒体不进 SQLite；历史图片/表情包消息仍只有占位文本。
+- 媒体**字节不落库**、**元信息落库（DB v2）**：messages 表存 `msg_type`/`media_path`/`media_md5`（C4.2），图片/表情**字节**仍只在私有 `cache/media/`；历史图片/表情包消息的 `text` 仍为占位文本，但带上 `media_path` 的消息可按需重识别（C4.4 debug 接口）。
 - `history` 中的图片/表情同样归一化为 `[图片]`/`[表情包]`，不会出现微信原始 XML；语音/文件等历史直接跳过。
 - **视觉**：图片与表情包都可在 App 视觉配置（`VisionConfig.enabled && consent && provider.isConfigured()`，双开关）下识别；识别结果注入系统提示词，并同时附在当前消息文本（`[图片]（图片内容：…）` / `[表情包]（图片内容：…）`），避免历史占位干扰。插件不调用视觉 API、不上传任何图片。
 - 触发规则与 Phase A 相同：私聊按触发规则、群聊仅 @我；`/ai` 命令只对文本生效。
