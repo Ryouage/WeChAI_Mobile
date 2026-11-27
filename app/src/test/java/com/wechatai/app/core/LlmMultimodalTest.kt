@@ -174,11 +174,13 @@ class LlmMultimodalTest {
                 model = "deepseek-flash",
             ),
             maxTokens = 1200,
-            timeoutMs = 30_000L,
         )
         val decoded = VisionConfig.fromJson(vision.toJson())
         assertEquals(vision, decoded)
         assertTrue(decoded.isConfigured())
+        // P3-9：已删除死字段 timeoutMs；旧 settings 里残留的 timeoutMs 键必须被自然忽略
+        val legacyWithTimeout = JSONObject(vision.toJson().toString()).apply { put("timeoutMs", 30_000L) }
+        assertEquals(vision, VisionConfig.fromJson(legacyWithTimeout))
 
         val legacy = JSONObject(
             """{"provider":{"type":"openai","name":"DeepSeek","baseUrl":"https://api.deepseek.com/v1","apiKey":"sk-old","model":"deepseek-chat"},"paused":false}"""

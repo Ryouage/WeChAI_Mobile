@@ -53,19 +53,19 @@ data class ProviderConfig(
     }
 }
 
-/** 视觉模型配置（图片理解，如 DeepSeek 官方 deepseek-flash） */
+// 视觉模型配置（图片理解，如 DeepSeek 官方 deepseek-flash）
+// P3-9：原 timeoutMs 是死字段（视觉请求实际使用 provider.timeoutMs，见 LlmVisionDescriber），已删除。
 data class VisionConfig(
     val enabled: Boolean = false,
     val consent: Boolean = false, // 用户明确同意把图片上传到第三方视觉 API
     val provider: ProviderConfig = ProviderConfig(name = "", baseUrl = "", apiKey = "", model = "", type = ProviderConfig.TYPE_OPENAI),
     val maxTokens: Int = 900, // deepseek-flash 有 reasoning，过小会导致 content 为空
-    val timeoutMs: Long = 60_000L,
 ) {
     fun isConfigured(): Boolean = enabled && consent && provider.isConfigured()
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("enabled", enabled); put("consent", consent); put("provider", provider.toJson())
-        put("maxTokens", maxTokens); put("timeoutMs", timeoutMs)
+        put("maxTokens", maxTokens)
     }
 
     companion object {
@@ -78,7 +78,6 @@ data class VisionConfig(
             consent = o.optBoolean("consent", false),
             provider = o.optJSONObject("provider")?.let { ProviderConfig.fromJson(it) } ?: defaultProvider(),
             maxTokens = o.optInt("maxTokens", 900),
-            timeoutMs = o.optLong("timeoutMs", 60_000L),
         )
     }
 }

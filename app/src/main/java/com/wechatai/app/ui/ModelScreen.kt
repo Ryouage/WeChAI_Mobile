@@ -104,7 +104,6 @@ fun ModelScreen(vm: MainViewModel) {
                 timeoutMs = 60_000L,
             ),
             maxTokens = visionMaxTokens.toIntOrNull() ?: 900,
-            timeoutMs = settings.vision.timeoutMs,
         )
         vm.updateSettings { it.copy(vision = cfg) }
         vm.showToast("视觉模型配置已保存")
