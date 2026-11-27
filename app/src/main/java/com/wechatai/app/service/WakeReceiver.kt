@@ -14,9 +14,12 @@ import com.wechatai.app.WeChatAiApp
  */
 class WakeReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
+        // P2-7：只处理约定的唤醒 action（Receiver 仍 exported —— ColorOS 速冻下插件需要显式广播解冻，
+        // 且插件在微信进程内无法签同 permission，因此不加 permission，只做 action 校验收窄面）。
+        if (intent?.action != ACTION_WAKE) return
         val app = context.applicationContext as? WeChatAiApp ?: return
         val container = app.container
-        container.log("INFO", "收到唤醒广播: " + (intent?.action ?: ""))
+        container.log("INFO", "收到唤醒广播: " + intent.action)
         if (!container.bridgeRunning()) {
             container.startBridge()
         }
@@ -24,5 +27,10 @@ class WakeReceiver : BroadcastReceiver() {
             runCatching { AgentService.start(context) }
                 .onFailure { container.log("WARN", "唤醒时启动前台服务失败: " + it.message) }
         }
+    }
+
+    companion object {
+        /** 插件唤醒广播的唯一合法 action（与 AndroidManifest 的 intent-filter 一致） */
+        const val ACTION_WAKE = "com.wechatai.app.action.WAKE"
     }
 }
