@@ -25,13 +25,13 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 ./gradlew :app:testDebugUnitTest --no-daemon
 ```
 
-结果：**BUILD SUCCESSFUL**。Phase A 基线 33 项 → Phase B 63 项 → Phase C1 后 83 项 → Phase C3 后 97 项 → Phase C4.1/C4.3 后 112 项 → Phase C4.2/C4.4 后 124 项 → P1/P2 修复后 169 项 → **补测试缺口后共 175 项（2026-11-27 全绿；本次条目以 §17 为准）**：
+结果：**BUILD SUCCESSFUL**。Phase A 基线 33 项 → Phase B 63 项 → Phase C1 后 83 项 → Phase C3 后 97 项 → Phase C4.1/C4.3 后 112 项 → Phase C4.2/C4.4 后 124 项 → P1/P2 修复后 169 项 → 补测试缺口（第一批）175 项 → **第二批后共 190 项（2026-11-27 全绿；本次条目以 §17 为准）**：
 
 | 测试类 | 项数 | 说明 |
 |---|---|---|
 | `CoreTest` | 25 | 工具协议/消毒/检索/人格/JSON + Phase A 媒体字段 + Phase B 图片载荷字段 + Phase C3 `resend_last_media`/`reply.media`/`CachedMedia` JSON |
-| `AgentEngineTest` | 35 | 主流程 + Phase A 占位 + Phase B 视觉两段式 + Phase C1 表情包视觉/降级 + Phase C3 重发媒体/意图兜底 + Phase C4.1 描述缓存命中/失效/降级 + C4.3 统计回调 + **C4.4 历史媒体重识别（命中/强制/缺失/过滤/失败）** |
-| `ConsolidatorTest` | 6 | 摘要/记忆/态度/反思/降级/阈值 |
+| `AgentEngineTest` | 39 | 主流程 + Phase A 占位 + Phase B 视觉两段式 + Phase C1 表情包视觉/降级 + Phase C3 重发媒体/意图兜底 + Phase C4.1 描述缓存命中/失效/降级 + C4.3 统计回调 + **C4.4 历史媒体重识别（命中/强制/缺失/过滤/失败）** |
+| `ConsolidatorTest` | 10 | 摘要/记忆/态度/反思/降级/阈值 + §17.7 阈值下限/游标边界 |
 | `PromptBuilderTest` | 12 | Phase A 占位 + Phase B 图片三态 + Phase C1 表情包有/无描述态 + Phase C3 `hasCachedMedia` 重发段 |
 | `MediaCacheTest` | 19 | Phase B：Base64→魔数→落盘→trim；Phase C1：`storeBytes` 字节落盘 |
 | `LlmMultimodalTest` | 7 | Phase B 新增：OpenAI/Anthropic/Gemini 多模态序列化 |
@@ -45,6 +45,7 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 | `LocalHttpServerTest` | 8 | P2-5 新增：真实 socket 级 413/200/超长 header 行/畸形请求行/连接关闭/query 拆分 |
 | `BridgeAuthTest` | 8 | P2-6 新增：401/200 鉴权路径、定长比较语义、allowRemote 删除后的 JSON 兼容 |
 | `DbMigrationSqliteTest` | 6 | 缺口 3 新增（§17.6）：**真实 SQLite** 执行 v1→v2 迁移——旧库 99 条不丢、12 列、旧行默认值、逐列不变、重复执行被拒、新建库与迁移库 schema 一致 |
+| `RateLimiterTest` | 7 | 缺口 8 新增（§17.7）：限频窗口翻转/逐时间戳滑窗/会话隔离/并发不超发/空闲队列清理 |
 
 覆盖：
 
@@ -742,3 +743,24 @@ App 日志：第 1 张 `视觉识别成功: …`、第 2 张 `视觉描述缓存
 - 红线核对：仅新增测试夹具，**未改 `Http.java`**（分块 `byte[16KB]` + 一次性 UTF-8 解码保持原样），未放宽任何协议上限。
 
 **计数**：App JVM 单测 **169 → 175**（`DbMigrationSqliteTest` +6）；插件 harness **67 → 71**（大响应 +4）。命令同 §2/§3，均**真实执行通过**（`--rerun-tasks`）。
+
+### 17.7 测试缺口补齐（第二批：缺口 4 / 8，2026-11-27 晚）
+
+继续补审查报告 §4「测试缺口清单」的第 4、8 项。均为纯 JVM、无行为变更（一处内部重构，语义不变）。
+
+**缺口 4：`visionCacheKey` 边界（`AgentEngineTest` +4 → 39）**
+
+- `visionCacheKeyRejectsTooShortOrTooLongMd5AndFallsBackToFileHash`：md5 长度 7（<8）与 65（>64）被拒并退化为文件 SHA-256；**严格边界 8 与 64 都应接受**（走 md5 分支）。
+- `visionCacheKeyLowercasesAndTrimsMd5`：大写 + 首尾空白归一化为小写后作 key；同一内容换大小写再发 → 命中缓存、不再调 API。
+- `visionCacheKeySkipsHashingForOversizedFile`：文件 > 1.5MB（`MAX_VISION_HASH_BYTES`）且无 md5 → **不缓存但照常识别**（用 RecordingCache 断言零写入）。
+- `visionCacheKeyIgnoresNonHexMd5ButStillUsesItAsKey`：显式锁定现状语义（key 只校验长度 8..64、不校验字符集），避免未来改动无意改变命中范围。
+
+**缺口 8：限频/并发（新增 `RateLimiterTest` 7 项 + `ConsolidatorTest` +4 → 10）**
+
+- 重构：把 `AppContainer.allowRate` 的滑动窗口实现抽为纯 JVM `RateLimiter`（`@Synchronized` + 每会话队列），`AppContainer.allowRate` 委托给它，**行为完全一致**；额外提供 `countInWindow`/pruneIdle（后者对应审查 P3-10「按 talker 无限增长」的清理入口）。
+- `RateLimiterTest`：
+  1. 窗口内达上限即拒绝且**不计数**；2. 窗口翻转后恢复；3. 滑动窗口按**逐时间戳**而非固定桶（三条消息跨窗口验证）；4. 不同会话互不影响；5. `maxPerMin<=0` 不限制且不计数；6. **8 线程 × 50 次并发**竞争同一会话额度 → 放行数必须恰好等于上限；7. `pruneIdle` 只清理已滑空的会话。
+- `ConsolidatorTest`：`shouldReflect` 此前 **0 覆盖**，补 4 项——关闭人格演化不反思、阈值下限 `coerceAtLeast(3)`（配 1/2 时按 3 生效）、`shouldConsolidate` 下限为 2、只统计 `last_consolidated_*` 游标之后的消息。
+- **变异验证（证明测试非空转）**：去掉 `RateLimiter.allow` 的 `@Synchronized`/队列锁 → 只有 `concurrentCallsNeverExceedLimit` 失败（精确命中目标用例），还原后全绿、`git diff` 无残留。
+
+**计数**：App JVM 单测 **175 → 190**；插件 harness **71/71 未变**。均 `--rerun-tasks` 真实执行通过。
