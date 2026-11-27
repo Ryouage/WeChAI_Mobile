@@ -15,6 +15,8 @@ import java.util.*;
 public class Harness {
     static final MockHost host = MockHost.INSTANCE;
     static Interpreter interp;
+    /** 插件缓存目录（注入 cacheDir 的同源副本，供断言文件未逃逸） */
+    static String cacheDir = "";
     static int passed = 0;
     static final List<String> failures = new ArrayList<>();
     static long msgIdSeq = 2000L;
@@ -55,7 +57,8 @@ public class Harness {
         interp.set("__host", host);
         interp.set("__runtime", runtime);
         interp.set("pluginDir", pluginDir.toString());
-        interp.set("cacheDir", Files.createTempDirectory("wcai-cache").toString());
+        cacheDir = Files.createTempDirectory("wcai-cache").toString();
+        interp.set("cacheDir", cacheDir);
 
         String prelude = new String(Files.readAllBytes(preludeFile), StandardCharsets.UTF_8);
         interp.eval(prelude, interp.getNameSpace());
@@ -199,6 +202,41 @@ public class Harness {
         check("非法媒体时不调用 sendImage", host.sentImages.size() == imagesBefore);
         host.replyMode = "reply";
         }
+
+        // 14c. P3-1：媒体文件名清洗——md5 来自桥接响应，不得影响写入路径
+        if (!realMode) {
+        String evilMd5 = "../../evil dir/a b\\c:d*e?.png";
+        host.replyMode = "media";
+        host.mediaMd5 = evilMd5;
+        host.sent.clear();
+        int beforeEvil = host.sentImages.size();
+        deliver(msg("wxid_friend", "wxid_friend", false, false, "重发恶意文件名媒体", false));
+        waitUntil(() -> host.sent.size() >= 1, 8000);
+        boolean evilSent = waitUntil(() -> host.sentImages.size() > beforeEvil, 8000);
+        check("P3-1 恶意 md5 仍能发送", evilSent);
+        if (evilSent) {
+            String sentPath = host.sentImages.get(host.sentImages.size() - 1).text;
+            java.io.File sentFile = new java.io.File(sentPath);
+            String name = sentFile.getName();
+            // 文件名只能包含 [0-9a-zA-Z_-] 与前后缀/扩展名
+            boolean onlySafe = true;
+            for (int i = 0; i < name.length(); i++) {
+                char c = name.charAt(i);
+                boolean ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || c == '_' || c == '-' || c == '.';
+                if (!ok) { onlySafe = false; break; }
+            }
+            check("P3-1 文件名不含路径分隔符/特殊字符", onlySafe);
+            check("P3-1 文件名无目录穿越", name.indexOf("..") < 0 && name.indexOf("/") < 0 && name.indexOf("\\") < 0);
+            // 必须仍写在插件 cacheDir 下，不能逃逸
+            check("P3-1 文件仍在插件缓存目录内", sentFile.getParentFile() != null
+                && sentFile.getParentFile().getAbsolutePath().equals(new java.io.File(cacheDir).getAbsolutePath()));
+            check("P3-1 已清洗的 md5 片段出现在文件名里", name.startsWith("wcai_send_") && name.indexOf("evil") >= 0);
+        }
+        host.mediaMd5 = "mockmedia001";
+        host.replyMode = "reply";
+        }
+
 
         // 14b. 大响应回归（审查「测试缺口 6①」）：v1.3.2 修过「逐字符读响应卡死 worker」，
         // 这里用 >1MB 且含 1.4M 字符 base64 的响应验证分块字节读仍然完成且不超时。

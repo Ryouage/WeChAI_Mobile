@@ -65,7 +65,7 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 - `AgentEngineTest`（Phase C4.4 扩展）：历史媒体重识别命中缓存不调 API、未命中调用并写缓存、`force` 绕过缓存、媒体文件缺失计入 missing、talker/limit 过滤、视觉未配置时全部失败；**P1-4b 扩展**：过期 `seen_event_*` 清理与 24h 节流。
 - `PromptBuilderTest`（P2-2 扩展）、`MediaFetcherTest`（P1-2 扩展）、`SettingsRedactionTest`/`EventGateTest`/`KVRetentionTest`/`LocalHttpServerTest`/`BridgeAuthTest`（P1-1/P2-1/P1-4/P2-5/P2-6 新增）见 §17.1。
 
-## 3. 插件 JVM 仿真测试（71/71 通过）
+## 3. 插件 JVM 仿真测试（76/76 通过）
 
 命令：
 ```bash
@@ -475,7 +475,7 @@ WeChatAI 已回复 渚 · 1 段 · 1496ms
 **自动化基线（2026-11-26 全绿）**：
 
 - App：`./gradlew :app:testDebugUnitTest --no-daemon` → **97/97**（Phase C1 83 + C3 新增 14）；
-- 插件：`bash test/plugin-harness/run.sh mock` → **71/71**（Phase B 54 + C1 5 + C3 8 + §17.6 大响应回归 4；67 → 71 见 §17.6）。
+- 插件：`bash test/plugin-harness/run.sh mock` → **76/76**（Phase B 54 + C1 5 + C3 8 + §17.6 大响应回归 4 + §17.13 文件名清洗 5）。
 
 ### 13.1 实现要点
 
@@ -927,3 +927,41 @@ val peerMsgs = msgs.filter { !it.isSelf && !isMediaMessage(it) && !isMediaPlaceh
 **未做**：未加「事件级整体 deadline」（比视觉+主模型两段的联合上限），因为它需要跨调用计时且会改变主模型行为；本次只解决视觉这一段最不可控的部分。
 
 **产物**：升 `versionCode 12→13` / `versionName 1.5.4→1.5.5`，重建 `dist/WeChatAI-App-1.5.5-debug.apk`（sha256 `20c81f34bbd1a88485c589a093f1d8d9b332ba83d9d41a7abc15f20609b088ce`）。
+
+### 17.13 P3-1 插件媒体文件名清洗 + 插件 1.3.3 升版本（2026-11-28，真机验收）
+
+**问题**（审查 P3-1）：`wcaiSendAppMedia` 把桥接响应里的 `md5` 直接拼进文件名 `wcai_send_<md5>.<ext>`。md5 是外部输入（App 下发），含 `../` 时可让写入路径逃出插件缓存目录。App 侧 `MediaCache.sanitizeHint` 早已按白名单清洗，插件侧缺失。
+
+**改动**（`plugin/WeChatAI/src/Bridge.java`，唯一改动的插件文件）：
+```java
+// 之前
+String name = "wcai_send_" + ((md5 != null && md5.length() > 0) ? md5 : String.valueOf(System.currentTimeMillis())) + "." + ext;
+// 之后
+String hint = wcaiSafeFileHint(md5);
+if (hint.length() == 0) hint = String.valueOf(System.currentTimeMillis());
+String name = "wcai_send_" + hint + "." + ext;
+```
+新增 `wcaiSafeFileHint()`：只保留 `[0-9a-zA-Z_-]`、最多 64 字符、清洗后为空则回退时间戳。**用字符循环而非正则**，规避 BeanShell 解释器兼容问题（插件脚本禁忌项）。
+
+**插件升版本（红线流程，三项全做）**：
+| 项 | 改动 |
+|---|---|
+| `info.prop` | `version 1.3.2 → 1.3.3`、`updateTime 20261125 → 20261128`（WA 按 version 缓存已编译插件，不升则不生效） |
+| `main.java` | 构建注释 `build 20261126g → 20261128a` |
+| `Service.java` | 加载日志构建标记 `c3-media2 → p31-sanitize` |
+
+**harness（67 → 76，+5 项；另 +4 为 §17.6 大响应）**：MockHost 新增可控 `mediaMd5`，注入恶意值 `../../evil dir/a b\\c:d*e?.png` 后断言：恶意 md5 仍能发送、文件名只含安全字符、无目录穿越、**文件仍在 `cacheDir` 内**、清洗后的片段出现在文件名里。
+
+**变异验证**：把 `wcaiSafeFileHint(md5)` 换回直传 `md5` → 「P3-1 恶意 md5 仍能发送」失败（路径穿越导致写文件直接失败）；还原后 76/76。
+
+**真机验收（决定性对照）**：
+1. **正常 md5 无副作用**：真实表情包 → `[EMOJI] md5=724955b5… urlHost=wxapp.tc.qq.com` → `wcai_send_724955b5d83037f3322680f5be1711ec.gif · 9850B`，hex md5 清洗后原样保留，微信收到重发。
+2. **恶意 md5 被清洗**：App 下发 `md5="../../../evil-p31-probe"` → 插件实际写出 `wcai_send_evil-p31-probe.png · 70B`，日志 `已重发媒体: wcai_send_evil-p31-probe.png`。
+3. **未逃逸**：全盘 `find … -name '*evil*'` **只有 1 处**（就在 `Cache/` 内）；`WAuxiliary/` 与上级目录结构完好。若未清洗，文件名会是 `wcai_send_../../../evil-p31-probe.png`，写入点将落在缓存目录之外。
+4. 测试残留文件已清理。
+
+**插件加载确认**：强制停止并重启微信后，`plugin.log` 出现 `WeChatAI 微信智能体 v1.3.3 已加载 · 构建 p31-sanitize` —— 版本缓存坑已绕过（未升版本时 WA 会继续跑旧脚本）。
+
+**产物**：`dist/WeChatAI-Plugin-1.3.3.zip`（9 files，25,189B；1.3.2 保留为历史）。**App 无需改动**（本次只在插件侧），App 仍为 1.5.5。
+
+**红线核对**：未新增脚本线程/定时器；未调用 `downloadImg`；`Http.java` 分块字节读取未动；协议 `protocol=1` 未变、未新增字段；2MB/900KB 上限未放宽；插件仍单 worker + `poll(60s)`。

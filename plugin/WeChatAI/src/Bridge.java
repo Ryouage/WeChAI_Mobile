@@ -469,7 +469,11 @@ void wcaiSendAppMedia(String talker, JSONObject media) {
         else if (mime != null && mime.indexOf("gif") >= 0) ext = "gif";
         else if (mime != null && mime.indexOf("webp") >= 0) ext = "webp";
         String md5 = media.optString("md5", "");
-        String name = "wcai_send_" + ((md5 != null && md5.length() > 0) ? md5 : String.valueOf(System.currentTimeMillis())) + "." + ext;
+        // P3-1：md5 来自桥接响应（外部输入），直接拼进文件名可被 ../ 等字符影响路径；
+        // 与 App 侧 MediaCache.sanitizeHint 同口径，只保留 [0-9a-zA-Z_-]，超长截断。
+        String hint = wcaiSafeFileHint(md5);
+        if (hint.length() == 0) hint = String.valueOf(System.currentTimeMillis());
+        String name = "wcai_send_" + hint + "." + ext;
         java.io.File f = new java.io.File(cacheDir, name);
         java.io.FileOutputStream os = new java.io.FileOutputStream(f);
         try {
@@ -489,6 +493,26 @@ void wcaiSendAppMedia(String talker, JSONObject media) {
         wcaiTrace("media send EX: " + t);
         log("WeChatAI 重发媒体失败: " + t);
     }
+}
+
+/**
+ * P3-1：把外部输入的字符串清洗成安全的文件名片段。
+ * 只保留 [0-9a-zA-Z_-]，最多 64 字符；不允许路径分隔符 / 点号 / 空白 / 控制字符。
+ * 用字符循环而非正则，规避 BeanShell 解释器的兼容问题（插件脚本禁忌）。
+ */
+String wcaiSafeFileHint(String raw) {
+    if (raw == null) return "";
+    String s = raw.trim();
+    if (s.length() == 0) return "";
+    if (s.length() > 64) s = s.substring(0, 64);
+    StringBuilder sb = new StringBuilder();
+    for (int i = 0; i < s.length(); i++) {
+        char c = s.charAt(i);
+        boolean ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '-';
+        if (ok) sb.append(c);
+        if (sb.length() >= 64) break;
+    }
+    return sb.toString();
 }
 
 void wcaiNotifyErrorThrottled(String message) {

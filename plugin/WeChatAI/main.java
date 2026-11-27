@@ -1,4 +1,4 @@
-// build 20261126g (C3 fix: chunked http response read for large media reply)
+// build 20261128a (P3-1: sanitize media filename hint from bridge response)
 // WeChatAI - WAuxiliary 插件入口
 // 只保留模块加载与宿主回调；业务逻辑在 src/ 下的模块中。
 

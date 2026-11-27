@@ -32,6 +32,8 @@ public class MockHost {
     public final List<String> systemMsgs = Collections.synchronizedList(new ArrayList<>());
 
     public volatile String replyMode = "reply";
+    /** P3-1 夹具：下发的媒体 md5（可设成带路径分隔符的恶意值，验证插件文件名清洗） */
+    public volatile String mediaMd5 = "mockmedia001";
     public volatile int bridgePort = 18777;
     public volatile int eventCount = 0;
     public volatile int downloadImgCalls = 0;
@@ -149,7 +151,7 @@ public class MockHost {
             JSONObject media = new JSONObject();
             media.put("kind", "image");
             media.put("mime", "image/jpeg");
-            media.put("md5", "mockmedia001");
+            media.put("md5", mediaMd5);
             media.put("b64", "media-bad".equals(replyMode)
                 ? "!!!not-base64!!!"
                 : java.util.Base64.getEncoder().encodeToString(MOCK_MEDIA_BYTES));
