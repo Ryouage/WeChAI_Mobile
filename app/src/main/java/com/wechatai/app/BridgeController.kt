@@ -6,6 +6,7 @@ import com.wechatai.app.core.bridge.HttpRequest
 import com.wechatai.app.core.bridge.HttpResponseData
 import com.wechatai.app.core.bridge.HttpRouter
 import com.wechatai.app.core.config.PluginTriggerConfig
+import com.wechatai.app.core.config.SettingsRedaction
 import com.wechatai.app.core.util.Json
 import org.json.JSONObject
 import java.net.URLDecoder
@@ -197,12 +198,8 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
 
     private fun debugState(): JSONObject {
         val cfg = container.settings.current()
-        val settingsJson = cfg.toJson()
-        settingsJson.put("provider", cfg.provider.toJson().also { it.put("apiKey", maskKey(cfg.provider.apiKey)) })
-        settingsJson.put("bridge", cfg.bridge.toJson().also { it.put("token", maskKey(cfg.bridge.token)) })
-        settingsJson.put("vision", cfg.vision.toJson().also { v ->
-            v.put("provider", cfg.vision.provider.toJson().also { it.put("apiKey", maskKey(cfg.vision.provider.apiKey)) })
-        })
+        // P1-1：四个密钥字段（provider/vision/search 的 apiKey 与 bridge.token）统一走 SettingsRedaction 掩码
+        val settingsJson = SettingsRedaction.maskedSettings(cfg)
         val persona = container.db.getPersona()
         val attitudes = org.json.JSONArray()
         container.db.listAttitudes().forEach { a ->
@@ -362,9 +359,6 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
         }
         return JSONObject().put("ok", true).put("total", msgs.size).put("media", arr)
     }
-
-    private fun maskKey(key: String): String =
-        if (key.length <= 8) "***" else key.substring(0, 4) + "****" + key.substring(key.length - 4)
 
     private fun skip(reason: String): JSONObject = JSONObject()
         .put("ok", true).put("action", "skip").put("reason", reason)
