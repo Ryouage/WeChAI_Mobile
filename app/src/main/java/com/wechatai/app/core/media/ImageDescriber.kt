@@ -1,5 +1,6 @@
 package com.wechatai.app.core.media
 
+import com.wechatai.app.core.agent.SlowRequestGuard
 import com.wechatai.app.core.config.VisionConfig
 import com.wechatai.app.core.llm.LlmClientFactory
 import com.wechatai.app.core.llm.LlmImage
@@ -48,7 +49,14 @@ class LlmVisionDescriber(
             val bytes = file.readBytes()
             val mime = mimeOf(bytes) ?: return null
             val base64 = Base64.getEncoder().encodeToString(bytes)
-            val client = LlmClientFactory.create(config.provider, transport)
+            // P2-8：视觉单次硬上限（只收紧不放宽）；超时即走失败降级，回落 Phase A 占位
+            val visionTimeout = SlowRequestGuard.effectiveVisionTimeoutMs(config.provider.timeoutMs)
+            val provider = if (visionTimeout != config.provider.timeoutMs) {
+                config.provider.copy(timeoutMs = visionTimeout)
+            } else {
+                config.provider
+            }
+            val client = LlmClientFactory.create(provider, transport)
             val resp = client.chat(
                 LlmRequest(
                     messages = listOf(LlmMessage(LlmMessage.USER, PROMPT, listOf(LlmImage(base64 = base64, mime = mime)))),

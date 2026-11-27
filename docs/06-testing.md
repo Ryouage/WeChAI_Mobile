@@ -25,12 +25,13 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 ./gradlew :app:testDebugUnitTest --no-daemon
 ```
 
-结果：**BUILD SUCCESSFUL**。Phase A 基线 33 项 → Phase B 63 项 → Phase C1 后 83 项 → Phase C3 后 97 项 → Phase C4.1/C4.3 后 112 项 → Phase C4.2/C4.4 后 124 项 → P1/P2 修复后 169 项 → 补测试缺口（第一批）175 项 → 第二批 190 项 → P1-3 备份加固 197 项 → P2-3 媒体边界 204 项 → **P2-4 记忆开关后共 219 项（2026-11-28 全绿；本次条目以 §17 为准）**：
+结果：**BUILD SUCCESSFUL**。Phase A 基线 33 项 → Phase B 63 项 → Phase C1 后 83 项 → Phase C3 后 97 项 → Phase C4.1/C4.3 后 112 项 → Phase C4.2/C4.4 后 124 项 → P1/P2 修复后 169 项 → 补测试缺口（第一批）175 项 → 第二批 190 项 → P1-3 备份加固 197 项 → P2-3 媒体边界 204 项 → P2-4 记忆开关 219 项 → **P2-8 慢请求保护后共 227 项（2026-11-28 全绿；本次条目以 §17 为准）**：
 
 | 测试类 | 项数 | 说明 |
 |---|---|---|
 | `CoreTest` | 25 | 工具协议/消毒/检索/人格/JSON + Phase A 媒体字段 + Phase B 图片载荷字段 + Phase C3 `resend_last_media`/`reply.media`/`CachedMedia` JSON |
 | `AgentEngineTest` | 39 | 主流程 + Phase A 占位 + Phase B 视觉两段式 + Phase C1 表情包视觉/降级 + Phase C3 重发媒体/意图兜底 + Phase C4.1 描述缓存命中/失效/降级 + C4.3 统计回调 + **C4.4 历史媒体重识别（命中/强制/缺失/过滤/失败）** |
+| `SlowRequestGuardTest` | 8 | P2-8 新增（§17.12）：视觉超时只收紧不放宽 + 真实调用路径 readTimeout 断言 + 失败降级 |
 | `MemoryPolicyTest` | 10 | P2-4 新增（§17.11）：默认 off/会话级三态覆盖/群独立/工具拦截/清空联系人删键/deleteMeta |
 | `ConsolidatorTest` | 17 | 摘要/记忆/态度/反思/降级/阈值 + §17.7 阈值下限/游标边界 + §17.9 媒体一律不进 L1（类型判定/文案漂移/旧数据）与 L2 路径测量 |
 | `PromptBuilderTest` | 12 | Phase A 占位 + Phase B 图片三态 + Phase C1 表情包有/无描述态 + Phase C3 `hasCachedMedia` 重发段 |
@@ -895,3 +896,34 @@ val peerMsgs = msgs.filter { !it.isSelf && !isMediaMessage(it) && !isMediaPlaceh
 **e2e 脚本同步**：`base_settings` 的 `tools` 从 `{}` 改为显式 `{"memory_save":"auto",...}`——脚本要验证「巩固产生摘要/记忆」，必须显式打开；否则会得到 `memory_disabled`（这正是新默认生效的证明）。改后 `tools/e2e_test.py` = **33/33**。
 
 **产物**：升 `versionCode 11→12` / `versionName 1.5.3→1.5.4`，重建 `dist/WeChatAI-App-1.5.4-debug.apk`（sha256 `35fb37184b8a8ebcc601f7d435f7070327f7c66f0e269916a07f7f9cf9b4fc69`）；1.5.0~1.5.3 保留。
+
+### 17.12 P2-8 慢请求保护：视觉超时只收紧到 30s（2026-11-28，用户确认）
+
+**背景**：一条媒体事件端到端 = 视觉识别 + 主模型两段。视觉超时取自 `settings.vision.provider.timeoutMs`（默认 60s，可被用户配到更大），叠加主模型 60s，极端情况单条事件可占用约 2 分钟；插件单 worker 同步等待、App HTTP 池仅 4 线程，连环发图会互相排队。
+
+**设计边界（刻意保守）**：
+
+| 原则 | 说明 |
+|---|---|
+| **只收紧视觉，不动主模型** | 主模型慢是模型特性，收紧会误伤正常长回复；本次只给视觉加硬上限 |
+| **只能收紧，不能放宽** | 实际值 = `min(配置值, 30s)`；配置本就小于 30s 时尊重配置 |
+| **失败即降级** | 超时走既有失败路径 → `视觉识别失败（回落占位）`，文字照常回复，不影响主链路 |
+| **防御异常配置** | 配置为 0/负数按 30s 处理；过小值抬到 3s 下限（避免必然失败） |
+
+实现：`SlowRequestGuard.effectiveVisionTimeoutMs()`（纯 JVM）；`LlmVisionDescriber` 在构造 client 前用它替换 `provider.timeoutMs`，仅在需要收紧时才 copy 出新的 provider。
+
+**测试 `SlowRequestGuardTest` 8 项（219 → 227）**：
+- 纯函数 4 项：120s/60s → 30s、恰好 30s 不变、小于上限时**不得被放大**（10s/5s 保持）、0/负数与过小值兜底、`isVisionTimeoutCapped` 诊断。
+- 真实调用路径 4 项（注入 `RecordingTransport` 记录实际 `readTimeout`）：**配置 120s 时实际按 30s 发起**、配置 8s 时保持 8s、失败返回 null 不抛异常且同样走 30s、双开关未开时**不发起任何请求**。
+
+**变异验证**：把 `effectiveVisionTimeoutMs` 换成直传 `config.provider.timeoutMs` → 2 项调用路径用例失败；还原后全绿。
+
+**真机验证（1.5.5，决定性证据）**：
+- 架一个 `sleep 35s` 的慢视觉服务，把视觉 BaseURL 指向它、`timeoutMs` 设 120s，注入表情包事件。
+- 结果：**事件耗时 30.2s**（服务要 35s 才返回）→ 证明 30s 上限在真机生效，若按 120s 配置会等到 35s 才失败。
+- App 日志完整链路：`表情包缓存成功 … 70B · png` → `视觉识别失败（回落占位）` → `回复(Mock LLM, 30092ms)`，**文字照常回复**，降级无损。
+- 设置读写路径亦验证：下发 120s 后回读为 120000（配置层），实际使用值由守卫收紧（已还原）。
+
+**未做**：未加「事件级整体 deadline」（比视觉+主模型两段的联合上限），因为它需要跨调用计时且会改变主模型行为；本次只解决视觉这一段最不可控的部分。
+
+**产物**：升 `versionCode 12→13` / `versionName 1.5.4→1.5.5`，重建 `dist/WeChatAI-App-1.5.5-debug.apk`（sha256 `20c81f34bbd1a88485c589a093f1d8d9b332ba83d9d41a7abc15f20609b088ce`）。
