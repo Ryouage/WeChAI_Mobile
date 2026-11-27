@@ -3,7 +3,9 @@ package com.wechatai.app.core
 import com.wechatai.app.core.agent.PromptBuilder
 import com.wechatai.app.core.agent.PromptContext
 import com.wechatai.app.core.config.AgentConfig
+import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.core.model.PersonaState
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -125,4 +127,73 @@ class PromptBuilderTest {
         assertFalse("无缓存媒体时不应出现重发说明", prompt.contains("重发媒体"))
         assertFalse("无缓存媒体时不应出现 resend_last_media", prompt.contains("resend_last_media"))
     }
+
+    // ---------- P2-2：maxPromptChars 接线（超长历史整体截断） ----------
+
+    @Test
+    fun oversizedPromptIsTruncatedToMaxPromptChars() {
+        val maxChars = 12000
+        val hugePersona = "人".repeat(20_000)
+        val prompt = PromptBuilder.buildSystem(
+            config = AgentConfig(agentName = "小满", basePersona = hugePersona, maxPromptChars = maxChars),
+            agentName = "小满",
+            persona = PersonaState(selfNarrative = "自".repeat(5_000)),
+            attitude = null,
+            summary = null,
+            memories = emptyList(),
+            toolDocs = "（无可用工具）",
+            now = 1_700_000_000_000L,
+            ctx = PromptContext(contactName = "张三", isGroup = false, msgType = "text"),
+            maxToolRounds = 2,
+        )
+        assertTrue("超长场景必须真的超过上限（否则用例无效）", hugePersona.length > maxChars)
+        assertTrue("最终长度必须 ≤ maxPromptChars", prompt.length <= maxChars)
+        assertTrue("截断后仍保留开头的人设/身份", prompt.startsWith("你叫「小满」"))
+    }
+
+    @Test
+    fun truncationKeepsPromptUnderLimitWhenMemoriesAndSelfNarrativePileUp() {
+        val maxChars = 3000
+        val memories = (1..40).map {
+            com.wechatai.app.core.model.MemoryItem(
+                id = it.toLong(),
+                contactId = "wxid_friend",
+                kind = "fact",
+                text = "记忆条目" + it + "-" + "细".repeat(120),
+                importance = 5,
+                createdAt = 1_700_000_000_000L,
+            )
+        }
+        val prompt = PromptBuilder.buildSystem(
+            config = AgentConfig(agentName = "小满", basePersona = "人设".repeat(2000), maxPromptChars = maxChars),
+            agentName = "小满",
+            persona = PersonaState(selfNarrative = "叙事".repeat(1500)),
+            attitude = null,
+            summary = null,
+            memories = memories,
+            toolDocs = "（无可用工具）",
+            now = 1_700_000_000_000L,
+            ctx = PromptContext(contactName = "张三", isGroup = false, msgType = "image", imageDescription = "描述"),
+            maxToolRounds = 2,
+        )
+        assertTrue("人设+自我叙事+记忆叠加后必须被截断", prompt.length <= maxChars)
+        assertTrue("应带截断标记", prompt.contains("提示词已截断"))
+    }
+
+    @Test
+    fun shortPromptIsNotTruncatedOrMarked() {
+        val prompt = system("text")
+        assertFalse("正常长度不截断", prompt.contains("提示词已截断"))
+        assertTrue(prompt.contains("当前时间"))
+    }
+
+    @Test
+    fun truncateToBudgetHandlesEdgeCases() {
+        assertEquals("不超限原样返回", "abc", PromptBuilder.truncateToBudget("abc", 10))
+        assertEquals("maxChars<=0 视为不限制", "abcdef", PromptBuilder.truncateToBudget("abcdef", 0))
+        val cut = PromptBuilder.truncateToBudget("x".repeat(500), 100)
+        assertTrue("截断结果长度 = 上限", cut.length <= 100)
+        assertTrue("极小的上限也只按长度裁剪", PromptBuilder.truncateToBudget("x".repeat(500), 3).length <= 3)
+    }
 }
+

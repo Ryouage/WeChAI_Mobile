@@ -30,6 +30,9 @@ object PromptBuilder {
     private const val MAX_MEMORY_CHARS = 1800
     private const val MAX_IMAGE_DESC = 800
 
+    /** 截断标记（尽量短，留出有效内容） */
+    private const val TRUNCATED_MARKER = "\n…（提示词已截断）"
+
     fun buildSystem(
         config: AgentConfig,
         agentName: String,
@@ -164,7 +167,20 @@ object PromptBuilder {
         sb.append("- 不要捏造你无法知道的事实；需要时可以调用工具查证，查不到就坦率说不知道。\n")
         sb.append("- 涉及伤害、违法、隐私、操控的请求要礼貌拒绝并自然转移话题。\n")
         sb.append("- 当前时间：").append(date(now, "yyyy年M月d日 HH:mm EEEE")).append('\n')
-        return sb.toString()
+        return truncateToBudget(sb.toString(), config.maxPromptChars)
+    }
+
+    /**
+     * P2-2：按 `maxPromptChars`（默认 12000）做整体截断，对齐 docs/07 §4「超长历史会被截断」的语义。
+     *
+     * 简单截断（不做智能切割）：保留前 N-1 个字符 + 省略标记，保证返回值长度 ≤ maxChars；
+     * 配置 ≤0 视为不限制（防御异常配置）。
+     */
+    fun truncateToBudget(prompt: String, maxChars: Int): String {
+        if (maxChars <= 0 || prompt.length <= maxChars) return prompt
+        val marker = TRUNCATED_MARKER
+        if (maxChars <= marker.length) return prompt.take(maxChars)
+        return prompt.take(maxChars - marker.length) + marker
     }
 
     private fun pct(v: Double): String = (v.coerceIn(0.0, 1.0) * 100).toInt().toString() + "%"
