@@ -19,7 +19,7 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
         val cfg = container.settings.current()
         val tokenRequired = cfg.bridge.authEnabled && cfg.bridge.token.isNotBlank()
         val token = request.headers["x-wcai-token"] ?: ""
-        if (tokenRequired && token != cfg.bridge.token) {
+        if (tokenRequired && !tokenEquals(token, cfg.bridge.token)) {
             return json(401, BridgeJson.errorResponse("unauthorized", "令牌无效"))
         }
         return when {
@@ -370,6 +370,15 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
 
     private fun skip(reason: String): JSONObject = JSONObject()
         .put("ok", true).put("action", "skip").put("reason", reason)
+
+    /** P2-6：定长时间比较（避免逐字符比较的计时侧信道）；任一侧为空一律视为不等 */
+    private fun tokenEquals(actual: String, expected: String): Boolean {
+        if (expected.isEmpty() || actual.isEmpty()) return false
+        return java.security.MessageDigest.isEqual(
+            actual.toByteArray(Charsets.UTF_8),
+            expected.toByteArray(Charsets.UTF_8),
+        )
+    }
 
     private fun json(code: Int, obj: JSONObject): HttpResponseData = HttpResponseData(code, obj.toString())
 

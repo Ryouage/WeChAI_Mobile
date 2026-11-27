@@ -195,10 +195,9 @@ data class BridgeConfig(
     val port: Int = 18765,
     val token: String = "",
     val authEnabled: Boolean = true,
-    val allowRemote: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
-        put("port", port); put("token", token); put("authEnabled", authEnabled); put("allowRemote", allowRemote)
+        put("port", port); put("token", token); put("authEnabled", authEnabled)
     }
 
     companion object {
@@ -206,7 +205,6 @@ data class BridgeConfig(
             port = o.optInt("port", 18765),
             token = o.optString("token", ""),
             authEnabled = o.optBoolean("authEnabled", true),
-            allowRemote = o.optBoolean("allowRemote", false),
         )
     }
 }
