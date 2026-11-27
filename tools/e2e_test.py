@@ -31,7 +31,12 @@ failed = []
 
 
 def run(cmd, check=False, timeout=120):
-    r = subprocess.run(cmd, shell=True, capture_output=True, text=True, timeout=timeout)
+    # 显式指定 UTF-8：中文 Windows 下 text=True 会用 GBK 解码 adb 输出的中文/UTF-8 字节，
+    # 解码失败会让捕获线程崩溃、stdout 变成 None（历史 bug：e2e 在国区 Windows 直接抛 TypeError）。
+    r = subprocess.run(
+        cmd, shell=True, capture_output=True, timeout=timeout,
+        text=True, encoding="utf-8", errors="replace",
+    )
     if check and r.returncode != 0:
         raise RuntimeError(f"command failed: {cmd}\n{r.stdout}\n{r.stderr}")
     return r
@@ -87,7 +92,7 @@ def read_token():
     last = ""
     for _ in range(15):
         r = adb("shell", "run-as", PKG, "cat", "shared_prefs/wechatai_settings.xml")
-        text = r.stdout
+        text = r.stdout or ""
         m = re.search(r"<string name=\"settings_json\">(.*?)</string>", text, re.S)
         if m:
             raw = unescape(m.group(1))

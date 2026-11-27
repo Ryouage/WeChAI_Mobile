@@ -764,3 +764,10 @@ App 日志：第 1 张 `视觉识别成功: …`、第 2 张 `视觉描述缓存
 - **变异验证（证明测试非空转）**：去掉 `RateLimiter.allow` 的 `@Synchronized`/队列锁 → 只有 `concurrentCallsNeverExceedLimit` 失败（精确命中目标用例），还原后全绿、`git diff` 无残留。
 
 **计数**：App JVM 单测 **175 → 190**；插件 harness **71/71 未变**。均 `--rerun-tasks` 真实执行通过。
+
+#### 17.7.1 收尾：1.5.2 重建与 e2e 脚本修复
+
+- **1.5.2 重建**：本轮有生产代码改动（新增 `DbSchema`、新增 `RateLimiter` 并让 `AppContainer.allowRate` 委托），原 `dist/` 的 1.5.1 APK 已不对应源码，故升 `versionCode 9→10` / `versionName 1.5.1→1.5.2` 并重建 `dist/WeChatAI-App-1.5.2-debug.apk`（sha256 `d01e2a7fb854ce670dfa591b5653fc4645e4cf8db7b236d80ca3fc349807d24a`，AAPT 校验 versionCode=10 / versionName=1.5.2）；1.5.1 产物保留。
+- **行为一致性验证（真机）**：1.5.2 覆盖安装后 `tools/e2e_test.py` = **33/33**（鉴权、回复、工具、巩固、反思、暂停、去重、心跳、插件联调全部通过），证明 `DbSchema`/`RateLimiter` 重构未改变行为。
+- **e2e 脚本缺陷修复（国区 Windows）**：`tools/e2e_test.py` 的 `run()` 用 `text=True` 但未指定编码，中文 Windows 下按 GBK 解码 adb 输出的 UTF-8 中文会触发解码失败 → 捕获线程崩溃 → `stdout` 变成 `None` → `read_token()` 抛 `TypeError`，脚本直接不可用。改为显式 `encoding="utf-8", errors="replace"`，并对 `r.stdout` 兜底空串。修复后 `read_token()` 正常读到 32 位 token。
+- **未完成**：本轮想在真机上再验一次「`rate_limit_per_min` 调低 → 第 N+1 条 `rate_limited`」的端到端行为，脚本中途把 debug state 里已掩码的 token 回写导致鉴权失败，该用例已放弃（限频逻辑由 `RateLimiterTest` 的 7 项纯 JVM 用例覆盖，含 8 线程并发）；设备设置已用开测前备份完整还原（token 32 位、白名单、rate=20、视觉双开）。
