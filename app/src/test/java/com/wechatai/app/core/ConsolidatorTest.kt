@@ -355,7 +355,7 @@ class ConsolidatorTest {
         transport.requests.first { it.contains("聊天记忆管理器") || it.contains("关系摘要") || it.contains("压缩成一段关系摘要") }
 
     @Test
-    fun l2SummaryPromptCurrentlyContainsMediaPlaceholders() {
+    fun l2SummaryPromptCarriesMediaPlaceholdersWithExplicitNoDescriptionRule() {
         val store = InMemoryAgentStore()
         val transport = smartTransport()
         seed(store, "[图片]", ChatEvent.MSG_TYPE_IMAGE, mediaPath = "/tmp/a.jpg", at = 1_700_000_000_000L)
@@ -363,12 +363,16 @@ class ConsolidatorTest {
         seed(store, "[表情包]", ChatEvent.MSG_TYPE_EMOJI, mediaPath = "/tmp/b.png", at = 1_700_000_000_200L)
         Consolidator(store, Clock { 1_700_000_200_000L }, transport).consolidate("wxid_friend", "张三", settings())
         val body = summaryBody(transport)
-        // 这个断言记录的是「现状」：L2 的输入里确实有占位标记（与 L1 不同）。
-        // 也就是说「对方发过图片」这件事会以占位形式暴露给摘要模型，是否写进摘要由模型决定。
-        assertTrue("现状：L2 输入包含 [图片] 占位", body.contains("[图片]"))
-        assertTrue("现状：L2 输入包含 [表情包] 占位", body.contains("[表情包]"))
+        // L2 与 L1 的口径不同：L2 用全量消息，占位标记会进摘要输入（用于还原对话节奏）
+        assertTrue("L2 输入包含 [图片] 占位", body.contains("[图片]"))
+        assertTrue("L2 输入包含 [表情包] 占位", body.contains("[表情包]"))
         assertTrue("L2 输入同时包含真实文本", body.contains("你看这张"))
-        // 关键：L2 输入里**没有**视觉描述（描述从不落库），所以不存在「描述进摘要」的通道
+        // 关键约束（P2-3，2026-11-28）：摘要模型必须知道占位无内容、不得臆测
+        assertTrue("摘要提示词必须声明占位标记无内容", body.contains("只是占位标记"))
+        assertTrue("摘要提示词必须禁止描述/猜测媒体内容", body.contains("不要描述或猜测"))
+        assertTrue("摘要提示词必须禁止把发图写成具体事实", body.contains("不要") && body.contains("具体事实"))
+        assertTrue("四个占位标记都应被点名", Consolidator.MEDIA_PLACEHOLDERS.all { body.contains(it) })
+        // 视觉描述从不落库，因此不存在「描述进摘要」的通道
         assertTrue("L2 输入不得包含视觉描述", !body.contains("蓝色长发") && !body.contains("女仆装"))
     }
 

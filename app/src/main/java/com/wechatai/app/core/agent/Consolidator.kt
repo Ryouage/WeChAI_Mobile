@@ -236,6 +236,10 @@ class Consolidator(
         val sb = StringBuilder()
         sb.append("请把下面这段微信聊天记录压缩成一段关系摘要，供 AI 在之后聊天时回忆。\n")
         sb.append("摘要只描述对方（用户）的信息、你们的关系与未完成话题；不要记录 AI 助手自己的自我介绍、客套话或自我描述。\n")
+        // P2-3 补充：聊天记录里的 [图片]/[表情包]/[语音]/[文件] 只是占位标记，
+        // 摘要模型看不到画面，禁止据此臆测或描述图片内容（与 L1「媒体不进」同口径，避免编造被固化成事实）。
+        sb.append("注意：记录中的 ").append(MEDIA_PLACEHOLDERS.joinToString("、")).append(" 只是占位标记，")
+        sb.append("你看不到图片/表情/语音/文件的任何内容；不要描述或猜测它们的画面与内容，也不要把「对方发了图片」写成具体事实。\n")
         if (previous != null && previous.summary.isNotBlank()) {
             sb.append("【之前的摘要】\n").append(previous.summary.take(800)).append("\n\n")
         }
@@ -255,7 +259,7 @@ class Consolidator(
 
     private fun isMediaPlaceholderOnly(text: String): Boolean {
         val t = text.trim()
-        return t == "[图片]" || t == "[表情包]" || t == "[语音]" || t == "[文件]"
+        return t in MEDIA_PLACEHOLDERS
     }
 
     private fun buildExtractPrompt(msgs: List<StoredMessage>, displayName: String): String {
@@ -350,6 +354,9 @@ class Consolidator(
     private fun fmt(v: Double): String = String.format(Locale.US, "%.2f", v)
 
     companion object {
+        /** 媒体占位标记（与插件上报的占位文案一致；L1 过滤与 L2 提示词约束共用同一份） */
+        val MEDIA_PLACEHOLDERS = listOf("[图片]", "[表情包]", "[语音]", "[文件]")
+
         const val KEY_TURNS = "turns_since_reflection"
         const val KEY_LAST_REFLECTION = "last_reflection_at"
         fun lastKey(talker: String): String = "last_consolidated_" + talker
