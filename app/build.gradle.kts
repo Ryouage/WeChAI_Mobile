@@ -59,6 +59,9 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
+    // 纯 JVM 真实 SQLite（约 14MB）：让 C4.2 的 v1→v2 迁移在真实 SQLite 上执行并断言旧数据保留，
+    // 替代 151MB 的 Robolectric android-all（见 docs/06 §17.6）
+    testImplementation("org.xerial:sqlite-jdbc:3.46.1.3")
 }
 // 把仓库根目录的插件打包进 APK assets，供「一键部署」使用
 val syncPluginAssets by tasks.registering(Copy::class) {

@@ -26,17 +26,10 @@ import java.util.Locale
 class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION), AgentStore {
 
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE messages (_id INTEGER PRIMARY KEY AUTOINCREMENT, msg_id INTEGER, talker TEXT NOT NULL, sender TEXT, sender_name TEXT, is_self INTEGER, text TEXT, create_time INTEGER, event_id TEXT, msg_type TEXT DEFAULT 'text', media_path TEXT, media_md5 TEXT)")
-        db.execSQL("CREATE INDEX idx_messages_talker ON messages(talker, create_time)")
-        db.execSQL("CREATE TABLE memories (_id INTEGER PRIMARY KEY AUTOINCREMENT, contact_id TEXT, kind TEXT, text TEXT, importance INTEGER, emotion REAL, tags TEXT, source TEXT, confidence REAL, created_at INTEGER, last_access_at INTEGER, access_count INTEGER, expires_at INTEGER)")
-        db.execSQL("CREATE INDEX idx_memories_contact ON memories(contact_id, created_at)")
-        db.execSQL("CREATE TABLE summaries (contact_id TEXT PRIMARY KEY, display_name TEXT, summary TEXT, topics TEXT, message_count INTEGER, updated_at INTEGER)")
-        db.execSQL("CREATE TABLE persona (id INTEGER PRIMARY KEY CHECK(id=1), name TEXT, self_narrative TEXT, traits TEXT, style TEXT, values_json TEXT, boundaries_json TEXT, version INTEGER, updated_at INTEGER)")
-        db.execSQL("CREATE TABLE evolutions (_id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT, version INTEGER, before_text TEXT, after_text TEXT, reason TEXT, created_at INTEGER)")
-        db.execSQL("CREATE INDEX idx_evolutions_target ON evolutions(target, created_at)")
-        db.execSQL("CREATE TABLE attitudes (contact_id TEXT PRIMARY KEY, display_name TEXT, affinity REAL, trust REAL, familiarity REAL, patience REAL, stance TEXT, narrative TEXT, interaction_count INTEGER, updated_at INTEGER)")
-        db.execSQL("CREATE TABLE tool_audit (_id INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT, tool TEXT, args TEXT, result_summary TEXT, ok INTEGER, duration_ms INTEGER, created_at INTEGER)")
-        db.execSQL("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT)")
+        // 建表 SQL 集中在 DbSchema（同一份 SQL 也被 DbMigrationSqliteTest 拿到真实 SQLite 上验证）
+        for (sql in DbSchema.CREATE_ALL) {
+            db.execSQL(sql)
+        }
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {

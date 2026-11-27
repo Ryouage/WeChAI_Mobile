@@ -1,0 +1,39 @@
+package com.wechatai.app.data
+
+/**
+ * DB schema 的建表/建索引 SQL（纯 JVM 常量，可被测试拿到真实 SQLite 上执行）。
+ *
+ * 之所以集中到常量：C4.2 的 v1→v2 迁移只有在**真实 SQLite** 上执行过才能证明「旧数据保留、新列生效」；
+ * 原来的契约单测只能断言 SQL 字符串形态。onCreate 与迁移测试共用同一份 SQL，避免两边漂移。
+ */
+object DbSchema {
+
+    /** v2（当前）messages 建表语句（含 C4.2 的 msg_type/media_path/media_md5） */
+    const val MESSAGES_V2 = "CREATE TABLE messages (_id INTEGER PRIMARY KEY AUTOINCREMENT, msg_id INTEGER, talker TEXT NOT NULL, sender TEXT, sender_name TEXT, is_self INTEGER, text TEXT, create_time INTEGER, event_id TEXT, msg_type TEXT DEFAULT 'text', media_path TEXT, media_md5 TEXT)"
+
+    /** v1（C4.2 之前）messages 建表语句：只有 9 列，用于模拟旧库 */
+    const val MESSAGES_V1 = "CREATE TABLE messages (_id INTEGER PRIMARY KEY AUTOINCREMENT, msg_id INTEGER, talker TEXT NOT NULL, sender TEXT, sender_name TEXT, is_self INTEGER, text TEXT, create_time INTEGER, event_id TEXT)"
+
+    /** v1 的 messages 列（顺序与 MESSAGES_V1 一致） */
+    val MESSAGES_V1_COLUMNS: List<String> = listOf(
+        "_id", "msg_id", "talker", "sender", "sender_name", "is_self", "text", "create_time", "event_id",
+    )
+
+    /** v2 的 messages 列（顺序与 MESSAGES_V2 一致） */
+    val MESSAGES_V2_COLUMNS: List<String> = MESSAGES_V1_COLUMNS + listOf("msg_type", "media_path", "media_md5")
+
+    /** 全部建表/建索引语句（onCreate 执行；v1 → v2 之外的表结构没有变化） */
+    val CREATE_ALL: List<String> = listOf(
+        MESSAGES_V2,
+        "CREATE INDEX idx_messages_talker ON messages(talker, create_time)",
+        "CREATE TABLE memories (_id INTEGER PRIMARY KEY AUTOINCREMENT, contact_id TEXT, kind TEXT, text TEXT, importance INTEGER, emotion REAL, tags TEXT, source TEXT, confidence REAL, created_at INTEGER, last_access_at INTEGER, access_count INTEGER, expires_at INTEGER)",
+        "CREATE INDEX idx_memories_contact ON memories(contact_id, created_at)",
+        "CREATE TABLE summaries (contact_id TEXT PRIMARY KEY, display_name TEXT, summary TEXT, topics TEXT, message_count INTEGER, updated_at INTEGER)",
+        "CREATE TABLE persona (id INTEGER PRIMARY KEY CHECK(id=1), name TEXT, self_narrative TEXT, traits TEXT, style TEXT, values_json TEXT, boundaries_json TEXT, version INTEGER, updated_at INTEGER)",
+        "CREATE TABLE evolutions (_id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT, version INTEGER, before_text TEXT, after_text TEXT, reason TEXT, created_at INTEGER)",
+        "CREATE INDEX idx_evolutions_target ON evolutions(target, created_at)",
+        "CREATE TABLE attitudes (contact_id TEXT PRIMARY KEY, display_name TEXT, affinity REAL, trust REAL, familiarity REAL, patience REAL, stance TEXT, narrative TEXT, interaction_count INTEGER, updated_at INTEGER)",
+        "CREATE TABLE tool_audit (_id INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT, tool TEXT, args TEXT, result_summary TEXT, ok INTEGER, duration_ms INTEGER, created_at INTEGER)",
+        "CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT)",
+    )
+}
