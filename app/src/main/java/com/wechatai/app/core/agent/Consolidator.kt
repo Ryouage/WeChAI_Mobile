@@ -9,6 +9,7 @@ import com.wechatai.app.core.llm.LlmRequest
 import com.wechatai.app.core.llm.LlmTransport
 import com.wechatai.app.core.memory.AgentStore
 import com.wechatai.app.core.memory.MemoryRetrieval
+import com.wechatai.app.core.model.ChatEvent
 import com.wechatai.app.core.model.ContactSummary
 import com.wechatai.app.core.model.EvolutionRecord
 import com.wechatai.app.core.model.MemoryItem
@@ -96,8 +97,15 @@ class Consolidator(
         }
 
         // 2) L1 情景记忆提取（只从对方消息提取，避免把 AI 自己的话/自我介绍记成事实）
-        //    图片/表情包只有占位标记，不参与长期记忆提取，避免把「[图片]」或编造的画面记忆当事实
-        val peerMsgs = msgs.filter { !it.isSelf && !isMediaPlaceholderOnly(it.text) }
+        //
+        //    媒体消息（msgType != text）**一律**不进 L1——不论有没有 mediaPath、有没有视觉描述：
+        //    · 视觉描述只用于当轮提示词，从不写入 L0.text（见 AgentEngine 的 L0 写入与 currentText），
+        //      因此这里不存在「把模型描述固化成事实」的通道；
+        //    · 用 msg_type 判定而不是「文本是否等于占位串」，避免插件文案漂移（如「[图片] 」带空格、
+        //      新增 [视频]）时媒体消息被当成正常文本喂进提取器；
+        //    · 纯占位文本的判定保留，作为旧数据（msg_type=text）与手工输入字面量 "[图片]" 的兜底，
+        //      方向仍然保守。
+        val peerMsgs = msgs.filter { !it.isSelf && !isMediaMessage(it) && !isMediaPlaceholderOnly(it.text) }
         val extractObj = if (peerMsgs.isEmpty()) null else chatJson(
             settings.provider,
             "你是一个长期记忆提取器。你只输出 JSON，不输出其他内容。",
@@ -236,6 +244,14 @@ class Consolidator(
         sb.append("\n输出 JSON：{\"summary\":\"更新后的关系摘要（不超过300字，包含关系氛围、重要事实、约定与未完成话题）\",\"topics\":[\"话题1\",\"话题2\"]}")
         return sb.toString()
     }
+
+    /**
+     * 媒体消息判定（P2-3）：按 DB v2 的 `msg_type` 判，不再依赖占位文本。
+     *
+     * 旧库（v1 迁移上来）的 `msg_type` 由 `WeChatAiDb.readMessage` 兜底为 "text"，
+     * 因此不会把历史纯文本消息误判成媒体；反过来，任何非 text 的消息一律视为媒体。
+     */
+    private fun isMediaMessage(m: StoredMessage): Boolean = m.msgType != ChatEvent.MSG_TYPE_TEXT
 
     private fun isMediaPlaceholderOnly(text: String): Boolean {
         val t = text.trim()

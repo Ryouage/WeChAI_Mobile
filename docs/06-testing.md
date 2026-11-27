@@ -25,13 +25,13 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 ./gradlew :app:testDebugUnitTest --no-daemon
 ```
 
-结果：**BUILD SUCCESSFUL**。Phase A 基线 33 项 → Phase B 63 项 → Phase C1 后 83 项 → Phase C3 后 97 项 → Phase C4.1/C4.3 后 112 项 → Phase C4.2/C4.4 后 124 项 → P1/P2 修复后 169 项 → 补测试缺口（第一批）175 项 → 第二批 190 项 → **P1-3 备份加固后共 197 项（2026-11-27 全绿；本次条目以 §17 为准）**：
+结果：**BUILD SUCCESSFUL**。Phase A 基线 33 项 → Phase B 63 项 → Phase C1 后 83 项 → Phase C3 后 97 项 → Phase C4.1/C4.3 后 112 项 → Phase C4.2/C4.4 后 124 项 → P1/P2 修复后 169 项 → 补测试缺口（第一批）175 项 → 第二批 190 项 → P1-3 备份加固 197 项 → **P2-3 媒体边界后共 204 项（2026-11-28 全绿；本次条目以 §17 为准）**：
 
 | 测试类 | 项数 | 说明 |
 |---|---|---|
 | `CoreTest` | 25 | 工具协议/消毒/检索/人格/JSON + Phase A 媒体字段 + Phase B 图片载荷字段 + Phase C3 `resend_last_media`/`reply.media`/`CachedMedia` JSON |
 | `AgentEngineTest` | 39 | 主流程 + Phase A 占位 + Phase B 视觉两段式 + Phase C1 表情包视觉/降级 + Phase C3 重发媒体/意图兜底 + Phase C4.1 描述缓存命中/失效/降级 + C4.3 统计回调 + **C4.4 历史媒体重识别（命中/强制/缺失/过滤/失败）** |
-| `ConsolidatorTest` | 10 | 摘要/记忆/态度/反思/降级/阈值 + §17.7 阈值下限/游标边界 |
+| `ConsolidatorTest` | 17 | 摘要/记忆/态度/反思/降级/阈值 + §17.7 阈值下限/游标边界 + §17.9 媒体一律不进 L1（类型判定/文案漂移/旧数据）与 L2 路径测量 |
 | `PromptBuilderTest` | 12 | Phase A 占位 + Phase B 图片三态 + Phase C1 表情包有/无描述态 + Phase C3 `hasCachedMedia` 重发段 |
 | `MediaCacheTest` | 19 | Phase B：Base64→魔数→落盘→trim；Phase C1：`storeBytes` 字节落盘 |
 | `LlmMultimodalTest` | 7 | Phase B 新增：OpenAI/Anthropic/Gemini 多模态序列化 |
@@ -683,7 +683,7 @@ App 日志：第 1 张 `视觉识别成功: …`、第 2 张 `视觉描述缓存
 - DB：schema 仍为 v2，**无迁移 SQL 变化**；只新增清理路径（DELETE 精确键 / 过期 seen_event / 超限 vision_desc），不改表结构、不删业务数据。
 - C4.1/C4.4 语义：只缓存成功且非空描述、失败不缓存、换 provider/model/BaseURL 失效、`force` 才绕缓存等边界均未改动。
 - 插件红线：单 worker + `poll(60s)`、不调 `downloadImg`、`Http.java` 分块字节读取均未触碰。
-- 未做（按决策点/范围）：P1-3（allowBackup/备份排除/EncryptedSharedPreferences，release 准备期）、P2-3（Consolidator 按 msg_type 判定）、P2-4（memory_save 默认值）、P2-8（慢请求保护）、插件 P3-1/P3-2。
+- 未做（按决策点/范围）：P2-4（memory_save 默认值）、P2-8（慢请求保护）、插件 P3-1/P3-2。P1-3 已落地（§17.8）、P2-3 已落地（§17.9）；EncryptedSharedPreferences 仍属 release 准备期。
 
 ### 17.4 交付物
 
@@ -800,3 +800,35 @@ App 日志：第 1 张 `视觉识别成功: …`、第 2 张 `视觉描述缓存
 **产物**：升 `versionCode 10→11` / `versionName 1.5.2→1.5.3`，重建 `dist/WeChatAI-App-1.5.3-debug.apk`（sha256 `dd36d15ea49198b9aa30548222f3bbbd6ed1189720c7fb3884d5dd3e44921bba`，AAPT 校验 versionCode=11 / versionName=1.5.3）；1.5.0/1.5.1/1.5.2 保留。
 
 **验证**：单测 **190 → 197**（`BackupRulesTest` +7）；harness **71/71** 未变；1.5.3 真机 `tools/e2e_test.py` = **33/33**。
+
+### 17.9 P2-3 媒体消息不进 L1 + L2 路径实测（2026-11-28）
+
+**决策**：用户确认「媒体消息不进 L1」边界不变，采用比审查原方案更严格的写法——**媒体消息（`msgType != text`）一律不进 L1，不论有没有 `mediaPath`、有没有视觉描述**。
+
+**改动**（`Consolidator.kt`）：
+```kotlin
+// 之前：只看文本是否精确等于占位串
+val peerMsgs = msgs.filter { !it.isSelf && !isMediaPlaceholderOnly(it.text) }
+// 之后：类型维度 + 文本兜底
+val peerMsgs = msgs.filter { !it.isSelf && !isMediaMessage(it) && !isMediaPlaceholderOnly(it.text) }
+```
+- `isMediaMessage(m) = m.msgType != "text"`（用 DB v2 的 `msg_type`）；`WeChatAiDb.readMessage` 已把 NULL 兜底为 `"text"`，**v1 旧数据不会被误判成媒体**。
+- 保留 `isMediaPlaceholderOnly` 作文本兜底：手工打出字面量 `[图片]` 的纯文本消息仍跳过（方向保守）。
+
+**修掉的真实漏洞**：旧逻辑只认「文本精确等于四个占位串」。一旦插件文案漂移（`"[图片] "` 带尾随空格、新增 `[视频]`），媒体消息会被当成正常文本喂进 L1 提取器——正是这条规则要防的事。
+
+**新增测试 `ConsolidatorTest` +7（10 → 17）**：
+1. 媒体消息**无 `mediaPath`** 时也不进 L1；2. 文案漂移（`"[图片] "`、`[视频]`）仍被 `msg_type` 拦下；3. 手工字面量 `[图片]` 仍按文本兜底跳过；4. 旧数据（`msg_type=text`）照常提取不被误判；5. 只有媒体消息时不调用提取器；6. **L2 路径测量**：确认摘要提示词**含** `[图片]`/`[表情包]` 占位、且**不含**视觉描述；7. L1 提示词不含占位。
+
+**变异验证**：把过滤条件改回「只按文本判定」→ 只有第 2 项（文案漂移）失败，还原后全绿。
+
+**L2 实测结论（回答「L2 那条可能记下图片的路径是否真的发生」）**：
+
+- **设备真实数据：无样本可判定。** 当前库 `summaries` 仅 1 条（`wxid_e2e_friend`），且该会话**摘要更新前媒体消息 0 条**（媒体消息都在摘要之后）；其余两个会话无摘要。所以「已发生/未发生」在这台设备的现有数据上**无法证明**。
+- **但代码级已确定两个必要条件都成立**：
+  1. 摘要提示词走的是**未过滤的全量消息**（`buildSummaryPrompt(previous, msgs, ...)`，`msgs` 没有 `isMediaPlaceholderOnly` 也没有 `msgType` 过滤），而 `transcript()` 只读 `m.text`，媒体消息的 `text` 就是占位串 → **L2 输入里确实有 `[图片]`/`[表情包]`**；
+  2. `buildSummaryPrompt` 里**没有任何**关于图片/媒体的约束（源码检索：0 处提及）→ 模型没被要求忽略占位。
+- **因此判定**：L2「可能记下图片」的通道**真实存在且未被任何约束阻断**，只是本次样本未触发；Mock LLM 不看占位内容，用 Mock 也无法验证，需要真实模型才能给出发生率。
+- **未做（等决策）**：是否在 `buildSummaryPrompt` 加一句「`[图片]`/`[表情包]` 只是占位，不要描述图片内容」的约束。这是**行为变更**（会改变摘要内容），留给用户决定；已记录为待办。
+
+**计数**：App 单测 **197 → 204**；harness **71/71** 未变。

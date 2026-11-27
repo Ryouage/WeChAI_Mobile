@@ -257,4 +257,132 @@ class ConsolidatorTest {
     }
 
     private val t0 = 1_700_000_000_000L
+
+    // ---------- P2-3：媒体消息一律不进 L1（按 msg_type 判定，不依赖占位文案） ----------
+
+    /** 直接往 L0 塞一条消息（绕过引擎，便于构造任意 msg_type/文案组合） */
+    private fun seed(
+        store: InMemoryAgentStore,
+        text: String,
+        msgType: String = ChatEvent.MSG_TYPE_TEXT,
+        mediaPath: String? = null,
+        at: Long = 1_700_000_000_000L,
+        isSelf: Boolean = false,
+    ) {
+        store.appendMessages(
+            listOf(
+                StoredMessage(
+                    talker = "wxid_friend", sender = if (isSelf) "wxid_me" else "wxid_friend",
+                    senderName = if (isSelf) "我" else "张三", isSelf = isSelf,
+                    text = text, createTime = at, msgType = msgType, mediaPath = mediaPath,
+                )
+            )
+        )
+    }
+
+    private fun extractionBody(transport: ScriptedTransport): String =
+        transport.requests.filter { it.contains("长期记忆提取器") }.first()
+
+    @Test
+    fun mediaMessageIsExcludedFromL1EvenWithoutMediaPath() {
+        val store = InMemoryAgentStore()
+        val transport = smartTransport()
+        // 媒体消息但视觉失败/未缓存 → mediaPath 为 null，文案恰好是占位
+        seed(store, "[图片]", ChatEvent.MSG_TYPE_IMAGE, mediaPath = null, at = 1_700_000_000_000L)
+        seed(store, "我家猫叫团团", at = 1_700_000_000_500L)
+        Consolidator(store, Clock { 1_700_000_200_000L }, transport).consolidate("wxid_friend", "张三", settings())
+        val body = extractionBody(transport)
+        assertTrue("真实文本应进入提取", body.contains("团团"))
+        assertTrue("媒体消息（无 mediaPath）不得进入 L1", !body.contains("[图片]"))
+    }
+
+    @Test
+    fun driftedPlaceholderTextIsStillExcludedForMediaMessages() {
+        val store = InMemoryAgentStore()
+        val transport = smartTransport()
+        // 模拟插件文案漂移：占位串带尾随空格 / 换成新类型（旧逻辑「文本精确等于占位」会漏拦）
+        seed(store, "[图片] ", ChatEvent.MSG_TYPE_IMAGE, mediaPath = "/tmp/a.jpg", at = 1_700_000_000_000L)
+        seed(store, "[视频]", ChatEvent.MSG_TYPE_IMAGE, mediaPath = "/tmp/b.mp4", at = 1_700_000_000_100L)
+        seed(store, "周末去爬山吗", at = 1_700_000_000_500L)
+        Consolidator(store, Clock { 1_700_000_200_000L }, transport).consolidate("wxid_friend", "张三", settings())
+        val body = extractionBody(transport)
+        assertTrue("真实文本应进入提取", body.contains("爬山"))
+        assertTrue("带尾随空格的占位文本也必须被 msg_type 拦下", !body.contains("[图片]"))
+        assertTrue("未在占位白名单里的新类型也必须被拦下", !body.contains("[视频]"))
+    }
+
+    @Test
+    fun literalPlaceholderTypedByUserIsStillSkipped() {
+        val store = InMemoryAgentStore()
+        val transport = smartTransport()
+        // 对方手动打出「[图片]」四个字：msg_type 仍是 text，靠文本兜底判定跳过（方向保守）
+        seed(store, "[图片]", ChatEvent.MSG_TYPE_TEXT, at = 1_700_000_000_000L)
+        seed(store, "刚那张挺好看的", at = 1_700_000_000_500L)
+        Consolidator(store, Clock { 1_700_000_200_000L }, transport).consolidate("wxid_friend", "张三", settings())
+        val body = extractionBody(transport)
+        assertTrue("其它真实文本照常提取", body.contains("挺好看"))
+        assertTrue("手工输入的字面占位仍按文本兜底跳过", !body.contains("[图片]"))
+    }
+
+    @Test
+    fun legacyRowsWithoutMsgTypeBehaveAsText() {
+        val store = InMemoryAgentStore()
+        val transport = smartTransport()
+        // v1 旧库迁移后 msg_type 由 readMessage 兜底为 "text"；这里用默认值模拟
+        seed(store, "老消息：我家猫叫团团", at = 1_700_000_000_000L)
+        Consolidator(store, Clock { 1_700_000_200_000L }, transport).consolidate("wxid_friend", "张三", settings())
+        val body = extractionBody(transport)
+        assertTrue("旧数据（msg_type=text）必须照常进入提取，不能被误判为媒体", body.contains("团团"))
+    }
+
+    @Test
+    fun mediaOnlyConversationSkipsExtractionEntirely() {
+        val store = InMemoryAgentStore()
+        val transport = smartTransport()
+        seed(store, "[图片]", ChatEvent.MSG_TYPE_IMAGE, mediaPath = "/tmp/a.jpg", at = 1_700_000_000_000L)
+        seed(store, "[表情包]", ChatEvent.MSG_TYPE_EMOJI, mediaPath = "/tmp/b.png", at = 1_700_000_000_100L)
+        Consolidator(store, Clock { 1_700_000_200_000L }, transport).consolidate("wxid_friend", "张三", settings())
+        assertTrue(
+            "只有媒体消息时不应调用记忆提取器",
+            transport.requests.none { it.contains("长期记忆提取器") },
+        )
+    }
+
+    // ---------- L2 路径测量：摘要提示词里到底有没有媒体占位 ----------
+
+    /** 抓取「聊天记忆管理器」这次调用的用户侧提示词 */
+    private fun summaryBody(transport: ScriptedTransport): String =
+        transport.requests.first { it.contains("聊天记忆管理器") || it.contains("关系摘要") || it.contains("压缩成一段关系摘要") }
+
+    @Test
+    fun l2SummaryPromptCurrentlyContainsMediaPlaceholders() {
+        val store = InMemoryAgentStore()
+        val transport = smartTransport()
+        seed(store, "[图片]", ChatEvent.MSG_TYPE_IMAGE, mediaPath = "/tmp/a.jpg", at = 1_700_000_000_000L)
+        seed(store, "你看这张", at = 1_700_000_000_100L)
+        seed(store, "[表情包]", ChatEvent.MSG_TYPE_EMOJI, mediaPath = "/tmp/b.png", at = 1_700_000_000_200L)
+        Consolidator(store, Clock { 1_700_000_200_000L }, transport).consolidate("wxid_friend", "张三", settings())
+        val body = summaryBody(transport)
+        // 这个断言记录的是「现状」：L2 的输入里确实有占位标记（与 L1 不同）。
+        // 也就是说「对方发过图片」这件事会以占位形式暴露给摘要模型，是否写进摘要由模型决定。
+        assertTrue("现状：L2 输入包含 [图片] 占位", body.contains("[图片]"))
+        assertTrue("现状：L2 输入包含 [表情包] 占位", body.contains("[表情包]"))
+        assertTrue("L2 输入同时包含真实文本", body.contains("你看这张"))
+        // 关键：L2 输入里**没有**视觉描述（描述从不落库），所以不存在「描述进摘要」的通道
+        assertTrue("L2 输入不得包含视觉描述", !body.contains("蓝色长发") && !body.contains("女仆装"))
+    }
+
+    @Test
+    fun l1PromptNeverContainsMediaPlaceholders() {
+        val store = InMemoryAgentStore()
+        val transport = smartTransport()
+        seed(store, "[图片]", ChatEvent.MSG_TYPE_IMAGE, mediaPath = "/tmp/a.jpg", at = 1_700_000_000_000L)
+        seed(store, "你看这张", at = 1_700_000_000_100L)
+        Consolidator(store, Clock { 1_700_000_200_000L }, transport).consolidate("wxid_friend", "张三", settings())
+        val body = extractionBody(transport)
+        assertTrue("L1 输入包含真实文本", body.contains("你看这张"))
+        assertTrue("L1 输入不得包含媒体占位", !body.contains("[图片]"))
+    }
 }
+
+
