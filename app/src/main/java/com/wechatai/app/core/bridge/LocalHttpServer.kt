@@ -105,7 +105,23 @@ class LocalHttpServer(
                 if (idx > 0) headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
             }
             val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
-            val bodyBytes = ByteArray(contentLength.coerceIn(0, 2 * 1024 * 1024))
+            // P2-5：超过上限的请求体显式拒绝（413），不再截断后交给 router 变成 400。
+            // 回 413 后立即关闭连接（finally 中 close），不再读取剩余字节。
+            if (contentLength > MAX_BODY_BYTES) {
+                writeResponse(
+                    output,
+                    HttpResponseData(
+                        413,
+                        "{\"ok\":false,\"code\":\"payload_too_large\",\"message\":\"请求体超过 " +
+                            MAX_BODY_BYTES + " 字节上限\"}",
+                    ),
+                )
+                // 只丢弃「已经到达缓冲区」的残留字节（不阻塞等待客户端继续发送），
+                // 随后由 finally 关闭连接，客户端仍能正常读到 413 响应。
+                drainAvailable(input)
+                return
+            }
+            val bodyBytes = ByteArray(contentLength.coerceIn(0, MAX_BODY_BYTES))
             var read = 0
             while (read < bodyBytes.size) {
                 val n = input.read(bodyBytes, read, bodyBytes.size - read)
@@ -148,9 +164,25 @@ class LocalHttpServer(
         401 -> "Unauthorized"
         404 -> "Not Found"
         405 -> "Method Not Allowed"
+        413 -> "Payload Too Large"
         429 -> "Too Many Requests"
         500 -> "Internal Server Error"
         else -> "OK"
+    }
+
+    /** 丢弃缓冲区中已到达的字节：只用 available() 判断，绝不阻塞等待客户端继续发送 */
+    private fun drainAvailable(input: InputStream) {
+        try {
+            val buf = ByteArray(4096)
+            var left = DRAIN_BYTES
+            while (left > 0 && input.available() > 0) {
+                val n = input.read(buf, 0, minOf(buf.size, left, input.available()))
+                if (n <= 0) break
+                left -= n
+            }
+        } catch (e: Exception) {
+            // 丢弃失败不影响已发出的响应
+        }
     }
 
     private fun readLine(input: InputStream): String? {
@@ -160,10 +192,21 @@ class LocalHttpServer(
         while (b >= 0) {
             if (b == '\n'.code) return sb.toString().trimEnd('\r')
             sb.append(b.toChar())
-            if (sb.length > 16_384) return sb.toString()
+            if (sb.length > MAX_LINE_CHARS) return sb.toString()
             b = input.read()
         }
         return if (sb.isEmpty()) null else sb.toString()
+    }
+
+    companion object {
+        /** 请求体上限（与插件侧 2MB 约束一致；超过直接 413，不截断） */
+        const val MAX_BODY_BYTES = 2 * 1024 * 1024
+
+        /** 单行（请求行/头部）最大长度，超过即截断当前行，避免畸形请求撑爆内存 */
+        const val MAX_LINE_CHARS = 16_384
+
+        /** 413 后最多丢弃的残留字节（保证客户端能读到响应，同时不无上限读、不阻塞等待） */
+        private const val DRAIN_BYTES = 64 * 1024
     }
 
     fun stop() {
