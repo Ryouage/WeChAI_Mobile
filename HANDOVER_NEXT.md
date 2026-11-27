@@ -40,7 +40,7 @@
 
 **验收**：App JVM 单测 **190/190**（C4.1 112 + C4.2/C4.4 新增 12 + P1/P2 修复新增 45 + 测试缺口补齐新增 21）、插件 harness **71/71**（67 + 大响应回归 4）、C4.1/C4.3 与 C4.2/C4.4 真机验证通过（C4.2：v1 库 99 条消息迁移后 12 列不丢数据；C4.4：history/reanalyze 命中缓存、force 调 API、重启持久，证据见 §5.6/§5.8）。
 
-**版本**：App **1.5.1**（versionCode 9，debug，minSdk 26 / targetSdk 34；仅 P1/P2 修复，协议/DB schema 未变）/ 插件 **1.3.2**（构建标记 `c3-media2`，C4 系列未改插件）/ 桥接协议 **v1**（Phase B/C1/C3 新增字段全部可选，C4 系列未新增字段，向后兼容）。
+**版本**：App **1.5.2**（versionCode 10，debug，minSdk 26 / targetSdk 34；P1/P2 修复 + 测试加固，协议/DB schema 未变）/ 插件 **1.3.2**（构建标记 `c3-media2`，C4 系列未改插件）/ 桥接协议 **v1**（Phase B/C1/C3 新增字段全部可选，C4 系列未新增字段，向后兼容）。
 
 ### 0.1 交接速览（新会话先看这一节）
 
@@ -218,13 +218,13 @@ App(com.wechatai.app, FGS 常驻)
 - Python：`D:/Python/python.exe`（或 `python`）
 - adb 已加入 PATH；目标设备序列号 `8d70e509`（USB；**设备有锁屏密码，真机操作前确认已解锁**）
 - 目标机：OnePlus PJZ110 / Android 17 (SDK 37) / KernelSU + Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7.r1499.4dcd678
-- App 包名：`com.wechatai.app`；**App 1.5.1（versionCode 9，targetSdk 34，minSdk 26，debug；DB v2）**
+- App 包名：`com.wechatai.app`；**App 1.5.2（versionCode 10，targetSdk 34，minSdk 26，debug；DB v2）**
 - 插件目录：`/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`；**插件 1.3.2**（C4 系列未改插件）
 - 交付物与 sha256：
-  - `dist/WeChatAI-App-1.5.1-debug.apk` = `bb79d17f21958ba69fbb1c2428770130eb2d91d2b340a2b9b0f3d00662310936`（当前交付；1.5.0 = `23767af7…` 保留为历史）
+  - `dist/WeChatAI-App-1.5.2-debug.apk` = `d01e2a7fb854ce670dfa591b5653fc4645e4cf8db7b236d80ca3fc349807d24a`（当前交付；1.5.1 = `bb79d17f…`、1.5.0 = `23767af7…` 保留为历史）
   - `dist/WeChatAI-Plugin-1.3.2.zip` = `b82e43787108906868cb5933fa5fc45c47329c2b925e81383f2a05a5ba33e29f`（未重建，与 C3 交付一致）
   - 历史产物保留：App 1.0.1 / 1.1.0 / 1.1.1 / 1.2.0 / 1.3.0 / 1.4.0 / 1.5.0，插件 1.0.8 / 1.1.2 / 1.2.3（Phase A/B/C1/C3/C4.1/C4.3 验收见 `docs/06-testing.md` §10/§11/§12/§13/§14）
-  - 插件的 1.2.1 / 1.2.2（C1）、1.3.0 / 1.3.1（C3）为开发中间版本（未保留独立 zip）；**最终交付为 App 1.5.1 + 插件 1.3.2**，App 1.5.1 APK 的 assets 内置副本仍为 1.3.2
+  - 插件的 1.2.1 / 1.2.2（C1）、1.3.0 / 1.3.1（C3）为开发中间版本（未保留独立 zip）；**最终交付为 App 1.5.2 + 插件 1.3.2**，App 1.5.2 APK 的 assets 内置副本仍为 1.3.2
 
 构建 + 单测 + 打包（等价 resume.sh）：
 ```bash
@@ -244,7 +244,7 @@ bash test/plugin-harness/run.sh real 18765 <token>    # 真实 App 桥接（可�
 真机部署：
 ```bash
 bash tools/check_target.sh        # 只读检查（PASS/WARN/FAIL）
-bash tools/install_on_target.sh   # 安装 App 1.5.1 + 推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.5.1-debug.apk；失败按 docs/03 手动）
+bash tools/install_on_target.sh   # 安装 App 1.5.2 + 推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.5.2-debug.apk；失败按 docs/03 手动）
 ```
 
 **插件更新（关键坑，实测多次踩中）**：
@@ -565,7 +565,7 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 - **P2-7** `WakeReceiver` 只处理 `ACTION_WAKE`（不加 permission、exported 维持现状）。
 - **顺路** P3-9 删除死字段 `VisionConfig.timeoutMs`；P3-13 注释更正；docs/02/03/04/07 与代码对齐。
 - **测试**：`./gradlew :app:testDebugUnitTest --rerun-tasks` = **169/169**（124 + 45）；`bash test/plugin-harness/run.sh mock` = **67/67**。后续补测试缺口：第一批（§17.6）**175/175** 与 **71/71**，第二批（§17.7）**190/190** 与 **71/71**。
-- **交付物**：`./gradlew :app:assembleDebug` → `dist/WeChatAI-App-1.5.1-debug.apk`（sha256 `bb79d17f21958ba69fbb1c2428770130eb2d91d2b340a2b9b0f3d00662310936`，AAPT 校验 versionCode 9 / versionName 1.5.1）；插件 1.3.2 未重建。
+- **交付物**：`./gradlew :app:assembleDebug` → `dist/WeChatAI-App-1.5.1-debug.apk`（sha256 `bb79d17f21958ba69fbb1c2428770130eb2d91d2b340a2b9b0f3d00662310936`，AAPT 校验 versionCode 9 / versionName 1.5.1）；插件 1.3.2 未重建。（后续测试加固迭代重建为 1.5.2，见 docs/06 §17.7.1）
 - **测试缺口补齐（2026-11-27 晚，§17.6，纯 JVM 无行为变更）**：① DB 迁移从「只断言 SQL 字符串」升级为**真实 SQLite 执行**（新增 `sqlite-jdbc` 测试依赖；DDL 抽到 `DbSchema` 与运行时同源；`DbMigrationSqliteTest` 6 项：v1 库 99 条迁移后不丢、12 列、旧行默认 text/NULL、逐列不变、重复 ALTER 被拒、新建库与迁移库 schema 一致；已用变异测试证明非空转）；② 插件 harness 补 **>1MB 大响应**回归 4 项（复现 v1.3.2 卡死场景，`Http.java` 未改）。计数 169→**175** / 67→**71**。**第二批（缺口 4/8）**：补 `visionCacheKey` 边界 4 项（md5 长度 7/65、严格 8/64、大小写归一、>1.5MB 不缓存）；把 `AppContainer.allowRate` 抽为纯 JVM `RateLimiter`（行为不变）并补 7 项（窗口翻转/逐时间戳滑窗/会话隔离/**8 线程并发不超发**/空闲清理），另有 `shouldReflect` 首次覆盖 4 项；变异验证确认并发用例有效。计数 → **190** / **71**。
 - **真机复跑（2026-11-27 23:03–23:22，点此已完成）**：1.5.1 覆盖安装数据不变；P2-6 鉴权 200/401×3 通过；P2-5 >2MB 413 且不进 router、恰好 2MB 仍 200；P1-1 临时假 Key 只显示 `tvly****cdef`；P2-1 二次投递 `skip/duplicate` 且 `media.last_at` 不变；P2-7 错误 action/无 action 均无反应、正确 action 才唤醒；P1-4 kv 清理 SQL 在真实 v2 库副本上成立；**P1-2 真实表情包直连 200 缓存成功（9,850B GIF）**；C4.2 落库/C4.4 重识别/C3 重发正常；`tools/e2e_test.py` **33/33**、App 单测 **169/169**、harness **67/67**。详见 `docs/06-testing.md` §17.5。
 
@@ -665,7 +665,7 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 ## 8. 交付状态与工作区
 
 - 交付物：App **1.5.0**（debug，versionCode 8，DB v2）/ 插件 **1.3.2**（C4 系列未改插件），sha256 见 §3。
-- 文档已同步：`docs/02`（协议 v1 未变；C4 系列与 P1/P2 修复均无协议变化）、`docs/03`（App 1.5.1 安装/新 sha256/DB v2 迁移提示/C4.2/C4.4 debug 接口/FAQ）、`docs/04`（§2 L0 媒体元信息、§6 数据管理 DB v2、§7 新增 C4.2/C4.4）、`docs/06`（**124/67**、§14 C4.1/C4.3、§15 C2 结论、**§16 C4.2/C4.4 验收**）、`docs/07`（§4.1 原图修正/C2 暂停、§4.4 视觉缓存、**§4.5 媒体落库/重识别限制**、§7 后续阶段）。`docs/prompts/phase-c2-c4-dev.md` 为历史任务提示词，当前状态以本文为准。
+- 文档已同步：`docs/02`（协议 v1 未变；C4 系列与 P1/P2 修复均无协议变化）、`docs/03`（App 1.5.2 安装/新 sha256/DB v2 迁移提示/C4.2/C4.4 debug 接口/FAQ）、`docs/04`（§2 L0 媒体元信息、§6 数据管理 DB v2、§7 新增 C4.2/C4.4）、`docs/06`（**124/67**、§14 C4.1/C4.3、§15 C2 结论、**§16 C4.2/C4.4 验收**）、`docs/07`（§4.1 原图修正/C2 暂停、§4.4 视觉缓存、**§4.5 媒体落库/重识别限制**、§7 后续阶段）。`docs/prompts/phase-c2-c4-dev.md` 为历史任务提示词，当前状态以本文为准。
 - git：Phase C3：`95cd20c`、`84d73e0`、`23b1900`、`fe04eb5`、`4736a7c`；C4.1/C4.3：`9af4cc3`、`2bfe8eb`、`4a36bc3`；C4.2/C4.4：`c4067ab`（代码+单测）、`fe7337e`（文档+dist App 1.5.0）；交接/审查提示词：`4a9cccb`；**P1/P2 修复（2026-11-27 晚）：`961d41f`（P1-1 掩码）、`59cc599`（P1-2 重定向）、`89ce86a`（P1-4 kv）、`999e61d`（P2-1 去重前移）、`b8fa7a7`（P2-2 截断）、`dddf4d1`（P2-5 413）、`c95c85e`（P2-6 鉴权）、`ec5d5cf`（P2-7 唤醒）、`5fce868`（P3-9/P3-13）、`99abb67`（docs）、`a9af18e`（1.5.1 + dist APK）**；本次交接/审查提示词提交紧随 `fe7337e`（见 `git log --oneline`；新会话先 `git status` 确认工作区干净）。
 - **交付遗留（非阻塞，后续处理）**：
   1. App 1.5.1 APK 的 assets 内置插件副本仍为 **1.3.2**（C4 系列与 P1/P2 修复均未改插件）；一键部署与 zip 部署一致；
@@ -695,7 +695,7 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 
 ## 10. 完整代码审查（新对话入口）
 
-对当前交付状态（App 1.5.1 / 插件 1.3.2 / 协议 v1 / DB v2 / 190+71 测试）做一次**只读、可执行**的完整代码审查时：
+对当前交付状态（App 1.5.2 / 插件 1.3.2 / 协议 v1 / DB v2 / 190+71 测试）做一次**只读、可执行**的完整代码审查时：
 
 1. 新开一个对话，把 **`docs/prompts/code-review.md` 的全文**作为第一条用户消息发送（文件内已包含：上下文预算规则、必读文件、12 个审查维度、可运行只读命令、报告格式与红线）。
 2. 审查者会先完整读本文，再按 §1.2 定点读代码；**不会修改源码**，只写 `reports/code-review-<日期>.md`（gitignored）并在聊天里给 10 行摘要。
