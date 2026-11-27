@@ -33,6 +33,9 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
             BuildConfig.DEBUG && request.method == "GET" && request.path == "/v1/debug/state" -> json(200, debugState())
             BuildConfig.DEBUG && request.method == "POST" && request.path == "/v1/debug/consolidate" -> debugConsolidate(request.body)
             BuildConfig.DEBUG && request.method == "POST" && request.path == "/v1/debug/reflect" -> debugReflect()
+            // C4.4/C4.2：历史媒体重识别 + 带媒体历史消息查询（仅 debug）
+            BuildConfig.DEBUG && request.method == "POST" && request.path == "/v1/debug/media/reanalyze" -> debugMediaReanalyze(request.body)
+            BuildConfig.DEBUG && request.method == "GET" && request.path == "/v1/debug/media/history" -> json(200, debugMediaHistory(request.query))
             BuildConfig.DEBUG && request.method == "POST" && request.path == "/v1/debug/reset" -> {
                 container.resetAllData(); json(200, JSONObject().put("ok", true))
             }
@@ -291,6 +294,73 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
         } catch (e: Exception) {
             json(500, BridgeJson.errorResponse("internal_error", e.message ?: "error"))
         }
+    }
+
+    /**
+     * C4.4 debug：对历史图片/表情消息按需重跑视觉链路（只刷新 C4.1 描述缓存，不触发 AI 回复）。
+     * body: {"talker":"可选","limit":5,"force":false}；limit 1..20。
+     */
+    private fun debugMediaReanalyze(body: String): HttpResponseData {
+        return try {
+            val cfg = container.settings.current()
+            if (!cfg.vision.isConfigured()) {
+                return json(400, BridgeJson.errorResponse("vision_not_configured", "视觉模型未启用/未同意上传或未配置"))
+            }
+            val o = Json.obj(body) ?: JSONObject()
+            val talker = o.optString("talker", "").trim().ifEmpty { null }
+            val limit = o.optInt("limit", 5).coerceIn(1, 20)
+            val force = o.optBoolean("force", false)
+            val report = container.engine.reanalyzeMedia(talker, limit, cfg, force)
+            container.log(
+                "INFO",
+                "历史媒体重识别: scanned=" + report.scanned + " processed=" + report.processed +
+                    " hit=" + report.cachedHits + " api=" + report.apiCalls +
+                    " fail=" + report.failures + " missing=" + report.missing + " force=" + force
+            )
+            val items = org.json.JSONArray()
+            report.items.forEach { item ->
+                items.put(
+                    JSONObject()
+                        .put("msg_id", item.msgId)
+                        .put("msg_type", item.msgType)
+                        .put("outcome", item.outcome)
+                        .put("path", item.path)
+                )
+            }
+            json(200, JSONObject()
+                .put("ok", true)
+                .put("scanned", report.scanned)
+                .put("processed", report.processed)
+                .put("cache_hits", report.cachedHits)
+                .put("api_calls", report.apiCalls)
+                .put("failures", report.failures)
+                .put("missing", report.missing)
+                .put("force", force)
+                .put("items", items))
+        } catch (e: Exception) {
+            json(500, BridgeJson.errorResponse("internal_error", e.message ?: "error"))
+        }
+    }
+
+    /** C4.2 debug：最近带媒体（msg_type=image|emoji 且 media_path 非空）的历史消息，只读 */
+    private fun debugMediaHistory(query: String): JSONObject {
+        val limit = queryParam(query, "limit")?.toIntOrNull()?.coerceIn(1, 100) ?: 20
+        val talker = queryParam(query, "talker")?.trim()?.ifEmpty { null }
+        val msgs = container.db.messagesWithMedia(talker, limit)
+        val arr = org.json.JSONArray()
+        msgs.forEach { m ->
+            arr.put(
+                JSONObject()
+                    .put("msg_id", m.msgId)
+                    .put("talker", m.talker)
+                    .put("msg_type", m.msgType)
+                    .put("media_path", m.mediaPath ?: "")
+                    .put("media_md5", m.mediaMd5 ?: "")
+                    .put("text", m.text.take(80))
+                    .put("create_time", m.createTime)
+            )
+        }
+        return JSONObject().put("ok", true).put("total", msgs.size).put("media", arr)
     }
 
     private fun maskKey(key: String): String =

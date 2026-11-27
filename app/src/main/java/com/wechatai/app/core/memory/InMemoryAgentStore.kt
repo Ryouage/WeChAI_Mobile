@@ -46,6 +46,13 @@ class InMemoryAgentStore : AgentStore {
         synchronized(messages) { messages.removeAll { it.talker == talker } }
     }
 
+    /** C4.2：带媒体的历史消息（内存实现，供 C4.4 单测） */
+    override fun messagesWithMedia(talker: String?, limit: Int): List<StoredMessage> = synchronized(messages) {
+        messages.filter {
+            it.msgType != "text" && !it.mediaPath.isNullOrBlank() && (talker.isNullOrBlank() || it.talker == talker)
+        }.sortedByDescending { it.createTime }.take(limit.coerceIn(1, 200))
+    }
+
     override fun insertMemory(m: MemoryItem): Long {
         val id = memSeq++
         memories.add(m.copy(id = id, createdAt = if (m.createdAt > 0) m.createdAt else System.currentTimeMillis()))

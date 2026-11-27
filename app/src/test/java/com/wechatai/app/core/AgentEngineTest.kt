@@ -2,6 +2,7 @@ package com.wechatai.app.core
 
 import com.wechatai.app.core.agent.AgentEngine
 import com.wechatai.app.core.agent.Clock
+import com.wechatai.app.core.agent.MediaReanalysisItem
 import com.wechatai.app.core.agent.VisionOutcome
 
 import com.wechatai.app.core.config.AgentConfig
@@ -20,6 +21,7 @@ import com.wechatai.app.core.memory.InMemoryAgentStore
 import com.wechatai.app.core.model.ChatEvent
 import com.wechatai.app.core.model.HistoryItem
 import com.wechatai.app.core.model.MemoryItem
+import com.wechatai.app.core.model.StoredMessage
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -696,5 +698,191 @@ class AgentEngineTest {
         engine.handleEvent(imageEventWithMd5(md5), visionSettings())
         engine.handleEvent(imageEventWithMd5(md5), visionSettings())
         assertEquals("旧式 lambda 也应支持缓存", 1, calls)
+    }
+
+    // ---------- C4.4：历史媒体重识别（DB v2 落库 → 按需重跑视觉链路） ----------
+
+    private fun storedMediaMsg(
+        msgId: Long,
+        path: String?,
+        md5: String?,
+        msgType: String = ChatEvent.MSG_TYPE_IMAGE,
+        talker: String = "wxid_friend",
+        createTime: Long = 1_700_000_000_000L,
+    ): StoredMessage = StoredMessage(
+        msgId = msgId,
+        talker = talker,
+        sender = talker,
+        senderName = "张三",
+        isSelf = false,
+        text = if (msgType == ChatEvent.MSG_TYPE_EMOJI) "[表情包]" else "[图片]",
+        createTime = createTime,
+        eventId = "evt-stored-" + msgId,
+        msgType = msgType,
+        mediaPath = path,
+        mediaMd5 = md5,
+    )
+
+    private fun tempJpegFile(): Pair<String, File> {
+        val bytes = byteArrayOf(
+            0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0x00, 0x10,
+            'J'.code.toByte(), 'F'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(),
+            0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+            0xFF.toByte(), 0xD9.toByte(),
+        )
+        val f = Files.createTempFile("reanalyze-", ".jpg")
+        Files.write(f, bytes)
+        return f.toAbsolutePath().toString() to f.toFile()
+    }
+
+    @Test
+    fun reanalyzeMediaCacheHitSkipsVisionApi() {
+        val (path, file) = tempJpegFile()
+        try {
+            val store = InMemoryAgentStore()
+            val cache = visionCacheOf(store)
+            val md5 = "abc123abc123abc123abc123abc12345"
+            cache.put(md5, visionSettings().vision.provider, VisionDescResult("历史缓存描述", 10L, 1, 2), 1L)
+            store.appendMessages(listOf(storedMediaMsg(8001, path, md5)))
+            val describer = FakeDetailedDescriber(VisionDescResult("不应调用", 1L))
+            val engine = AgentEngine(
+                store = store, clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
+                visionDescriber = describer, visionCache = cache,
+            )
+            val report = engine.reanalyzeMedia(null, 10, visionSettings())
+            assertEquals(1, report.scanned)
+            assertEquals(1, report.processed)
+            assertEquals("命中缓存不应调用视觉 API", 0, describer.calls)
+            assertEquals(1, report.cachedHits)
+            assertEquals(0, report.apiCalls)
+            assertEquals(0, report.failures)
+            assertEquals(0, report.missing)
+            assertEquals(MediaReanalysisItem.OUTCOME_HIT, report.items.single().outcome)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun reanalyzeMediaCallsVisionAndWritesCache() {
+        val (path, file) = tempJpegFile()
+        try {
+            val store = InMemoryAgentStore()
+            val cache = visionCacheOf(store)
+            val md5 = "def456def456def456def456def45678"
+            store.appendMessages(listOf(storedMediaMsg(8002, path, md5)))
+            val describer = FakeDetailedDescriber(VisionDescResult("历史图片描述", 33L, 9, 4))
+            val engine = AgentEngine(
+                store = store, clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
+                visionDescriber = describer, visionCache = cache,
+            )
+            val first = engine.reanalyzeMedia(null, 10, visionSettings())
+            assertEquals(1, first.apiCalls)
+            assertEquals(0, first.cachedHits)
+            assertEquals(1, describer.calls)
+            assertNotNull("重识别成功应写缓存", store.meta("vision_desc_" + md5))
+            assertTrue(store.meta("vision_desc_" + md5)!!.contains("历史图片描述"))
+            val second = engine.reanalyzeMedia(null, 10, visionSettings())
+            assertEquals("第二次应命中缓存", 1, second.cachedHits)
+            assertEquals(0, second.apiCalls)
+            assertEquals(1, describer.calls)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun reanalyzeMediaForceBypassesCache() {
+        val (path, file) = tempJpegFile()
+        try {
+            val store = InMemoryAgentStore()
+            val cache = visionCacheOf(store)
+            val md5 = "forceforceforceforceforceforce1234"
+            cache.put(md5, visionSettings().vision.provider, VisionDescResult("旧缓存", 1L, 1, 1), 1L)
+            store.appendMessages(listOf(storedMediaMsg(8003, path, md5)))
+            val describer = FakeDetailedDescriber(VisionDescResult("强制重识别描述", 22L, 3, 4))
+            val engine = AgentEngine(
+                store = store, clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
+                visionDescriber = describer, visionCache = cache,
+            )
+            val forced = engine.reanalyzeMedia(null, 10, visionSettings(), force = true)
+            assertEquals("force=true 应绕过缓存", 1, forced.apiCalls)
+            assertEquals(0, forced.cachedHits)
+            assertEquals(1, describer.calls)
+            assertTrue(store.meta("vision_desc_" + md5)!!.contains("强制重识别描述"))
+            val normal = engine.reanalyzeMedia(null, 10, visionSettings(), force = false)
+            assertEquals(1, normal.cachedHits)
+            assertEquals(1, describer.calls)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun reanalyzeMediaSkipsMissingFile() {
+        val store = InMemoryAgentStore()
+        val cache = visionCacheOf(store)
+        val missingPath = File(System.getProperty("java.io.tmpdir"), "wcai_missing_" + System.nanoTime() + ".jpg").absolutePath
+        store.appendMessages(listOf(storedMediaMsg(8004, missingPath, "missingmissingmissingmissing1234")))
+        val describer = FakeDetailedDescriber(VisionDescResult("不应调用", 1L))
+        val engine = AgentEngine(
+            store = store, clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
+            visionDescriber = describer, visionCache = cache,
+        )
+        val report = engine.reanalyzeMedia(null, 10, visionSettings())
+        assertEquals(1, report.scanned)
+        assertEquals(0, report.processed)
+        assertEquals(1, report.missing)
+        assertEquals(0, describer.calls)
+        assertEquals(MediaReanalysisItem.OUTCOME_MISSING, report.items.single().outcome)
+    }
+
+    @Test
+    fun reanalyzeMediaFiltersTalkerAndLimit() {
+        val (pathA, fileA) = tempJpegFile()
+        val (pathB, fileB) = tempJpegFile()
+        try {
+            val store = InMemoryAgentStore()
+            val cache = visionCacheOf(store)
+            store.appendMessages(
+                listOf(
+                    storedMediaMsg(8005, pathA, "talkerAtalkerAtalkerAtalkerA1234", talker = "wxid_a", createTime = 1_700_000_001_000L),
+                    storedMediaMsg(8006, pathB, "talkerBtalkerBtalkerBtalkerB1234", talker = "wxid_b", createTime = 1_700_000_002_000L),
+                )
+            )
+            val describer = FakeDetailedDescriber(VisionDescResult("描述", 1L))
+            val engine = AgentEngine(
+                store = store, clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
+                visionDescriber = describer, visionCache = cache,
+            )
+            assertEquals("按 talker 过滤", 1, engine.reanalyzeMedia("wxid_a", 10, visionSettings()).scanned)
+            assertEquals("limit 生效", 1, engine.reanalyzeMedia(null, 1, visionSettings()).scanned)
+        } finally {
+            fileA.delete()
+            fileB.delete()
+        }
+    }
+
+    @Test
+    fun reanalyzeMediaWithoutVisionReportsFailures() {
+        val (path, file) = tempJpegFile()
+        try {
+            val store = InMemoryAgentStore()
+            val cache = visionCacheOf(store)
+            store.appendMessages(listOf(storedMediaMsg(8007, path, "novisionnovisionnovision123456")))
+            val describer = FakeDetailedDescriber(VisionDescResult("不应调用", 1L))
+            val engine = AgentEngine(
+                store = store, clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
+                visionDescriber = describer, visionCache = cache,
+            )
+            val report = engine.reanalyzeMedia(null, 10, settings())
+            assertEquals(1, report.processed)
+            assertEquals(1, report.failures)
+            assertEquals(0, report.apiCalls)
+            assertEquals(0, describer.calls)
+            assertEquals(MediaReanalysisItem.OUTCOME_FAIL, report.items.single().outcome)
+        } finally {
+            file.delete()
+        }
     }
 }

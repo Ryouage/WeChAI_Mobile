@@ -25,7 +25,7 @@ import java.util.Locale
 class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB_VERSION), AgentStore {
 
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE messages (_id INTEGER PRIMARY KEY AUTOINCREMENT, msg_id INTEGER, talker TEXT NOT NULL, sender TEXT, sender_name TEXT, is_self INTEGER, text TEXT, create_time INTEGER, event_id TEXT)")
+        db.execSQL("CREATE TABLE messages (_id INTEGER PRIMARY KEY AUTOINCREMENT, msg_id INTEGER, talker TEXT NOT NULL, sender TEXT, sender_name TEXT, is_self INTEGER, text TEXT, create_time INTEGER, event_id TEXT, msg_type TEXT DEFAULT 'text', media_path TEXT, media_md5 TEXT)")
         db.execSQL("CREATE INDEX idx_messages_talker ON messages(talker, create_time)")
         db.execSQL("CREATE TABLE memories (_id INTEGER PRIMARY KEY AUTOINCREMENT, contact_id TEXT, kind TEXT, text TEXT, importance INTEGER, emotion REAL, tags TEXT, source TEXT, confidence REAL, created_at INTEGER, last_access_at INTEGER, access_count INTEGER, expires_at INTEGER)")
         db.execSQL("CREATE INDEX idx_memories_contact ON memories(contact_id, created_at)")
@@ -39,7 +39,16 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // v1：初始版本；后续迁移在这里追加
+        // C4.2（DB v2）：messages 增加媒体列；旧数据 msg_type 默认 'text'、media_* 为 NULL。
+        // 只做 ALTER TABLE ADD COLUMN（不重建表、不丢旧数据）；SQL 清单在 DbMigrations 中，便于单测校验。
+        for (sql in DbMigrations.sqlFor(oldVersion, newVersion)) {
+            db.execSQL(sql)
+        }
+    }
+
+    override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // C4.2：v2 只新增列，旧版 App 按显式列名读写（多余列有默认值/NULL），可安全降级共存；
+        // 保留数据、不做破坏性回退。若未来出现删列/改语义的迁移，需改为显式提示或清空策略。
     }
 
     // ---------- L0 工作记忆 ----------
@@ -59,6 +68,9 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
                     put("text", m.text)
                     put("create_time", if (m.createTime > 0) m.createTime else System.currentTimeMillis())
                     put("event_id", m.eventId)
+                    put("msg_type", m.msgType)
+                    put("media_path", m.mediaPath)
+                    put("media_md5", m.mediaMd5)
                 }
                 db.insert("messages", null, cv)
             }
@@ -82,12 +94,30 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
     override fun recentMessages(talker: String, limit: Int): List<StoredMessage> {
         val out = ArrayList<StoredMessage>()
         readableDatabase.rawQuery(
-            "SELECT _id,msg_id,talker,sender,sender_name,is_self,text,create_time,event_id FROM messages WHERE talker=? ORDER BY create_time DESC LIMIT ?",
+            "SELECT _id,msg_id,talker,sender,sender_name,is_self,text,create_time,event_id,msg_type,media_path,media_md5 FROM messages WHERE talker=? ORDER BY create_time DESC LIMIT ?",
             arrayOf(talker, limit.coerceAtLeast(1).toString())
         ).use { c ->
             while (c.moveToNext()) out.add(readMessage(c))
         }
         out.reverse()
+        return out
+    }
+
+    /** C4.2（DB v2）：带本地媒体的历史消息（msg_type=image|emoji 且 media_path 非空），供 C4.4 历史媒体重识别 */
+    override fun messagesWithMedia(talker: String?, limit: Int): List<StoredMessage> {
+        val out = ArrayList<StoredMessage>()
+        val lim = limit.coerceIn(1, 200)
+        val base = "SELECT _id,msg_id,talker,sender,sender_name,is_self,text,create_time,event_id,msg_type,media_path,media_md5 " +
+            "FROM messages WHERE msg_type IN ('image','emoji') AND media_path IS NOT NULL AND media_path <> '' "
+        if (talker.isNullOrBlank()) {
+            readableDatabase.rawQuery(base + "ORDER BY create_time DESC LIMIT ?", arrayOf(lim.toString())).use { c ->
+                while (c.moveToNext()) out.add(readMessage(c))
+            }
+        } else {
+            readableDatabase.rawQuery(base + "AND talker=? ORDER BY create_time DESC LIMIT ?", arrayOf(talker, lim.toString())).use { c ->
+                while (c.moveToNext()) out.add(readMessage(c))
+            }
+        }
         return out
     }
 
@@ -111,6 +141,9 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
         text = c.getString(6) ?: "",
         createTime = c.getLong(7),
         eventId = c.getString(8) ?: "",
+        msgType = c.getString(9) ?: "text",
+        mediaPath = c.getString(10),
+        mediaMd5 = c.getString(11),
     )
 
     // ---------- L1 情景记忆 ----------
@@ -514,6 +547,6 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
 
     companion object {
         private const val DB_NAME = "wechatai.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = DbMigrations.VERSION
     }
 }

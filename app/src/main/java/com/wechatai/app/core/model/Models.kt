@@ -63,6 +63,12 @@ data class StoredMessage(
     val text: String,
     val createTime: Long,
     val eventId: String = "",
+    /** DB v2（C4.2）：消息类型 text/image/emoji；v1 旧数据迁移后默认为 text */
+    val msgType: String = "text",
+    /** DB v2（C4.2）：本地媒体缓存路径（仅 image/emoji 且缓存成功；历史媒体重识别用） */
+    val mediaPath: String? = null,
+    /** DB v2（C4.2）：媒体内容标识（图片 image_md5 / 表情资源 md5；视觉描述缓存与去重键） */
+    val mediaMd5: String? = null,
 )
 
 /** L1 情景记忆 */

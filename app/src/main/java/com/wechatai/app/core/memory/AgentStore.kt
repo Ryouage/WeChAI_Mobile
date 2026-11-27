@@ -25,6 +25,12 @@ interface AgentStore {
     fun lastMessageTime(talker: String): Long
     fun clearMessages(talker: String)
 
+    /**
+     * C4.2（DB v2）：带本地媒体的历史消息（msg_type=image|emoji 且 media_path 非空），按时间倒序。
+     * 供 C4.4 历史媒体重识别使用；默认实现返回空列表（旧/测试实现无需强制修改）。
+     */
+    fun messagesWithMedia(talker: String?, limit: Int): List<StoredMessage> = emptyList()
+
     // L1 情景记忆
     fun insertMemory(m: MemoryItem): Long
     fun updateMemory(m: MemoryItem)

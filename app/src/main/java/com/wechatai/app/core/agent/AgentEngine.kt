@@ -59,6 +59,36 @@ data class VisionOutcome(
     }
 }
 
+/** C4.4：历史媒体重识别的单条结果 */
+data class MediaReanalysisItem(
+    val msgId: Long,
+    val msgType: String,
+    val outcome: String,
+    val path: String = "",
+) {
+    companion object {
+        /** 命中 C4.1 缓存，未调用视觉 API */
+        const val OUTCOME_HIT = "hit"
+        /** 调用视觉 API 并写入/覆盖缓存 */
+        const val OUTCOME_API = "api"
+        /** 视觉识别失败（不写缓存） */
+        const val OUTCOME_FAIL = "fail"
+        /** 媒体文件已被 trim/系统清理，跳过 */
+        const val OUTCOME_MISSING = "missing"
+    }
+}
+
+/** C4.4：历史媒体重识别汇总（debug 路由返回，只刷新描述缓存、不触发回复） */
+data class MediaReanalysisReport(
+    val scanned: Int = 0,
+    val processed: Int = 0,
+    val cachedHits: Int = 0,
+    val apiCalls: Int = 0,
+    val failures: Int = 0,
+    val missing: Int = 0,
+    val items: List<MediaReanalysisItem> = emptyList(),
+)
+
 class AgentEngine(
     private val store: AgentStore,
     private val clock: Clock = Clock.SYSTEM,
@@ -125,6 +155,10 @@ class AgentEngine(
                     text = event.text,
                     createTime = if (event.createTime > 0) event.createTime else now,
                     eventId = event.eventId,
+                    // C4.2（DB v2）：媒体元信息落库，供 C4.4 历史媒体重识别（不含图片字节）
+                    msgType = event.msgType,
+                    mediaPath = event.mediaPath,
+                    mediaMd5 = event.imageMd5,
                 )
             )
         )
@@ -387,12 +421,89 @@ class AgentEngine(
     }
 
     /**
+     * C4.4：对历史图片/表情消息按需重跑视觉链路（只刷新 C4.1 描述缓存，不触发主模型回复）。
+     *
+     * - 只处理 DB 中 msg_type=image|emoji 且 media_path 非空的消息（C4.2 落库）；
+     * - force=false 时优先命中 C4.1 缓存（不调用视觉 API）；force=true 时强制重新识别并覆盖缓存；
+     * - 媒体文件已被 trim/系统清理的消息计入 missing，不报错；
+     * - 视觉未配置时每一条都会失败（调用方应先检查 vision.isConfigured）。
+     */
+    fun reanalyzeMedia(
+        talker: String?,
+        limit: Int,
+        settings: AppSettings,
+        force: Boolean = false,
+    ): MediaReanalysisReport {
+        val msgs = store.messagesWithMedia(talker, limit)
+        val items = ArrayList<MediaReanalysisItem>()
+        var processed = 0
+        var hits = 0
+        var api = 0
+        var failures = 0
+        var missing = 0
+        for (m in msgs) {
+            val path = m.mediaPath
+            if (path.isNullOrBlank() || !File(path).isFile) {
+                missing++
+                items.add(MediaReanalysisItem(m.msgId, m.msgType, MediaReanalysisItem.OUTCOME_MISSING, path ?: ""))
+                continue
+            }
+            val isEmoji = m.msgType == ChatEvent.MSG_TYPE_EMOJI
+            val ev = ChatEvent(
+                eventId = "reanalyze-" + m.msgId + "-" + System.nanoTime(),
+                msgId = m.msgId,
+                talker = m.talker,
+                sender = m.sender,
+                senderName = m.senderName,
+                text = if (isEmoji) "[表情包]" else "[图片]",
+                createTime = m.createTime,
+                msgType = if (isEmoji) ChatEvent.MSG_TYPE_EMOJI else ChatEvent.MSG_TYPE_IMAGE,
+                mediaPath = path,
+                imageMd5 = m.mediaMd5,
+            )
+            val key = visionCacheKey(ev, path)
+            val hitBefore = !force && key != null && visionCache != null && try {
+                visionCache.get(key, settings.vision.provider) != null
+            } catch (e: Exception) {
+                false
+            }
+            val desc = resolveImageDescription(ev, settings, ignoreCache = force)
+            processed++
+            val outcome = when {
+                desc == null -> {
+                    failures++
+                    MediaReanalysisItem.OUTCOME_FAIL
+                }
+                hitBefore -> {
+                    hits++
+                    MediaReanalysisItem.OUTCOME_HIT
+                }
+                else -> {
+                    api++
+                    MediaReanalysisItem.OUTCOME_API
+                }
+            }
+            items.add(MediaReanalysisItem(m.msgId, m.msgType, outcome, path))
+        }
+        return MediaReanalysisReport(
+            scanned = msgs.size,
+            processed = processed,
+            cachedHits = hits,
+            apiCalls = api,
+            failures = failures,
+            missing = missing,
+            items = items,
+        )
+    }
+
+    /**
      * 图片/表情包消息 + 视觉模型已配置 + 本地媒体文件存在时，生成描述：
      * - C4.1：先查本地描述缓存（image_md5 优先，缺失时用文件内容 SHA-256），命中则跳过视觉 API；
      * - C4.3：命中/API 成功/失败都会回调统计（耗时与 token 用量）；
      * - 失败不写缓存；任何失败（未配置/无路径/识别失败/异常）返回 null（回落占位）。
+     * @param ignoreCache C4.4：true 时跳过缓存查询、强制重新识别（成功后仍会覆盖缓存）
      */
-    private fun resolveImageDescription(event: ChatEvent, settings: AppSettings): String? {
+    private fun resolveImageDescription(event: ChatEvent, settings: AppSettings, ignoreCache: Boolean = false): String? {
         if (event.msgType != ChatEvent.MSG_TYPE_IMAGE && event.msgType != ChatEvent.MSG_TYPE_EMOJI) return null
         if (!settings.vision.isConfigured()) return null
         val path = event.mediaPath
@@ -401,8 +512,8 @@ class AgentEngine(
         val provider = settings.vision.provider
         val cacheKey = visionCacheKey(event, path)
 
-        // C4.1：命中缓存直接复用描述（不调用视觉 API，省钱、降延迟）
-        if (visionCache != null && cacheKey != null) {
+        // C4.1：命中缓存直接复用描述（不调用视觉 API，省钱、降延迟；C4.4 force 时跳过）
+        if (!ignoreCache && visionCache != null && cacheKey != null) {
             val cached = try {
                 visionCache.get(cacheKey, provider)
             } catch (e: Exception) {
