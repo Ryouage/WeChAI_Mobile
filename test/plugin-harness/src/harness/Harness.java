@@ -200,6 +200,28 @@ public class Harness {
         host.replyMode = "reply";
         }
 
+        // 14b. 大响应回归（审查「测试缺口 6①」）：v1.3.2 修过「逐字符读响应卡死 worker」，
+        // 这里用 >1MB 且含 1.4M 字符 base64 的响应验证分块字节读仍然完成且不超时。
+        if (!realMode) {
+        host.replyMode = "media-large";
+        host.sent.clear();
+        int largeImagesBefore = host.sentImages.size();
+        long largeStart = System.currentTimeMillis();
+        deliver(msg("wxid_friend", "wxid_friend", false, false, "重发超大媒体", false));
+        boolean largeTextSent = waitUntil(() -> host.sent.size() >= 1, 20000);
+        long largeElapsed = System.currentTimeMillis() - largeStart;
+        check("大响应(>1MB)仍能读完并回复", largeTextSent);
+        check("大响应处理未卡死 worker(<=15s)", largeElapsed <= 15000);
+        // 1.4M 字符 b64 超过插件 900,000 字符上限 → 应跳过发送、不崩溃
+        Thread.sleep(600);
+        check("超大媒体超过 b64 上限时不调用 sendImage", host.sentImages.size() == largeImagesBefore);
+        host.replyMode = "reply";
+        // 大响应之后文本链路必须立刻恢复（worker 没被卡住）
+        host.sent.clear();
+        deliver(msg("wxid_friend", "wxid_friend", false, false, "大响应后文本回归", false));
+        check("大响应后文本链路仍正常", waitUntil(() -> host.sent.size() >= 1, 8000));
+        }
+
         // 11. 去重：同一条消息重复投递只处理一次
         host.sent.clear();
         MockMsg dup = msg("wxid_friend", "wxid_friend", false, false, "重复消息", false);

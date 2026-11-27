@@ -119,6 +119,26 @@ public class MockHost {
             resp.put("ok", true).put("action", "skip").put("reason", "quiet_hours");
         } else if ("error".equals(replyMode)) {
             resp.put("ok", false).put("action", "error").put("code", "llm_not_configured").put("message", "mock error");
+        } else if ("media-large".equals(replyMode)) {
+            // 回归夹具：响应体 >1MB 且含大段 base64（对应 v1.3.2 修复的「逐字符读响应卡死 worker」）。
+            // 只用于验证 Http.java 的分块字节读 + 一次性 UTF-8 解码，不放宽任何协议上限。
+            int b64Len = 1_400_000; // < 插件 900,000 字符上限的 2 倍，但不用于真正发送
+            StringBuilder sb = new StringBuilder(b64Len);
+            while (sb.length() < b64Len) sb.append("QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=");
+            resp.put("ok", true).put("request_id", "mock-media-large").put("action", "reply");
+            JSONObject reply = new JSONObject();
+            String text = "好，再发一次～";
+            reply.put("text", text);
+            reply.put("parts", new JSONArray().put(text));
+            reply.put("delay_ms", 0);
+            JSONObject media = new JSONObject();
+            media.put("kind", "image");
+            media.put("mime", "image/jpeg");
+            media.put("md5", "mocklarge001");
+            media.put("b64", sb.toString());
+            reply.put("media", new JSONArray().put(media));
+            resp.put("reply", reply);
+            resp.put("engine", new JSONObject().put("provider", "mock").put("model", "mock").put("latency_ms", 1).put("pad", sb.toString()));
         } else if ("media".equals(replyMode) || "media-bad".equals(replyMode)) {
             resp.put("ok", true).put("request_id", "mock-media").put("action", "reply");
             JSONObject reply = new JSONObject();
