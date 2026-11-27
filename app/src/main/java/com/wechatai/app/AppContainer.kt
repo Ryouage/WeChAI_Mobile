@@ -17,6 +17,7 @@ import com.wechatai.app.core.media.LlmVisionDescriber
 import com.wechatai.app.core.media.MediaCache
 import com.wechatai.app.core.media.VisionDescCache
 import com.wechatai.app.core.media.VisionDescStore
+import com.wechatai.app.core.memory.KvRetention
 import com.wechatai.app.core.model.ChatEvent
 import com.wechatai.app.data.WeChatAiDb
 import com.wechatai.app.data.SettingsRepository
@@ -79,7 +80,8 @@ class AppContainer(val context: Context) {
     val transport = UrlConnectionTransport()
     // Phase B2：视觉模型（图片理解）；未配置时引擎自动回落 Phase A 占位提示词
     val visionDescriber = LlmVisionDescriber(transport)
-    // C4.1：视觉描述缓存（复用 DB kv 表，不新增表、DB 仍为 v1）
+    // C4.1：视觉描述缓存（复用 DB kv 表，不新增表；C4.2 起 DB 为 v2）
+    // P1-4c：写入成功后按上限（KvRetention.VISION_DESC_MAX）裁剪，防止 kv 随图片数无限增长
     private val visionDescStore = object : VisionDescStore {
         override fun get(key: String): String? = try {
             db.meta(key)
@@ -90,8 +92,9 @@ class AppContainer(val context: Context) {
         override fun put(key: String, value: String) {
             try {
                 db.setMeta(key, value)
+                db.trimVisionDescs(KvRetention.VISION_DESC_MAX)
             } catch (e: Exception) {
-                // 缓存写失败不影响主流程
+                // 缓存写失败/裁剪失败不影响主流程
             }
         }
     }

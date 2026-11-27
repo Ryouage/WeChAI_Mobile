@@ -15,6 +15,7 @@ import com.wechatai.app.core.media.ImageDescriber
 import com.wechatai.app.core.media.VisionDescCache
 import com.wechatai.app.core.media.VisionDescResult
 import com.wechatai.app.core.memory.AgentStore
+import com.wechatai.app.core.memory.KvRetention
 import com.wechatai.app.core.memory.MemoryRetrieval
 import com.wechatai.app.core.model.AgentReply
 import com.wechatai.app.core.model.ChatEvent
@@ -110,6 +111,12 @@ class AgentEngine(
     private var warmClient: LlmClient? = null
     private var warmKey: String = ""
 
+    /**
+     * P1-4b：上次清理 seen_event_* 的时间（内存字段节流）。
+     * 初值 0 → 每个进程的第一条事件会清理一次（每次冷启动最多一次全表扫），之后最多 24h 一次。
+     */
+    private var lastSeenEventPruneAt: Long = 0L
+
     fun handleEvent(event: ChatEvent, settings: AppSettings): AgentReply {
         val now = clock.now()
         val requestId = "req-" + now + "-" + UUID.randomUUID().toString().take(8)
@@ -128,6 +135,8 @@ class AgentEngine(
         }
         if (event.eventId.isNotBlank()) store.setMeta(dedupeKey, now.toString())
         store.setMeta("last_event_at", now.toString())
+        // P1-4b：写去重键处顺带清理过期条目（7 天 TTL；24h 节流；失败不影响主链路）
+        maybePruneSeenEvents(now)
 
         val contactId = event.talker
         val displayName = resolveDisplayName(event)
@@ -574,6 +583,21 @@ class AgentEngine(
             }
         }
         return result.description
+    }
+
+    /**
+     * P1-4b：按 24h 节流清理过期的事件去重键（7 天前的 seen_event_*）。
+     * kv 表的 value 是 13 位毫秒时间戳字符串，等宽比较成立；清理异常静默（不影响回复）。
+     */
+    private fun maybePruneSeenEvents(now: Long) {
+        if (now - lastSeenEventPruneAt < KvRetention.SEEN_EVENT_PRUNE_INTERVAL_MS) return
+        lastSeenEventPruneAt = now
+        try {
+            val removed = store.pruneSeenEvents(KvRetention.seenEventCutoff(now))
+            if (removed > 0) logger?.invoke("已清理过期事件去重键: " + removed + " 条")
+        } catch (e: Exception) {
+            // 清理失败不影响主流程
+        }
     }
 
     /** C4.3：通知统计回调；回调自身异常不影响主流程 */

@@ -63,6 +63,24 @@ interface AgentStore {
     fun meta(key: String): String?
     fun setMeta(key: String, value: String)
 
+    /**
+     * P1-4b：清理过期的事件去重键（`seen_event_*`）。
+     *
+     * value 是 13 位毫秒时间戳字符串，等宽字符串比较成立；只删 `value < cutoff` 的条目。
+     * 默认空实现（旧/测试实现无需强制修改）；由引擎按内存节流（24h 一次）调用。
+     *
+     * @return 实际删除的条数（≥0）
+     */
+    fun pruneSeenEvents(cutoff: Long): Int = 0
+
+    /**
+     * P1-4c：把 `vision_desc_*` 缓存裁剪到最多 [keep] 条（按写入先后近似，保留最近的）。
+     * 默认空实现；由 AppContainer 在缓存写入成功后调用。
+     *
+     * @return 实际删除的条数（≥0）
+     */
+    fun trimVisionDescs(keep: Int): Int = 0
+
     fun stats(): StoreStats
     fun clearContactData(contactId: String)
 }

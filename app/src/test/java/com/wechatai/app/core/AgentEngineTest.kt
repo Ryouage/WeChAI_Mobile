@@ -18,6 +18,7 @@ import com.wechatai.app.core.media.VisionDescResult
 import com.wechatai.app.core.media.VisionDescStore
 import com.wechatai.app.core.llm.HttpResponse
 import com.wechatai.app.core.memory.InMemoryAgentStore
+import com.wechatai.app.core.memory.KvRetention
 import com.wechatai.app.core.model.ChatEvent
 import com.wechatai.app.core.model.HistoryItem
 import com.wechatai.app.core.model.MemoryItem
@@ -885,4 +886,47 @@ class AgentEngineTest {
             file.delete()
         }
     }
+
+
+    // ---------- P1-4b：seen_event_* 过期清理（写去重键处触发，24h 节流） ----------
+
+    @Test
+    fun expiredSeenEventsArePrunedOnEventHandling() {
+        val store = InMemoryAgentStore()
+        val transport = ScriptedTransport()
+        transport.responder = ScriptedTransport.Responder { _, _ -> ScriptedTransport.openAiText("{\"type\":\"reply\",\"text\":\"嗯\"}") }
+        val now = 1_700_000_100_000L
+        val engine = AgentEngine(store, Clock { now }, transport)
+        store.setMeta(KvRetention.SEEN_EVENT_PREFIX + "evt-old", (now - 8L * 24 * 60 * 60 * 1000).toString())
+        store.setMeta(KvRetention.SEEN_EVENT_PREFIX + "evt-fresh", (now - 1_000L).toString())
+
+        engine.handleEvent(event(), settings())
+
+        assertNull("过期（>7 天）的去重键应被清理", store.meta(KvRetention.SEEN_EVENT_PREFIX + "evt-old"))
+        assertNotNull("未过期的去重键必须保留", store.meta(KvRetention.SEEN_EVENT_PREFIX + "evt-fresh"))
+    }
+
+    @Test
+    fun seenEventPruneIsThrottledToOncePerDay() {
+        val store = InMemoryAgentStore()
+        val transport = ScriptedTransport()
+        transport.responder = ScriptedTransport.Responder { _, _ -> ScriptedTransport.openAiText("{\"type\":\"reply\",\"text\":\"嗯\"}") }
+        var now = 1_700_000_000_000L
+        val engine = AgentEngine(store, Clock { now }, transport)
+
+        // 第一条事件：进程内首次清理（lastSeenEventPruneAt=0）
+        engine.handleEvent(event("first"), settings())
+        // 再放一条过期键，1 小时内不应被清理
+        store.setMeta(KvRetention.SEEN_EVENT_PREFIX + "evt-old", (now - 30L * 24 * 60 * 60 * 1000).toString())
+        now += 60L * 60 * 1000
+        engine.handleEvent(event("second"), settings())
+        assertNotNull("节流窗口内（未满 24h）不清理", store.meta(KvRetention.SEEN_EVENT_PREFIX + "evt-old"))
+
+        // 25 小时后再来一条事件 → 节流窗口已过，应清理
+        now += 25L * 60 * 60 * 1000
+        engine.handleEvent(event("third"), settings())
+        assertNull("超过 24h 节流窗口后清理过期键", store.meta(KvRetention.SEEN_EVENT_PREFIX + "evt-old"))
+    }
 }
+
+

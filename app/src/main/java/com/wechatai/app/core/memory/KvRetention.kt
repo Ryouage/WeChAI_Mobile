@@ -1,0 +1,49 @@
+package com.wechatai.app.core.memory
+
+/**
+ * P1-4：DB kv 表的清理契约（键名/阈值/节流窗口）。
+ *
+ * 纯 JVM 常量与键名拼装集中在这里，SQLite 实现（com.wechatai.app.data.WeChatAiDb）与
+ * 内存实现（InMemoryAgentStore）都按同一口径清理，单测可直接对照断言。
+ */
+object KvRetention {
+
+    /** 事件去重键前缀（写入 = 13 位毫秒时间戳字符串） */
+    const val SEEN_EVENT_PREFIX = "seen_event_"
+
+    /** 视觉描述缓存键前缀 */
+    const val VISION_DESC_PREFIX = "vision_desc_"
+
+    /** 联系人级指针键前缀（清空联系人数据时必须一并删除，否则重发/巩固/沉默开关残留） */
+    const val MEDIA_LAST_PREFIX = "media_last_"
+    const val LAST_CONSOLIDATED_PREFIX = "last_consolidated_"
+    const val MUTE_PREFIX = "mute_"
+
+    /** seen_event_* 保留 7 天（决策点 4 默认值） */
+    const val SEEN_EVENT_TTL_MS = 7L * 24 * 60 * 60 * 1000
+
+    /** seen_event_* 清理节流窗口：引擎内存字段控制，避免每个事件都全表扫 */
+    const val SEEN_EVENT_PRUNE_INTERVAL_MS = 24L * 60 * 60 * 1000
+
+    /** vision_desc_* 条数上限（决策点 4 默认值） */
+    const val VISION_DESC_MAX = 500
+
+    /** 该联系人拥有、且清空数据时必须删除的精确 kv 键（顺序稳定，便于断言） */
+    fun contactKeys(contactId: String): List<String> = listOf(
+        MEDIA_LAST_PREFIX + contactId,
+        LAST_CONSOLIDATED_PREFIX + contactId,
+        MUTE_PREFIX + contactId,
+    )
+
+    /** 是否属于该联系人的指针键（内存实现用；与 contactKeys 语义一致） */
+    fun isContactKey(key: String, contactId: String): Boolean = contactKeys(contactId).contains(key)
+
+    /** 是否为事件去重键 */
+    fun isSeenEventKey(key: String): Boolean = key.startsWith(SEEN_EVENT_PREFIX)
+
+    /** 是否为视觉描述缓存键 */
+    fun isVisionDescKey(key: String): Boolean = key.startsWith(VISION_DESC_PREFIX)
+
+    /** 给定「现在」，返回 seen_event_* 的过期截止时间（value < cutoff 的条目可删） */
+    fun seenEventCutoff(now: Long): Long = now - SEEN_EVENT_TTL_MS
+}

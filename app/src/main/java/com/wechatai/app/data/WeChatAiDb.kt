@@ -6,6 +6,7 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.wechatai.app.core.memory.AgentStore
+import com.wechatai.app.core.memory.KvRetention
 import com.wechatai.app.core.memory.StoreStats
 import com.wechatai.app.core.model.ContactAttitude
 import com.wechatai.app.core.model.ContactSummary
@@ -535,6 +536,53 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
         db.delete("summaries", "contact_id=?", arrayOf(contactId))
         db.delete("attitudes", "contact_id=?", arrayOf(contactId))
         db.delete("evolutions", "target=?", arrayOf("attitude:" + contactId))
+        // P1-4a：清空该联系人的 kv 指针（键名在 Kotlin 侧拼好、只作为参数绑定，防注入）。
+        // 不清会让「已清空」的联系人仍保留 media_last_<talker>（重发命中残留媒体）、
+        // last_consolidated_<talker> 与 mute_<talker> 沉默开关。
+        for (key in KvRetention.contactKeys(contactId)) {
+            db.delete("kv", "key=?", arrayOf(key))
+        }
+    }
+
+    /**
+     * P1-4b：删除过期的 `seen_event_*` 去重键（value 为 13 位毫秒时间戳，等宽字符串比较成立）。
+     * 用 rawQuery 先数再删，便于调用方记录日志；异常由调用方捕获（清理失败不影响主链路）。
+     */
+    override fun pruneSeenEvents(cutoff: Long): Int {
+        val db = writableDatabase
+        var removed = 0
+        db.rawQuery(
+            "DELETE FROM kv WHERE key LIKE '" + KvRetention.SEEN_EVENT_PREFIX + "%' AND value < ?",
+            arrayOf(cutoff.toString()),
+        ).use {
+            it.moveToFirst()
+            removed = it.getInt(0)
+        }
+        return removed
+    }
+
+    /**
+     * P1-4c：`vision_desc_*` 条数上限（默认 500）。
+     *
+     * kv 是 rowid 表，CONFLICT_REPLACE 会按新 rowid 重写，因此 rowid 近似写入时间；
+     * 保留 rowid 最大的 [keep] 条（= 最近写入），删除其余。异常由调用方捕获。
+     *
+     * @return 实际删除的条数（≥0）
+     */
+    override fun trimVisionDescs(keep: Int): Int {
+        if (keep <= 0) return 0
+        val db = writableDatabase
+        var removed = 0
+        db.rawQuery(
+            "DELETE FROM kv WHERE key LIKE '" + KvRetention.VISION_DESC_PREFIX + "%' AND key NOT IN " +
+                "(SELECT key FROM kv WHERE key LIKE '" + KvRetention.VISION_DESC_PREFIX +
+                "%' ORDER BY rowid DESC LIMIT ?)",
+            arrayOf(keep.toString()),
+        ).use {
+            it.moveToFirst()
+            removed = it.getInt(0)
+        }
+        return removed
     }
 
     /** 清空全部数据（保留数据库结构） */
