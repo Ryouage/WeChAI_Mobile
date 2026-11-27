@@ -2,6 +2,7 @@ package com.wechatai.app
 
 import com.wechatai.app.BuildConfig
 import com.wechatai.app.core.bridge.BridgeJson
+import com.wechatai.app.core.bridge.EventGate
 import com.wechatai.app.core.bridge.HttpRequest
 import com.wechatai.app.core.bridge.HttpResponseData
 import com.wechatai.app.core.bridge.HttpRouter
@@ -106,13 +107,20 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
         val talker = message.optString("talker", "")
         val trigger = cfg.triggers
         val muted = container.db.meta("mute_" + talker) == "1"
-        if (muted) return skip("contact_muted")
-        if (!container.allowRate(talker, trigger.rateLimitPerMin)) return skip("rate_limited")
+        if (muted) return skip(EventGate.SKIP_CONTACT_MUTED)
         return try {
             val event = BridgeJson.parseEvent(eventJson.toString())
-            // Phase B1：先把图片载荷落到私有缓存，成功则把本地路径交给引擎（失败保持 null 走占位）
-            val resolved = container.resolveMedia(event)
-            val inbound = if (resolved != null) event.copy(mediaPath = resolved) else event
+            // P2-1：去重预检前移到扣限频/媒体解析之前（重复事件不再二次扣额度、重复下载、后移重发指针）；
+            // 引擎内仍保留权威的去重写入（幂等），文本链路行为不变。
+            val admission = EventGate.admit(
+                event = event,
+                muted = false,
+                isDuplicate = EventGate.isDuplicate(container.db, event.eventId),
+                allowRate = { container.allowRate(talker, trigger.rateLimitPerMin) },
+                resolveMedia = { container.resolveMedia(it) },
+            )
+            if (admission is EventGate.Admission.Skip) return skip(admission.reason)
+            val inbound = (admission as EventGate.Admission.Proceed).event
             synchronized(container.contactLock(talker)) {
                 val start = System.currentTimeMillis()
                 container.log("INFO", "收到消息: " + inbound.senderName + " → " + inbound.text.take(60))
