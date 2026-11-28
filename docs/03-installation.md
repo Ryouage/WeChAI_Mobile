@@ -27,33 +27,42 @@
 
 ## 2. 安装 App
 
-> 当前交付版本：**App 1.5.6（versionCode 14，debug）/ 插件 1.3.4**；桥接协议仍为 **v1**（Phase B/C1/C3 新增字段全部可选，Phase C4.1/C4.3 与 C4.2/C4.4 均未新增协议字段，向后兼容）。
+> 当前交付版本：**App 1.7.6（versionCode 23，debug）/ 插件 1.3.4**；桥接协议仍为 **v1**（Phase B/C1/C3 新增字段全部可选，Phase C4.1/C4.3 与 C4.2/C4.4 均未新增协议字段，向后兼容）。
 > App 1.5.0 支持 Phase B（图片消息本地缩略图 Base64 上报、私有媒体缓存、视觉两段式识别与失败降级）、**Phase C1「表情包语义」**（插件从原始 XML 解析表情 `md5`/`cdnurl` 上报，App 仅对白名单腾讯 CDN 下载表情图片 → 私有缓存 → 视觉模型识别图案含义 → 主模型自然回应；下载/识别失败回落占位；插件全程不下载、不联网、不调用 WA `downloadImg`）与 **Phase C3「AI 主动重发媒体」**：用户明确要求「再发一遍/重发刚才那张图或表情」时，App 把本会话最近一次缓存的图片/表情随回复 `reply.media` 下发给插件，插件写缓存后调用 WA `sendImage` 再发一次（一次最多 1 张、源文件 ≤500KB；失败只记日志、不影响文字回复）。App 1.4.0 另新增 **Phase C4.1「视觉描述缓存」与 C4.3「成本/延迟统计」**：按 `image_md5`（缺失时用本地文件内容 SHA-256）把视觉识别结果缓存到 DB `kv`（key `vision_desc_*`，含 provider/model/耗时/token/时间；换 provider/model/BaseURL 自动失效；命中不调视觉 API、失败不缓存），并在 `/v1/debug/state.vision` 暴露 requests/cache_hits/api_calls/failures/latency/tokens 统计；**DB 仍为 v1，插件零改动**。App 1.5.0 再新增 **Phase C4.2「媒体落库（DB v2）」与 C4.4「历史媒体重识别」**：messages 表增加 `msg_type/media_path/media_md5`（`onUpgrade` v1→v2 只做 ADD COLUMN，旧数据默认 `text`/NULL，不丢数据；**降级说明**：≤1.4.0 旧版 App 遇到 v2 数据库会因版本降级抛错，需清除 App 数据才能回退；1.5.0 起新增 `onDowngrade` 保留数据，未来回退到 ≥1.5.0 可安全共存）；带媒体的历史消息可按需通过 debug 接口 `POST /v1/debug/media/reanalyze`（body `{"talker":"可选","limit":5,"force":false}`，仅 debug）重跑视觉链路、刷新 C4.1 描述缓存（`force=true` 强制重新识别），`GET /v1/debug/media/history` 可查看已落库媒体。
 > 历史产物仍保留：App 1.0.1 / 1.1.0 / 1.1.1 / 1.2.0，插件 1.0.8 / 1.1.2 / 1.2.3（Phase A/B/C1 验收记录见 `docs/06-testing.md` §10/§11/§12）；C1 的插件 1.2.1/1.2.2、C3 的插件 1.3.0/1.3.1 为开发中间版本，**最终交付为 App 1.5.0 + 插件 1.3.2**。
 
 ```bash
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 # 或使用交付物：
-adb install -r dist/WeChatAI-App-1.5.6-debug.apk
+adb install -r dist/WeChatAI-App-1.7.6-debug.apk
 ```
 
 ### 2.1 交付物与 sha256 校验
 
 | 交付物 | sha256 |
 |---|---|
-| `dist/WeChatAI-App-1.5.6-debug.apk` | `ccf3cffb59d26bfaae156aadad22d1598e34b19081cf4825949b8aba3dad55b0` |
+| `dist/WeChatAI-App-1.7.3-debug.apk` | `97d60b086eeecec70cd1cd3f61fe0bcb08784324172bfb174f9484fd6a323010` |
 | `dist/WeChatAI-Plugin-1.3.4.zip` | `787fb647ec6cc5346953a636ee046a674ac22054c7bf50a3c232b55b4023d493` |
 
 ```bash
 # Git Bash / Linux / macOS
-sha256sum dist/WeChatAI-App-1.5.6-debug.apk dist/WeChatAI-Plugin-1.3.4.zip
+sha256sum dist/WeChatAI-App-1.7.6-debug.apk dist/WeChatAI-Plugin-1.3.4.zip
 # Windows PowerShell
-Get-FileHash dist\WeChatAI-App-1.5.6-debug.apk -Algorithm SHA256
+Get-FileHash dist\WeChatAI-App-1.6.0-debug.apk -Algorithm SHA256
 ```
 
-> 校验值不一致时不要安装/部署。历史交付物（App 1.0.1 / 1.1.0 / 1.1.1 / 1.2.0 / 1.3.0 / 1.4.0 / 1.5.0 / **1.5.1** / **1.5.5**、插件 1.0.8 / 1.1.2 / 1.2.3 / **1.3.4**）仍在 `dist/`，其 sha256 见 git 历史和 `docs/06-testing.md` §10/§11/§12/§17。
+> 校验值不一致时不要安装/部署。历史交付物（App 1.0.1 / 1.1.0 / 1.1.1 / 1.2.0 / 1.3.0 / 1.4.0 / 1.5.0~1.5.6、插件 1.0.8 / 1.1.2 / 1.2.3 / 1.3.2 / 1.3.3 / 1.3.4）仍在 `dist/`；**App 1.6.0~1.7.5 为同轮迭代中间版本，已按用户要求清理、未保留**（其变更说明见下方版本块）。sha256 见 git 历史和 `docs/06-testing.md` §10/§11/§12/§17/§18。
 >
-> **App 1.5.6（2026-11-28，当前）**：**审查遗留补齐**——修复 P3-8：插件部署的 VERSION 文件与「导出插件包」zip 文件名改为读取 assets 内置插件副本的 `info.prop` 实际版本（此前硬编码 1.0.0 失真；读不到回退 `unknown`）；同轮补齐测试缺口（桥接并发/慢客户端、DB onDowngrade 仿真、e2e C3/C4 debug 路由、harness >700KB 解码拒绝，计数 App 231→233 / harness 80→82 / e2e 33→36 口径）。**无协议/DB 变更**；从 1.5.5 直接覆盖安装。详见 `docs/06-testing.md` §17.15。
+> **App 1.7.6（2026-11-28，当前）**：**thinking 参数加 disabled 选项**——thinking 参数取值由 enabled 扩展为 enabled/disabled 三态可选（不添加/enabled/disabled），原样直传；真机验证 thinking=disabled + effort=low 同时进请求体；单测 282→283。无协议/DB 变更。
+> **App 1.7.5（2026-11-28）**：**思考参数自主配置（撤销探测/档位体系）**——模型修改窗口改为两个用户自控开关：①添加 `thinking` 参数（值固定 enabled）；②添加 `reasoning_effort` 参数（取值快选 off/low/medium/high/xhigh/max 或手输任意值）；两参数原样直传（OpenAI 兼容端点），默认都不添加 → 请求体与无思考参数一致；旧 thinkingLevel 档位字段自动迁移；单测 292→282。无协议/DB 变更。
+> **App 1.7.4（2026-11-28）**：**档位探测对照组修正**——部分供应商对未识别的档位值静默忽略（全部 2xx），HTTP 探测会虚报全档有效；1.7.4 先发对照组假档位 `__wcai_probe_invalid__`：被 4xx 拒=供应商校验档位值（逐档结果可信）；也 2xx=静默忽略（无法枚举，UI 回落全档+明确提示「按模型实际规格选择」）；单测 291→292。无协议/DB 变更。
+> **App 1.7.3（2026-11-28）**：**思考档位探测**——勾选模型/打开修改窗口时对 5 个非 off 档位并行发最小请求（maxTokens=512/超时 20s/串行 Mutex/会话内缓存），按 HTTP 结果分类有效档位（2xx=支持；4xx 除 401·403·429=不支持；401/403/429/网络=未知），检测中列表小字与修改窗口显示「检测中…」，完成后修改窗口只渲染有效档位（未确认档位隐藏并提示；全未知=检测失败回落全档）；mock 按 effort 返回 400 便于联调；单测 284→291。无协议/DB 变更。
+> **App 1.7.2（2026-11-28）**：**思考档位直传（移除家族表）**——OpenAI 兼容端点把选中档位原样放进 `reasoning_effort`（off/空不发送，无家族改写/收敛）；Anthropic/Gemini 原生端点不注入；修改窗口对全部模型统一渲染六档（关/低/中/高/超高/最大），供应商兼容性由「测试连接」验证；单测 301→284（删家族档位表测试）。无协议/DB 变更。
+> **App 1.7.1（2026-11-28）**：**DeepSeek 思考家族修正**——按用户确认，deepseek* 家族从「模型级不发参数」改为发 `reasoning_effort`，档位集 关/低/高/最大（无中，v4.1 混合思考即此配置）；真机验证 reasoning_effort 序列 [low, max]。单测 300→301。无协议/DB 变更。
+> **App 1.7.0（2026-11-28）**：**思考档位接入请求链路**——枚举扩展为 关/低/中/高/超高/最大；`ReasoningTiers` 按模型家族映射支持档位与请求参数（OpenAI `reasoning_effort`、Anthropic `thinking.budget_tokens`、Gemini `thinkingConfig.thinkingBudget`、GLM `thinking.type`、Qwen `enable_thinking`+`thinking_budget`、DeepSeek 模型级不发参数）；默认 off/空请求体与改造前完全一致（红线有单测锁定）；修改窗口只渲染该模型支持档位；单测 277→300。无协议/DB 变更。
+> **App 1.6.1（2026-11-28）**：**模型元数据预填接聚合源**——供应商列表接口不返回上下文/思考元数据，改为并行拉取 OpenRouter 公开目录（免 Key、内存缓存、失败静默降级）按模型名匹配 `context_length` 与推理能力；上下文降级链=供应商真值(Gemini inputTokenLimit)>聚合>预置表（已校正 deepseek 128K/gpt-4.1 1M）；单测 257→277。无协议/DB 变更。
+> **App 1.6.0（2026-11-28）**：**模型页改版（语言模型配置库）**——「语言模型」第一级仅保留已保存配置（`供应商备注_模型备注`）＋添加/编辑；添加/编辑页含接口格式选项框 / API Key / Base URL / 供应商备注 / 获取模型列表（按 Key+URL 从供应商拉取，OpenAI/Anthropic/Gemini 三格式），勾选模型进入配置，上下文与思考等级由预置数据预填并可在修改窗口调整；「设为使用」把该模型切换为当前对话使用（同步写入 provider，引擎零改动）。新增 `AppSettings.modelProfiles`（settings_json 可选字段，旧数据兼容）；`/v1/debug/state` 对 `modelProfiles[].apiKey` 掩码。**无协议/DB 变更**；单测 233→257。详见 `docs/06-testing.md` §18。
+> **App 1.5.6（2026-11-28）**：**审查遗留补齐**——修复 P3-8：插件部署的 VERSION 文件与「导出插件包」zip 文件名改为读取 assets 内置插件副本的 `info.prop` 实际版本（此前硬编码 1.0.0 失真；读不到回退 `unknown`）；同轮补齐测试缺口（桥接并发/慢客户端、DB onDowngrade 仿真、e2e C3/C4 debug 路由、harness >700KB 解码拒绝，计数 App 231→233 / harness 80→82 / e2e 33→36 口径）。**无协议/DB 变更**；从 1.5.5 直接覆盖安装。详见 `docs/06-testing.md` §17.15。
 >
 > **App 1.5.1（2026-11-27）**：仅修复 2026-11-27 代码审查的 P1/P2 问题（debug state 第 4 个密钥掩码、表情包下载重定向重新过白名单、kv 清理、去重前移、提示词截断、413、定长 token 比较、唤醒 action 校验），**不改协议、不改 DB schema（仍 v2）、插件零改动**；从 1.5.0 升级可直接覆盖安装（无数据迁移动作）。详见 `docs/06-testing.md` §17。
 >
@@ -65,7 +74,7 @@ Get-FileHash dist\WeChatAI-App-1.5.6-debug.apk -Algorithm SHA256
 >
 > **App 1.5.3（2026-11-27）**：**P1-3 备份加固**，无功能/协议/DB 变更。保留 `allowBackup=true`（换机仍可迁移人格与记忆），但新增两套备份排除规则（Android 12+ 的 `dataExtractionRules` 与 Android 11 及以下的 `fullBackupContent`），把**含 4 类密钥的 settings prefs**、数据库与缓存排除在云备份与设备迁移之外。**这不是 release 打包**（release/签名/关闭 debug 接口仍暂缓）；从 1.5.2 直接覆盖安装即可。详见 `docs/06-testing.md` §17.8。
 >
-> 关于插件内置副本：**App 1.5.6 交付版 APK 的 assets 内置插件副本为 1.3.4**（preBuild 从仓库 `plugin/WeChatAI` 同步），与 `dist/WeChatAI-Plugin-1.3.4.zip` 一致；一键部署（§3 方式 A）与 zip/手动部署（方式 B/C）效果一致。P3-8 起一键部署写出的 `VERSION` 文件与「导出插件包」的 zip 文件名都读取该副本的 `info.prop` 实际版本（读不到回退 `unknown`），不再硬编码。
+> 关于插件内置副本：**App 1.7.6 交付版 APK 的 assets 内置插件副本为 1.3.4**（preBuild 从仓库 `plugin/WeChatAI` 同步），与 `dist/WeChatAI-Plugin-1.3.4.zip` 一致；一键部署（§3 方式 A）与 zip/手动部署（方式 B/C）效果一致。P3-8 起一键部署写出的 `VERSION` 文件与「导出插件包」的 zip 文件名都读取该副本的 `info.prop` 实际版本（读不到回退 `unknown`），不再硬编码。
 > **数据库升级提示**：从 App ≤1.4.0 升级到 1.5.0 时，首次启动会自动把 DB 从 v1 迁移到 v2（只加列、不丢数据）；已升级到 v2 后如临时回装旧版 App（≤1.4.0），旧版按显式列名读写仍可用（v2 多余列有默认值），但不要再回写不兼容的数据结构。
 
 首次打开 App 后：
@@ -134,7 +143,7 @@ bash tools/check_target.sh
 目标设备连接 adb 后，可运行：
 
 ```bash
-bash tools/install_on_target.sh   # 安装 App 1.5.6 并推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.5.6-debug.apk）
+bash tools/install_on_target.sh   # 安装 App 1.7.6 并推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.7.6-debug.apk）
 # 若脚本内置默认 APK 变量仍指向旧版本，用 APK=... 覆盖即可
 ```
 
@@ -152,7 +161,7 @@ bash tools/install_on_target.sh   # 安装 App 1.5.6 并推送插件（脚本默
 | 限频 | 每会话每分钟最多回复次数（App 与插件双重限频） |
 | 会话暂停 | 微信会话列表长按 →「WeChatAI 会话开关」；或发送 `/ai mute` |
 
-### 5.1 图片 / 表情包消息与媒体重发、视觉缓存、媒体落库（Phase B + C1 + C3 + C4.1/C4.3 + C4.2/C4.4：插件 1.3.4 + App 1.5.6）
+### 5.1 图片 / 表情包消息与媒体重发、视觉缓存、媒体落库（Phase B + C1 + C3 + C4.1/C4.3 + C4.2/C4.4：插件 1.3.4 + App 1.7.6）
 
 | 消息 | 是否触发 | 当前行为 |
 |---|---|---|
@@ -170,7 +179,7 @@ bash tools/install_on_target.sh   # 安装 App 1.5.6 并推送插件（脚本默
 - **视觉两段式（图片与表情包都适用）**：视觉已配置（启用+同意+provider 完整）时，App 读本地图片 → 视觉模型生成客观描述（提示词要求只描述看到的、不确定就说不确定）→ 描述注入主模型系统提示词，并同时附在当前消息文本（`[图片]（图片内容：…）` / `[表情包]（图片内容：…）`）；主模型仍用原 provider 与人格回复。任何失败（未配置/文件缺失/下载失败/HTTP 错误/空描述）回落 Phase A 占位提示词（"看不到画面/不要编造"文案不变）。
 - **触发后仍受静默时段、限频、会话静音、去重约束**；图片/表情包仍以占位文本写 L0、不进入 L1 记忆提取，视觉描述不落库。
 - **隐私**：表情包下载是**设备直接向腾讯 CDN 取图**（不经第三方视觉 API）；视觉识别仍受「启用视觉」+「同意上传图片」双开关约束，未同意不会上传任何图片。
-- **AI 主动重发最近媒体（Phase C3，App 1.3.0+（当前 1.5.6）+ 插件 1.3.4）**：App 成功缓存图片/表情后，把本会话最近一次媒体的指针（路径/kind/mime/md5/时间，不含字节）写入 DB `kv` 的 `media_last_<talker>`。用户明确要求重发时，系统提示词要求模型在 reply JSON 输出 `resend_last_media: true`；App 命中且本地缓存文件有效（`isFile`、0 < size ≤ 500KB）就把该文件 Base64 编入回复 `reply.media`（最多 1 项）。**意图兜底**：模型漏输出标记、但用户文本含「再发/重发/复读/再来一次/再来一张」时，App 也会自动附加最近媒体（日志 `命中重发意图（模型未加标记，兜底附加媒体）`）。插件（v1.3.2 起，当前 1.3.4）解析 `reply.media` → Base64 解码写插件 `cacheDir/wcai_send_<md5>.<ext>`（b64 ≤900,000 字符、解码后 ≤700,000 字节）→ 调用 WA `sendImage(talker, path)`；**文字先发，间隔 300ms 再发媒体**，一次最多 1 张。
+- **AI 主动重发最近媒体（Phase C3，App 1.3.0+（当前 1.6.0）+ 插件 1.3.4）**：App 成功缓存图片/表情后，把本会话最近一次媒体的指针（路径/kind/mime/md5/时间，不含字节）写入 DB `kv` 的 `media_last_<talker>`。用户明确要求重发时，系统提示词要求模型在 reply JSON 输出 `resend_last_media: true`；App 命中且本地缓存文件有效（`isFile`、0 < size ≤ 500KB）就把该文件 Base64 编入回复 `reply.media`（最多 1 项）。**意图兜底**：模型漏输出标记、但用户文本含「再发/重发/复读/再来一次/再来一张」时，App 也会自动附加最近媒体（日志 `命中重发意图（模型未加标记，兜底附加媒体）`）。插件（v1.3.2 起，当前 1.3.4）解析 `reply.media` → Base64 解码写插件 `cacheDir/wcai_send_<md5>.<ext>`（b64 ≤900,000 字符、解码后 ≤700,000 字节）→ 调用 WA `sendImage(talker, path)`；**文字先发，间隔 300ms 再发媒体**，一次最多 1 张。
 - **重发只限本会话最近一张**：只重发当前会话最近一次成功缓存的图片/表情；`cache/media/` 被 trim（40 文件/32MB）或系统清理后无法重发，回落纯文字；不会重发未缓存或更早的历史媒体。重发内容来自本机私有缓存，不经第三方、不新增上传渠道。插件写文件/`sendImage` 失败只记日志、**不重试、不影响文字回复**；trace 埋点保留但默认关闭（`config.prop` 的 `wcai_trace_enabled=false`），开启会增加 sdcard I/O。
 - **插件大响应修复（v1.3.2）**：`Http.java` 原实现对 HTTP 响应逐字符解释执行，遇到约 188KB 的含媒体响应会卡死 worker（真实微信侧表现为完全不回复）；v1.3.2 改为分块字节读取（局部 `byte[16KB]`）+ 一次性 UTF-8 解码，188,439 字节响应约 90ms 读完，4MB 上限不变。
 

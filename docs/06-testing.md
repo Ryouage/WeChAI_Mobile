@@ -1038,3 +1038,95 @@ String name = "wcai_send_" + hint + "." + ext;
 - 缺口 7（e2e 未覆盖 C3/C4 debug 路由）→ **已解决**（G1，真机复跑 36/36）
 - 文档不一致 #9（e2e plugin_version 失真）→ **已解决**（G2）
 - 文档不一致 #10 = P3-8（导出 zip/VERSION 版本失真）→ **已解决**（G6，App 1.5.6）
+
+### 18 模型页改版：语言模型配置库 UI（2026-11-28，App 1.6.0）
+
+**需求**（用户任务 1，UI 与操作逻辑修改第一项）：语言模型第一级仅保留已保存配置项 + 添加/编辑；添加/编辑页含接口格式选项框、API Key、Base URL、供应商名称备注、获取模型列表按键；模型列表按 Key+URL 自动获取、勾选进入配置；上下文与思考等级预填预置数据且保留修改窗口；保存后列表显示 `供应商备注_模型备注`。
+
+**实现**（App-only，插件/协议/DB 零改动）：
+
+| 模块 | 内容 |
+|---|---|
+| 数据 | `ModelProfiles.kt` 新增 `ModelProviderProfile`/`ModelProfileEntry`/`ThinkingLevel`/`ModelPresets`；`AppSettings.modelProfiles`（settings_json 可选字段，旧 JSON→空列表）；`provider` 仍为「当前使用」权威配置（引擎零改动），「设为使用」时拷贝（name=供应商备注_模型备注，temperature/maxTokens/timeoutMs 保留现值） |
+| 拉列表 | `core/llm/ModelListClient.kt`：OpenAI `GET {base}/models`(Bearer)、Anthropic `GET {base}/v1/models`(x-api-key+version)、Gemini `GET {base}/v1beta/models?key=`（去 `models/` 前缀、仅 generateContent）；非对话模型过滤（embedding/dall-e/whisper/tts/moderation/sora/davinci/babbage/curie）；失败以 error 返回不抛异常 |
+| 预置 | `ModelPresets`：按模型名启发式（deepseek 64K、claude 200K、gemini 1M、kimi/moonshot 按档位、qwen-long 10M、glm-4-long 1M、gpt-5 400K、o 系列 200K…未命中 128K）；思考等级 reasoner/r1/o1-o3-o4/qwq→高、thinking/glm-4.5+/qwen3→中，其余关闭；全部可改 |
+| UI | `ModelScreen.kt` 第一级重写（配置列表行=标题+格式·上下文·思考副标题+设为使用/●使用中；＋添加配置；生成参数卡片保留为全局、视觉卡片不动）；`ModelEditScreen.kt` 新增二级页（格式/Key/URL/备注/获取列表/勾选/修改窗口 AlertDialog：备注+上下文 K+思考等级四选；保存校验 URL+≥1 模型；已有配置可删除，确认弹窗说明「当前使用不受影响」）；`AppRoot` 加 `model_edit` 路由与标题 |
+| 安全 | `SettingsRedaction` 新增第 5 组掩码 `modelProfiles[].apiKey`（debug state 不泄露） |
+| 工具 | `tools/mock_llm.py` 新增 `GET /v1/models`（mock-chat/mock-reasoner/text-embedding-mock，后者用于真机验证客户端过滤）；`test/plugin-harness` `ScriptedTransport` 记录 GET headers（+`getHeaders`，向后兼容） |
+
+**自动化**：App 单测 **233→257→277→300**（+24：`ModelProfilesTest` 12 = 预置上下文/思考/格式化/JSON 往返/旧 JSON 兼容/坏 JSON；`ModelListClientTest` 11 = 三格式 URL+鉴权头+解析+过滤+7 类错误语义；`SettingsRedactionTest` +1 = 配置库 Key 掩码）；harness **82/82**（插件零改动复跑）；e2e **36/36**（App 1.6.0 覆盖安装后复跑）。
+
+**真机验证（2026-11-28，设备 8d70e509，App 1.6.0 versionCode 15，Mock LLM+`adb reverse`）**：
+
+| 步骤 | 结果 |
+|---|---|
+| 第一级 | 空状态提示＋添加按钮→保存后列表显示 **Mock_mock-chat / Mock_infer**（副标题 OpenAI 兼容·128K·思考:关闭/高）；生成参数、视觉卡片保留 |
+| 添加页 | 格式选项框（●OpenAI 兼容/Anthropic/Gemini）、Key（掩码圆点）、URL、备注、「获取模型列表」、保存/测试连接 |
+| 拉列表 | App→Mock `GET /v1/models` 成功返回 mock-chat/mock-reasoner（**text-embedding-mock 被客户端过滤**）；断连时显示 `获取失败: Failed to connect to /127.0.0.1:19090`（错误路径验证） |
+| 勾选+预填 | 勾选后行内显示预填（mock-chat: 备注=模型名·128K·思考:关闭；mock-reasoner: 128K·**思考:高**） |
+| 修改窗口 | AlertDialog（备注/上下文 K/思考等级四选，高预选）；备注改 "infer" 确定后行内回显 `备注:infer · 128K · 思考:高` |
+| 保存 | 持久化验证（settings_json：id/apiFormat/note/baseUrl/apiKey/models 逐字段，contextTokens=131072、thinkingLevel=off/high）；Snackbar「模型配置已保存」；自动回列表 |
+| 设为使用 | provider 同步：name=**Mock_infer**、type/baseUrl/model=mock-reasoner、生成参数保留；debug state 中 provider.apiKey 与 modelProfiles[].apiKey 均 `***` |
+| 链路 | 注入真实 `/v1/event` 文本事件 → `action=reply`，engine.provider=Mock_infer、model=mock-reasoner、9ms |
+| 编辑/删除 | 回编辑页完整回显（勾选/备注/预置）、「删除配置」确认弹窗（文案含「当前使用中的模型不受影响」）→ 删除后 modelProfiles=0、provider 不变 |
+| 环境恢复 | 验证后恢复：provider=MockLLM/mock-model、whitelist=[wxid_lj6mn43zqmhi29]、owner_wxid=''、IME（搜狗/百度）重新启用、验证配置已删除 |
+
+**已知操作注意**（非缺陷）：`input text`/连发 DEL 在中文 IME 下不可靠（拼音联想/丢键），真机 UI 自动化建议先禁用 IME 或人工输入；uiautomator dump 在该 ColorOS 上可能返回陈旧层级，以截屏为准。
+
+**红线核对**：插件零改动（1.3.4 未重推未重启微信）；协议/DB schema 未变；白名单/触发未动；无 Key/token 落仓库（验证用 test-key 为 Mock 约定值）；`reports/` 截图仅本地证据。
+
+
+### 18.1 模型元数据预填接聚合源（2026-11-28，App 1.6.1）
+
+**背景**：§18 交付后用户反馈「获取的模型上下文与思考等级是错误的」。根因：供应商模型列表接口（OpenAI/Anthropic）只返回 id 列表，不返回上下文/思考元数据，1.6.0 用本地预置表按模型名猜（静态、过时：deepseek 已到 v4.1 1M 而表写 64K、gpt-4.1 实为 1M 而表写 128K、kimi-k2 表写 256K 实为 131072）。
+
+**实现**（App-only，插件/协议/DB 零改动）：
+
+| 模块 | 内容 |
+|---|---|
+| `ModelMetaClient` | OpenRouter 公开目录 `GET https://openrouter.ai/api/v1/models`（免 Key）；解析 `context_length` + `supported_parameters`（`reasoning`/`include_reasoning`/`thinking` → 支持推理）；跳过 `~` 限速变体、剥离 `:batch` 变体后去重；内存缓存 6h（失败保留旧缓存）；连接 5s/读 8s；**任何失败静默降级（空目录），不阻塞获取列表主流程；不出站任何 Key/用户数据** |
+| `ModelMetaResolver` | 纯 JVM 匹配合并：目录 id 末段精确(100)>前缀(80，剩余段须 `.` `-` `_`/数字开头，防 `gpt-4`→`gpt-4o` 误配)>后缀(70)；同分取 id 字典序最小；上下文降级链=**供应商真值(Gemini `inputTokenLimit`)>聚合 `context_length`>预置表**；思考=名字启发式（高/中保持）→目录标记推理且启发式关闭→中 |
+| `ModelListClient` | `Result` 携带 `FetchedModel(id, contextTokens, thinkingLevel)`；Gemini 读 `inputTokenLimit` |
+| ViewModel/UI | 「获取模型列表」并行拉取供应商列表+聚合目录后合并（async/await）；勾选预填用合并结果，回落 `ModelPresets`；`AppContainer` 持有 `modelMetaClient` 单例 |
+| 预置表校正 | deepseek 64K→128K、gpt-4.1 128K→1M（作为聚合不可达时的兜底） |
+
+**自动化**：App 单测 **257→277**（`ModelMetaTest` +20：目录解析/变体过滤/软失败/缓存、匹配精确/版本前缀/松前缀拒绝/后缀/确定性 tie-break、合并降级链/思考提升/顺序保持；`ModelListClientTest` 改断言 +Gemini inputTokenLimit）；harness 82/82（插件零改动）；e2e 36/36（1.6.1 覆盖安装后复跑）。
+
+**真机验证（设备 8d70e509，App 1.6.1，Mock 返回真实模型名）**：
+- `deepseek-chat` → **160K**·关闭（聚合精确命中 `deepseek/deepseek-chat` ctx=163840；1.6.0 会错填 128K）
+- `kimi-k2` → **128K**·关闭（聚合精确命中 `moonshotai/kimi-k2` ctx=131072；1.6.0 预置表错填 256K）
+- `deepseek-reasoner` → 128K·高（目录无精确条目 → 预置表回落 + 名字启发式；降级路径 ✓）
+- `text-embedding-mock` 被过滤 ✓
+- **真实供应商交叉验证**：用户本人随后在设备上以百度千帆（qianfan.baidubce.com v2 兼容端点）拉取并保存 `deepseek-v4.1-flash`，预填上下文 **1048576（1M）** 与 OpenRouter 目录一致（`deepseek-v4.1-flash` 前缀命中 `-1017` 变体）——聚合链路对真实第三方端点生效；该配置为用户数据，保留未动。
+
+**e2e 副作用实录（重要规程）**：`tools/e2e_test.py` 经 `/v1/debug/settings` **整体替换** settings_json——会一并清掉 `modelProfiles`（含用户配置）并改写 triggers。本轮（App 1.6.1）复跑 e2e 36/36 后已恢复 whitelist/owner_wxid/provider，但**用户本人添加的千帆配置被清除且无法复原**（debug state 中 apiKey 仅掩码）。**规程（不可省略）：跑 e2e 前先备份设备 settings_json（`adb shell run-as com.wechatai.app cat shared_prefs/wechatai_settings.xml > 备份文件`），跑完用备份整体恢复再按需改 triggers**。
+
+**红线核对**：插件零改动；协议/DB schema 未变；聚合源只 GET 公开目录、不带 Key/用户数据；失败静默降级不阻塞主流程；无 Key/token 落仓库。
+
+
+### 18.2 思考档位接入请求链路（2026-11-28，App 1.7.0）
+
+**背景**：§18.1 后思考等级仍只是配置元信息（不随请求发送）；且聚合目录只返回「是否支持思考」布尔，不区分 low/medium/high/xhigh/max 档位。用户确认做完整方案（枚举+档位表+接入请求）。
+
+**实现**（App-only，插件/协议/DB 零改动）：
+
+| 模块 | 内容 |
+|---|---|
+| `ThinkingLevel` | 枚举扩展：off/low/medium/high/**xhigh/max**（中文 关/低/中/高/超高/最大）+ rank 序 |
+| ~~`ReasoningTiers`~~（**1.7.2 移除**） | 1.7.0/1.7.1 的家族档位表与参数映射（EFFORT_OPENAI/DEEPSEEK_EFFORT/BUDGET_ANTHROPIC/BUDGET_GEMINI/GLM_SWITCH/QWEN_BUDGET/NONE + clamp）**按用户要求整体移除**，改为直传语义 |
+| 请求链路 | `ProviderConfig.thinkingLevel`（激活时从勾选条目同步，旧数据 ""）→ `AgentEngine` 两处主链路 `LlmRequest.reasoningLevel` → **OpenAI 兼容客户端原样 `reasoning_effort`（off/空不发送；1.7.2 移除家族改写）**；**Anthropic/Gemini 原生端点不注入**（档位仅对 OpenAI 兼容端点生效）；「测试连接」同样携带档位。视觉描述/巩固/反思请求不携带（保持现状） |
+| UI | 修改窗口对**全部模型统一渲染六档**（关/低/中/高/超高/最大，1.7.2 直传语义）；列表副标题中文档位 |
+| 回归红线 | **reasoningLevel 为空（旧数据）或 off 时请求体与改造前完全一致**——`LlmReasoningTest` 逐字段锁定（无 reasoning_effort/thinking/enable_thinking/thinkingConfig） |
+
+**自动化**：App 单测 **277→300→301→284→291→292→282→283**（1.7.2 直传简化：删除家族档位表 `ReasoningTiersTest`，`LlmReasoningTest` 重写为直传断言 6 项（五模型×五档原样透传/off 不发送/旧数据字段集回归/无家族改写/Anthropic+Gemini 原生端点不注入），`ModelMetaTest` 改为不收敛断言；`ModelMetaTest` 修正 clamp 语义断言并补按接口格式收敛 1 项）；harness 82/82（插件零改动）。
+
+**真机验证（设备 8d70e509，App 1.7.0，Mock 1.7.0 含 gemini `:generateContent` 端点与多家族模型名）**：
+- provider=model=gpt-5、thinkingLevel=high → 注入真实事件 → mock 请求日志请求体含 **`"reasoning_effort": "high"`**，无 GLM/Qwen 字段（端到端：配置→激活→引擎→客户端→HTTP）
+- thinkingLevel=off → 请求体 keys 仅 `max_tokens/messages/model/stream/temperature`，**无任何 reasoning 字段**（回归红线 ✓）
+- **DeepSeek 家族修正（App 1.7.1）**：provider=model=deepseek-v4.1-flash → 注入事件 → mock 请求日志 **reasoning_effort 序列 ['low', 'max']**（low/max 两档端到端 ✓；off 不发送、medium→clamp high 由单测锁定）
+- **直传简化（App 1.7.2）**：`glm-4.6`+超高 → 请求体 **`"reasoning_effort": "xhigh"`** 原样透传（1.7.1 会改写为 thinking.type，1.7.2 起不再改写）；`deepseek-v4.1-flash`+低 → `"reasoning_effort": "low"`；均无 thinking/enable_thinking 家族字段；off/空回归不变
+- **档位探测（App 1.7.3/1.7.4）→ 已撤销（1.7.5）**：探测+对照组机制（1.7.3 逐档 HTTP 探测、1.7.4 对照组假档位防「静默忽略」虚报）按用户要求于 1.7.5 整体撤销，改为思考参数自主配置（见下）
+- **思考参数自主配置（App 1.7.5；1.7.6 thinking 加 disabled）**：修改窗口 = ①`thinking` 参数三态选择（不添加/enabled/disabled，请求体 `thinking: {"type": <值>}`，对应 GLM 等）；②`reasoning_effort` 参数开关 + 取值输入（快选 off/low/medium/high/xhigh/max、可手输任意值，请求体原样直传）；两参数独立、按模型条目保存、激活同步、默认都不添加 → 请求体与无思考参数完全一致；旧字段自动迁移（thinkingLevel 非 off → reasoningEffort；thinkingEnabled=true → thinkingParam=enabled）。真机：deepseek-v4.1-flash + thinkingParam=disabled + effort=low → mock 请求体含 **`thinking: {type:disabled}` 与 `reasoning_effort: "low"`**；默认态两字段均无（回归 ✓）（对照组 200 → 不枚举）
+- 设备现场已恢复（provider=MockLLM/mock-model、thinkingLevel 空、whitelist/owner/token 原样）
+
+**红线核对**：插件零改动；协议/DB schema 未变；默认档请求体字节不变（单测锁定）；档位/预算映射集中在 ReasoningTiers；无 Key/token 落仓库。

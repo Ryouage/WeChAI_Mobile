@@ -1,6 +1,6 @@
-# WeChatAI 项目交接文档（Phase C4.2/C4.4 已交付：媒体落库 DB v2 + 历史媒体重识别；C2 暂停）
+# WeChatAI 项目交接文档（模型页改版已交付：语言模型配置库 UI；Phase C4.2/C4.4：媒体落库 DB v2 + 历史媒体重识别；C2 暂停）
 
-> 版本：**2026-11-28**（Phase A/B/C1/C3/C4.1/C4.3/C4.2/C4.4 已完成并真机验收；C2 经 0 号实验后暂停；**2026-11-27 代码审查的 P1/P2 修复 + P3-1/P3-2 已交付（§17.1~§17.14）；审查遗留补齐（测试缺口 5 项 + 文档不一致 2 项 + P3-8）已完成（App 1.5.6，docs/06 §17.15）**；App 1.5.6 / 插件 1.3.4；本文件为下一阶段交接）
+> 版本：**2026-11-28**（Phase A/B/C1/C3/C4.1/C4.3/C4.2/C4.4 已完成并真机验收；C2 经 0 号实验后暂停；**2026-11-27 代码审查的 P1/P2 修复 + P3-1/P3-2 已交付（§17.1~§17.14）；审查遗留补齐已完成（App 1.5.6，docs/06 §17.15）**；**2026-11-28 模型页改版（语言模型配置库 UI + 聚合元数据预填 + 思考参数自主配置（thinking enabled/disabled / reasoning_effort 直传），用户 UI/操作逻辑任务 1）已交付并真机验证（App 1.7.6，docs/06 §18/§18.1/§18.2）**；App 1.7.6 / 插件 1.3.4；本文件为下一阶段交接）
 > 用途：新会话开发者 + 代码审查 agent 的**唯一入口文档**。先读完本文，再按 §1.2「必读文件」清单定点阅读；**不要遍历整个仓库**。
 > **新会话开场提示词**：① 继续开发/接手 → 直接读本文（§9 检查清单 + §7.2 方向）；② **完整代码审查 → 用 `docs/prompts/code-review.md`**（整段复制给新对话，审查入口见 §10）。C2 的 0 号实验与 C4 全部 4 项已完成；C2 暂停结论见 §5.7/§7.2；release 暂缓。历史提示词 `docs/prompts/phase-c2-c4-dev.md`、`docs/prompts/phase-b-dev.md` 仅作参考。
 > 本文之外不需要读的材料：`app/build/`（构建产物）、`.gradle/`、`.kotlin/`、`toolchain/`、`reports/`（历史截图，gitignored）、`research/`、工作区根目录点文件。Phase A 时代的旧交接 `HANDOFF.md` 已删除（2026-11-28，其内容与原始需求记录见 git 历史 `d223e7a`）。
@@ -38,17 +38,19 @@
 2. **C4.4 历史媒体重识别**：`AgentEngine.reanalyzeMedia(talker?, limit, settings, force)` 读取 `messagesWithMedia` → 文件仍在则走视觉链路（复用 C4.1 缓存；force 时强制重识别并覆盖）→ 返回 scanned/processed/cache_hits/api_calls/failures/missing；不触发主模型回复、不写 L1/L2。debug 路由：`GET /v1/debug/media/history`、`POST /v1/debug/media/reanalyze`（仅 debug）。
 3. **C2 暂停**（同上，结论见 §5.7）。
 
-**验收**：App JVM 单测 **233/233**（C4.1 112 + C4.2/C4.4 新增 12 + P1/P2 修复新增 45 + 测试缺口补齐新增 21 + P1-3 备份加固新增 7 + P2-3 媒体边界新增 7 + P2-4 记忆开关新增 15 + P2-8 慢请求保护新增 8 + 审查遗留补齐新增 6）、插件 harness **82/82**（67 + 大响应回归 4 + 文件名清洗 5 + 过期媒体清理 4 + 解码 >700KB 媒体拒绝 2）、真机 e2e **36/36**（2026-11-28 复跑，含新增 C3/C4 debug 路由 3 项）、C4.1/C4.3 与 C4.2/C4.4 真机验证通过（C4.2：v1 库 99 条消息迁移后 12 列不丢数据；C4.4：history/reanalyze 命中缓存、force 调 API、重启持久，证据见 §5.6/§5.8）。
+**模型页改版（2026-11-28，任务 1）**：语言模型第一级=已保存配置列表（`供应商备注_模型备注`）+添加/编辑；二级页=接口格式选项框/API Key/Base URL/供应商备注/获取模型列表（OpenAI/Anthropic/Gemini 三格式按 Key+URL 拉取）+勾选+上下文与思考等级预填预置数据（可改，修改窗口）；「设为使用」同步写入 `settings.provider`（引擎零改动）；`/v1/debug/state` 新增掩码 `modelProfiles[].apiKey`。详见 docs/06 §18。
 
-**版本**：App **1.5.6**（versionCode 14，debug，minSdk 26 / targetSdk 34；P1/P2 修复 + 测试加固 + P1-3 备份加固 + P2-4 记忆开关 + P2-8 慢请求保护 + P3-8 部署版本读 assets info.prop，协议/DB schema 未变）/ 插件 **1.3.4**（构建标记 `p32-prune`，P3-1 文件名清洗 + P3-2 过期媒体清理）/ 桥接协议 **v1**（Phase B/C1/C3 新增字段全部可选，C4 系列未新增字段，向后兼容）。
+**验收**：App JVM 单测 **283/283**（模型页改版 +24：ModelProfilesTest 12 + ModelListClientTest 11 + SettingsRedactionTest +1；聚合元数据 ModelMetaTest +19；思考参数 LlmReasoningTest 8 + 迁移 1；此前 C4.1 112 + C4.2/C4.4 新增 12 + P1/P2 修复新增 45 + 测试缺口补齐新增 21 + P1-3 备份加固新增 7 + P2-3 媒体边界新增 7 + P2-4 记忆开关新增 15 + P2-8 慢请求保护新增 8 + 审查遗留补齐新增 6）、插件 harness **82/82**（67 + 大响应回归 4 + 文件名清洗 5 + 过期媒体清理 4 + 解码 >700KB 媒体拒绝 2）、真机 e2e **36/36**（2026-11-28 复跑，App 1.6.1 覆盖安装后）、C4.1/C4.3 与 C4.2/C4.4 真机验证通过（C4.2：v1 库 99 条消息迁移后 12 列不丢数据；C4.4：history/reanalyze 命中缓存、force 调 API、重启持久，证据见 §5.6/§5.8）。
+
+**版本**：App **1.7.6**（versionCode 23，debug，minSdk 26 / targetSdk 34；模型页改版 + 聚合元数据预填 + **思考参数自主配置（thinking 参数取值 enabled/disabled 可选，1.7.6 加 disabled）** + 审查遗留补齐，协议/DB schema 未变）/ 插件 **1.3.4**（构建标记 `p32-prune`，P3-1 文件名清洗 + P3-2 过期媒体清理）/ 桥接协议 **v1**（Phase B/C1/C3 新增字段全部可选，C4 系列未新增字段，向后兼容）。
 
 ### 0.1 交接速览（新会话先看这一节）
 
-- **交付状态**：Phase A / B（图片传输+视觉）/ C1（表情包语义）/ C3（AI 主动重发媒体）/ C4.1（视觉描述缓存）/ C4.3（成本/延迟统计）/ **C4.2（媒体落库 DB v2）/ C4.4（历史媒体重识别）** 全部完成并真机验证；**C2（wxgf 原图解码）经 0 号实验后暂停**；**2026-11-27 代码审查 P1/P2 修复已完成（§17.1~§17.5）+ P3-1/P3-2 插件加固（1.3.3/1.3.4，§17.13/§17.14）+ 审查遗留补齐（测试缺口 5 项 + 文档不一致 2 项 + P3-8，App 1.5.6，§17.15）**；App 1.5.6 + 插件 1.3.4，sha256 见 §3；自动化基线 **233/82**（§5）。
-- **下一阶段任务**：C4 四项已全部交付；剩余方向 = 语音 ASR、文件文本提取（§7.2 第 3/4 条）；C2 若要做需先设计「原图回补」机制（插件后续事件/idle tick 发现原图→可选补充事件→App 静默升级缓存），否则保持暂停；**release 打包暂缓（用户明确）**。
-- **设备与环境现状**：设备 8d70e509 在线（锁屏状态新会话仍需确认解锁）；App 已为 **1.5.6**（2026-11-28 e2e 覆盖安装，`/v1/ping` 返回 version=1.5.6）；App 配置 = **Mock LLM（127.0.0.1:19090/v1，apiKey=test-key）+ 视觉未配置**（e2e 下发，随后已把**触发白名单恢复为仅 `wxid_lj6mn43zqmhi29`**、owner_wxid 置空回退 DB 真实登录账号）；**无真实 API Key**；插件 trace 默认关闭；PC 上的 Mock LLM 服务随会话结束已停止，`adb forward/reverse` 已清理，新会话需自行启动 mock 并重建端口映射。
+- **交付状态**：Phase A / B（图片传输+视觉）/ C1（表情包语义）/ C3（AI 主动重发媒体）/ C4.1（视觉描述缓存）/ C4.3（成本/延迟统计）/ **C4.2（媒体落库 DB v2）/ C4.4（历史媒体重识别）** 全部完成并真机验证；**模型页改版（语言模型配置库 UI）已交付并真机验证（App 1.7.6，docs/06 §18/§18.1/§18.2）**；**C2（wxgf 原图解码）经 0 号实验后暂停**；**2026-11-27 代码审查 P1/P2 修复已完成（§17.1~§17.5）+ P3-1/P3-2 插件加固（1.3.3/1.3.4，§17.13/§17.14）+ 审查遗留补齐（测试缺口 5 项 + 文档不一致 2 项 + P3-8，App 1.5.6，§17.15）**；App 1.7.6 + 插件 1.3.4，sha256 见 §3；自动化基线 **283/82**（§5）。
+- **下一阶段任务**：UI 与操作逻辑的修改与完善（进行中，任务 1 模型页改版已交付，含聚合元数据预填 + 思考档位接入请求）；剩余方向 = 语音 ASR、文件文本提取（§7.2 第 3/4 条）；C2 若要做需先设计「原图回补」机制（插件后续事件/idle tick 发现原图→可选补充事件→App 静默升级缓存），否则保持暂停；**release 打包暂缓（用户明确）**。
+- **设备与环境现状**：设备 8d70e509 在线（锁屏状态新会话仍需确认解锁）；App 已为 **1.7.6**（2026-11-28 disabled 选项真机验证 + 覆盖安装，`/v1/ping` 返回 version=1.7.6）；App 配置 = **Mock LLM（127.0.0.1:19090/v1，name=MockLLM，model=mock-model，apiKey=test-key，thinkingLevel 空）+ 视觉未配置 + modelProfiles 空**；白名单 `wxid_lj6mn43zqmhi29`、owner_wxid 空、IME 已还原。**注意：§18.1 记录的用户千帆配置已被本轮 e2e 复跑清除（e2e 整体替换 settings；详见 docs/06 §18.1 事故记录），需用户重填**；**无真实 API Key**；插件 trace 默认关闭；PC 上的 Mock LLM 服务随会话结束已停止，`adb forward/reverse` 已清理，新会话需自行启动 mock 并重建端口映射。
 - **红线**：① 已交付的 B1/B2/C1/C3/C4.1/C4.3/C4.2/C4.4 不重做；② 插件禁止调 WA `downloadImg`、禁止新增线程/定时器，改插件必须升 version+改 main.java+重推+重启微信（C4 系列与审查遗留补齐均**未改插件**，插件仍 1.3.4）；③ `Http.java` 大响应分块读取不得回退逐字符读；④ 协议新增字段必须可选、protocol 保持 1、文本链路不回归（C4 系列未新增协议字段）；⑤ 任何 Key/token 不落仓库/文档/日志/截图/提交；⑥ C4 缓存/DB 约束：只缓存成功且非空描述、失败不缓存、换 provider/model/BaseURL 必须失效、统计只放内存；DB 当前为 **v2**（v1→v2 只 ADD COLUMN，禁止破坏性回退；`onDowngrade` 保留数据）；媒体**字节不落库**（messages 只存 msg_type/media_path/media_md5）。
-- **第一小时建议顺序**：读本文 → `git status`/基线 233/82 → 恢复环境（adb/mock/桥接/ping）→ 输出「阅读清单+计划+风险」等用户确认 → 按 §7.2 推进（默认语音 ASR/文件文本提取或用户指定任务）。
+- **第一小时建议顺序**：读本文 → `git status`/基线 257/82 → 恢复环境（adb/mock/桥接/ping）→ 输出「阅读清单+计划+风险」等用户确认 → 按 §7.2 推进（默认语音 ASR/文件文本提取或用户指定任务）。
 
 ---
 
@@ -109,7 +111,14 @@
 34. `app/src/main/java/com/wechatai/app/data/DbMigrations.kt`（**C4.2 新增：DB 版本 + v1→v2 迁移 SQL 清单（纯 JVM 契约）**）
 35. `app/src/test/java/com/wechatai/app/core/MediaPersistenceTest.kt`（**C4.2 新增：6 项——StoredMessage 默认/内存 store 往返/messagesWithMedia 过滤排序/limit/迁移 SQL 契约/幂等**）
 36. `app/src/main/java/com/wechatai/app/core/memory/AgentStore.kt` + `InMemoryAgentStore.kt`（**C4.2：`messagesWithMedia(talker?, limit)` 查询（接口默认空实现，SQLite/内存均实现）**）
-37. `docs/prompts/code-review.md`（**完整代码审查提示词（新对话入口，见 §10）**）
+37. `app/src/main/java/com/wechatai/app/core/config/ModelProfiles.kt`（**2026-11-28 模型页改版新增：ModelProviderProfile/ModelProfileEntry/ThinkingLevel/ModelPresets（预置上下文与思考等级启发式）；`AppSettings.modelProfiles` 存储**）
+38. `app/src/main/java/com/wechatai/app/core/llm/ModelListClient.kt`（**模型页改版新增：三接口格式拉模型列表 + 非对话模型过滤；1.6.1 起 Result 携带 FetchedModel、Gemini 读 inputTokenLimit**）
+39. `app/src/main/java/com/wechatai/app/ui/ModelScreen.kt`（**模型页改版重写第一级：配置列表（供应商备注_模型备注）+设为使用+添加；生成参数/视觉卡片保留**）
+40. `app/src/main/java/com/wechatai/app/ui/ModelEditScreen.kt`（**模型页改版新增二级页：格式/Key/URL/备注/获取模型列表/勾选/修改窗口/删除**）
+41a. `app/src/main/java/com/wechatai/app/core/llm/ModelMetaClient.kt`（**聚合目录源（OpenRouter 公开目录，免 Key，内存缓存 6h，失败静默降级）**）
+41b. `app/src/main/java/com/wechatai/app/core/llm/ModelMetaResolver.kt`（**匹配算法：目录 id 末段精确>前缀（剩余段须 `.-_`/数字）>后缀；上下文降级链=供应商真值>聚合>预置表；思考=供应商侧>名字启发式>目录推理标志，按接口格式/家族收敛**）
+41. `app/src/main/java/com/wechatai/app/core/config/SettingsRedaction.kt`（**五组密钥掩码：新增 modelProfiles[].apiKey**）
+42. `docs/prompts/code-review.md`（**完整代码审查提示词（新对话入口，见 §10）**）
 
 ### 1.3 App 其余文件的职责（无需全读）
 
@@ -218,20 +227,20 @@ App(com.wechatai.app, FGS 常驻)
 - Python：`D:/Python/python.exe`（或 `python`）
 - adb 已加入 PATH；目标设备序列号 `8d70e509`（USB；**设备有锁屏密码，真机操作前确认已解锁**）
 - 目标机：OnePlus PJZ110 / Android 17 (SDK 37) / KernelSU + Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7.r1499.4dcd678
-- App 包名：`com.wechatai.app`；**App 1.5.6（versionCode 14，targetSdk 34，minSdk 26，debug；DB v2）**
-- 插件目录：`/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`；**插件 1.3.2**（C4 系列未改插件）
+- App 包名：`com.wechatai.app`；**App 1.7.6（versionCode 23，targetSdk 34，minSdk 26，debug；DB v2）**
+- 插件目录：`/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`；**插件 1.3.4**（C4/模型页改版未改插件）
 - 交付物与 sha256：
-  - `dist/WeChatAI-App-1.5.6-debug.apk` = `ccf3cffb59d26bfaae156aadad22d1598e34b19081cf4825949b8aba3dad55b0`（当前交付；1.5.5 = `7cc7f018…`、1.5.4 = `35fb3718…`、1.5.3 = `dd36d15e…`、1.5.2 = `d01e2a7f…`、1.5.1 = `bb79d17f…`、1.5.0 = `23767af7…` 保留为历史）
+  - `dist/WeChatAI-App-1.7.6-debug.apk` = `2491adec3a2bfd8a8d05ee4ae41359b747c55133693da95565bb2f8f66e2573f`（当前交付。**1.6.0~1.7.5 为同轮迭代的中间版本，已按用户要求清理、未保留**；1.5.6 = `ccf3cffb…`、1.5.5 = `7cc7f018…`、1.5.4 = `35fb3718…`、1.5.3 = `dd36d15e…`、1.5.2 = `d01e2a7f…`、1.5.1 = `bb79d17f…`、1.5.0 = `23767af7…` 保留为历史）
   - `dist/WeChatAI-Plugin-1.3.4.zip` = `787fb647ec6cc5346953a636ee046a674ac22054c7bf50a3c232b55b4023d493`（P3-1 + P3-2；1.3.3/1.3.2 保留为历史）
-  - 历史产物保留：App 1.0.1 / 1.1.0 / 1.1.1 / 1.2.0 / 1.3.0 / 1.4.0 / 1.5.0，插件 1.0.8 / 1.1.2 / 1.2.3（Phase A/B/C1/C3/C4.1/C4.3 验收见 `docs/06-testing.md` §10/§11/§12/§13/§14）
-  - 插件的 1.2.1 / 1.2.2（C1）、1.3.0 / 1.3.1（C3）为开发中间版本（未保留独立 zip）；**最终交付为 App 1.5.6 + 插件 1.3.4**，App 1.5.6 APK 的 assets 内置插件副本为 **1.3.4**（与 `dist/WeChatAI-Plugin-1.3.4.zip` 一致；P3-8 起插件部署的 VERSION 文件与导出 zip 名都读取该副本的 info.prop，读不到回退 `unknown`）
+  - 历史产物保留：App 1.0.1 / 1.1.0 / 1.1.1 / 1.2.0 / 1.3.0 / 1.4.0 / 1.5.0 / 1.5.1 / 1.5.2 / 1.5.3 / 1.5.4 / 1.5.5 / 1.5.6，插件 1.0.8 / 1.1.2 / 1.2.3 / 1.3.2 / 1.3.3（Phase A/B/C1/C3/C4.1/C4.3 验收见 `docs/06-testing.md` §10/§11/§12/§13/§14）
+  - 插件的 1.2.1 / 1.2.2（C1）、1.3.0 / 1.3.1（C3）为开发中间版本（未保留独立 zip）；**最终交付为 App 1.7.6 + 插件 1.3.4**，App 1.7.6 APK 的 assets 内置插件副本为 **1.3.4**（与 `dist/WeChatAI-Plugin-1.3.4.zip` 一致；P3-8 起插件部署的 VERSION 文件与导出 zip 名都读取该副本的 info.prop，读不到回退 `unknown`）
 
 构建 + 单测 + 打包（等价 resume.sh）：
 ```bash
 cd D:/WeChatAI_Mobile
 export JAVA_HOME='C:/Program Files/HBuilderX.4.76.2025082103/HBuilderX/plugins/amazon-corretto'
 export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
-./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon   # App 单测 233 项应全绿（构建会 preBuild 同步插件 assets）
+./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon   # App 单测 283 项应全绿（构建会 preBuild 同步插件 assets）
 python tools/build_plugin.py                                      # 生成 dist/WeChatAI-Plugin-<version>.zip
 ```
 
@@ -244,7 +253,7 @@ bash test/plugin-harness/run.sh real 18765 <token>    # 真实 App 桥接（可�
 真机部署：
 ```bash
 bash tools/check_target.sh        # 只读检查（PASS/WARN/FAIL）
-bash tools/install_on_target.sh   # 安装 App 1.5.6 + 推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.5.6-debug.apk；失败按 docs/03 手动）
+bash tools/install_on_target.sh   # 安装 App 1.7.6 + 推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.7.6-debug.apk；失败按 docs/03 手动；**注意：脚本内 MSYS_NO_PATHCONV=1 会吞路径转换，Windows 下用 APK="D:/..." 绝对路径传参**）
 ```
 
 **插件更新（关键坑，实测多次踩中）**：
@@ -279,7 +288,7 @@ adb reverse tcp:19090 tcp:19090
 ```
 真机 E2E（需要 App 已安装、adb forward、mock）：
 ```bash
-python tools/e2e_test.py     # 36 项有效断言（2026-11-28 真机复跑 **36/36**，含 §17.15 新增 3 项 C3/C4 debug 路由 check；含插件↔App 集成；视觉/表情/重发断言由单测/harness/专项验收覆盖）
+python tools/e2e_test.py     # 36 项有效断言（2026-11-28 App 1.6.1 真机复跑 **36/36**；1.7.0 未改桥接/引擎行为面，参数注入由单测+mock 日志验证；**e2e 整体替换 settings_json：会清掉 modelProfiles（用户配置！）并改写 triggers——跑前必须备份 shared_prefs 的 settings_json，跑完恢复后再调 triggers**；`tools/mock_llm.py` 已含 `GET /v1/models` 供「获取模型列表」联调）
 ```
 
 日志：
@@ -373,7 +382,7 @@ python tools/e2e_test.py     # 36 项有效断言（2026-11-28 真机复跑 **36
 
 ## 5. Phase B/C1/C3/C4 真机验收证据（2026-11-25 / 11-26 / 11-27）
 
-自动化基线：Phase B 时 App **63/63**、插件 **54/54**；Phase C1 后 App **83/83**、插件 **59/59**；Phase C3 后 App **97/97**、插件 **67/67**；Phase C4.1/C4.3 后 App 112/112；**Phase C4.2/C4.4 后 App 124/124、插件 67/67**；**P1/P2 修复后 App 169/169、插件 67/67（插件零改动）**；补测试缺口第一批后 App 175/175、插件 71/71（§17.6）；第二批后 App 190/190、插件 71/71（§17.7）；P1-3 备份加固后 App 197/197、插件 71/71（§17.8）；P2-3 媒体边界后 App 204/204、插件 71/71（§17.9）；P2-4 记忆开关后 App 219/219、插件 71/71（§17.11）；P2-8 慢请求保护后 App 227/227、插件 71/71（§17.12）；P3-1 文件名清洗后 App 227/227、插件 76/76（§17.13）；P3-2 过期媒体清理后 App 227/227、插件 80/80（§17.14）；**审查遗留补齐后 App 233/233、插件 82/82、e2e 36/36（§17.15，2026-11-28；e2e 调用点 34→37/有效断言 33→36 已真机复跑）**（详见 `docs/06-testing.md` §2/§3/§12/§13/§14/§16/§17）。
+自动化基线：Phase B 时 App **63/63**、插件 **54/54**；Phase C1 后 App **83/83**、插件 **59/59**；Phase C3 后 App **97/97**、插件 **67/67**；Phase C4.1/C4.3 后 App 112/112；**Phase C4.2/C4.4 后 App 124/124、插件 67/67**；**P1/P2 修复后 App 169/169、插件 67/67（插件零改动）**；补测试缺口第一批后 App 175/175、插件 71/71（§17.6）；第二批后 App 190/190、插件 71/71（§17.7）；P1-3 备份加固后 App 197/197、插件 71/71（§17.8）；P2-3 媒体边界后 App 204/204、插件 71/71（§17.9）；P2-4 记忆开关后 App 219/219、插件 71/71（§17.11）；P2-8 慢请求保护后 App 227/227、插件 71/71（§17.12）；P3-1 文件名清洗后 App 227/227、插件 76/76（§17.13）；P3-2 过期媒体清理后 App 227/227、插件 80/80（§17.14）；审查遗留补齐后 App 233/233、插件 82/82、e2e 36/36（§17.15，2026-11-28）；**模型页改版后 App 257/257（§18）→ 聚合元数据补充后 App 277/277（§18.1，App 1.6.1）→ 思考档位接入请求 App 300/300（App 1.7.0）→ 家族修正 App 301/301（App 1.7.1）→ **直传简化 App 284/284（App 1.7.2）→ 档位探测/对照组 App 292/292（App 1.7.3/1.7.4）→ **思考参数自主配置 App 282/282（App 1.7.5）→ thinking 加 disabled 选项 App 283/283（§18.2，App 1.7.6）**、插件 82/82、e2e 36/36（2026-11-28 真机验证）**（详见 `docs/06-testing.md` §2/§3/§12/§13/§14/§16/§17/§18）。
 
 ### 5.1 B1 图片传输（2026-11-25 21:26 探针 + 21:44 验收）
 
@@ -616,6 +625,15 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 - 调试：`/v1/debug/logs`、`/v1/debug/state.media`（图片/表情包共用）、**`/v1/debug/state.vision`（C4.3）**、debug state 密钥掩码。
 - 测试：App **124**、harness **67**、Mock LLM 视觉模式（C1 复用）+ 重发意图模式（C3）、`MediaFetcherTest` SSRF 用例、`AgentEngineTest`/`CoreTest`/`PromptBuilderTest` C3 用例、**`VisionDescCacheTest` 8 项 + `AgentEngineTest` C4.1 6 项/C4.4 6 项 + `VisionDescriberTest` C4.3 1 项 + `MediaPersistenceTest` 6 项**。
 
+**模型页改版（2026-11-28，用户 UI/操作逻辑任务 1，已交付）**：
+- 数据：`ModelProviderProfile`/`ModelProfileEntry`（`AppSettings.modelProfiles`，settings_json 可选字段，旧 JSON 兼容）；`provider` 仍是「当前使用」权威配置，激活=拷贝（引擎/测试零改动）。
+- 拉列表：`ModelListClient`（OpenAI `{base}/models` Bearer；Anthropic `{base}/v1/models` x-api-key；Gemini `{base}/v1beta/models?key=` 仅 generateContent 且读 `inputTokenLimit` 真值；非对话模型过滤；失败不抛异常）。**元数据预填（1.6.1）：并行拉取 OpenRouter 公开目录（`ModelMetaClient`，免 Key、内存缓存 6h、失败静默降级），`ModelMetaResolver` 按目录 id 末段精确>前缀（剩余段须 `.-_`/数字开头）>后缀匹配；上下文=供应商真值(Gemini)>聚合>预置表，思考=名字启发式+目录推理标志（off→中）；预置表已校正（deepseek 128K、gpt-4.1 1M）**。
+- 预置：`ModelPresets` 按模型名启发式预填上下文（未命中 128K）与思考等级（reasoner/r1/o 系列/qwq→高，thinking/glm-4.5+/qwen3→中，其余关闭），修改窗口可改。
+- UI：第一级=配置列表（`供应商备注_模型备注` + 格式·上下文·思考副标题 + 设为使用/●使用中）+「＋添加配置」，生成参数卡片保留为全局、视觉卡片不动；二级页=格式选项框/Key/URL/备注/获取模型列表/勾选/修改窗口 AlertDialog/保存校验（URL+≥1 模型）/删除（确认弹窗）。
+- 安全：`SettingsRedaction` 五组掩码（新增 `modelProfiles[].apiKey`）。
+- **思考参数自主配置（1.7.5；1.7.6 thinking 加 disabled）**：`ModelProfileEntry`/`ProviderConfig` 携带 `thinkingParam`（"" = 不添加；enabled / disabled）+ `reasoningEffort`（reasoning_effort 取值，"" = 不添加）；激活同步到 provider → `LlmRequest.thinkingParam/reasoningEffort` → OpenAI 兼容客户端**原样直传两个参数（无家族逻辑/无探测/无预填）**；Anthropic/Gemini 原生端点不注入；修改窗口 = thinking 三态选择（不添加/enabled/disabled）+ effort 开关与取值输入（快选 off/low/medium/high/xhigh/max，可手输任意值）；旧字段自动迁移（thinkingLevel 非 off → reasoningEffort；thinkingEnabled=true → thinkingParam=enabled）；默认两者都不添加 → 请求体与无思考参数完全一致。
+- 测试：App 257（+24）、harness 82（插件零改动）、e2e 36/36；真机验证含断连错误路径、过滤 embedding、激活后真实事件回复、删除不影响 provider；**真机 UI 自动化注意：中文 IME 下 `input text` 不可靠、uiautomator dump 可能陈旧（docs/06 §18）**。
+
 ### 7.2 Phase C 后续建议（按优先级）
 
 **C4 四项（C4.1 描述缓存 / C4.2 媒体落库 DB v2 / C4.3 成本统计 / C4.4 历史媒体重识别）均已交付并真机验收；C2 暂停。** 后续方向：
@@ -657,6 +675,7 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 - **C4.3 统计边界**：只累计真实 API 调用（缓存命中单列 `cache_hits`，不计耗时/token）；统计只在内存（App 重启清零），debug 接口不输出描述全文/Key。
 - **C2 暂停约束**：不得按「原图在 `image2/<md5>/<md5>.jpg` 且事件处理时可读」的旧假设实现 C2；如需重启必须先完成「原图回补」数据通道设计并取得用户确认。
 - **kv 生命周期约束（P1-4，不可回退）**：`clearContactData` 必须删除该联系人的 `media_last_*`/`last_consolidated_*`/`mute_*`（键名 Kotlin 侧拼接、值参数绑定）；`seen_event_*` 保留 7 天、由引擎 24h 节流清理（不得改成每事件全表扫）；`vision_desc_*` 上限 500；阈值/前缀集中在 `KvRetention`，SQLite 与内存实现同口径。
+- **模型页改版约束（2026-11-28，不可回退）**：`AppSettings.provider` 仍是引擎唯一消费点（「设为使用」=拷贝 profile→provider，不得改成引擎直读 modelProfiles）；`modelProfiles[].apiKey` 必须过 `SettingsRedaction` 掩码（新增密钥字段必须登记）；图片消息 `image_url` 永不下载、SSRF 白名单等媒体红线不受本改版影响；保存校验（Base URL 非空 + ≥1 勾选模型）不得放宽；预置数据（ModelPresets）仅预填上下文、可被用户覆盖；**思考参数由用户自主配置（1.7.5；1.7.6 thinking 支持 enabled/disabled）：thinking/reasoning_effort 两参数原样直传、无任何家族/探测/档位逻辑；默认（都未启用）请求体字节不变（红线回归有单测锁定）；Anthropic/Gemini 原生端点不注入；聚合源只 GET OpenRouter 公开目录、不带任何 Key/用户数据，失败必须静默降级（不得阻塞「获取模型列表」）**。
 - **DB v2 迁移约束（C4.2）**：迁移只允许 `ALTER TABLE ADD COLUMN`（SQL 清单集中在 `DbMigrations` 并有纯 JVM 契约单测）；不得 DROP/重建表/删旧数据；`onDowngrade` 保留数据（1.5.0 起；≤1.4.0 旧版回装会因版本降级抛错）；媒体**字节不得写入 DB**（messages 只存 `msg_type/media_path/media_md5`）；v1 旧数据默认 text/NULL，不得回填猜测。
 - **历史重识别约束（C4.4）**：只处理 `messagesWithMedia` 且文件仍存在者；不触发主模型回复、不写 L1/L2；`force=true` 才绕过 C4.1 缓存；一次 limit ≤20；视觉未配置返回 400；文件缺失计 `missing` 不报错。
 
@@ -664,13 +683,13 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 
 ## 8. 交付状态与工作区
 
-- 交付物：App **1.5.6**（debug，versionCode 14，DB v2）/ 插件 **1.3.4**（审查遗留补齐后；G6/P3-8 改 App 侧，插件零改动），sha256 见 §3。
-- 文档已同步：`docs/02`（协议 v1 未变；C4 系列与 P1/P2 修复均无协议变化）、`docs/03`（App 1.5.6 安装/新 sha256/P3-8 说明/DB v2 迁移提示/C4.2/C4.4 debug 接口/FAQ）、`docs/04`（§2 L0 媒体元信息、§6 数据管理 DB v2、§7 新增 C4.2/C4.4）、`docs/06`（**233/82**、§14 C4.1/C4.3、§15 C2 结论、§16 C4.2/C4.4 验收、**§17.15 审查遗留补齐记录**）、`docs/07`（§4.1 原图修正/C2 暂停、§4.4 视觉缓存、**§4.5 媒体落库/重识别限制**、§7 后续阶段）。`docs/prompts/phase-c2-c4-dev.md` 为历史任务提示词，当前状态以本文为准。
+- 交付物：App **1.7.6**（debug，versionCode 23，DB v2，模型页改版+聚合元数据+思考参数自主配置）/ 插件 **1.3.4**（未改插件），sha256 见 §3。
+- 文档已同步：`docs/02`（协议 v1 未变；C4 系列与 P1/P2 修复、模型页改版均无协议变化）、`docs/03`（App 1.7.0 安装/新 sha256/DB v2 迁移提示/C4.2/C4.4 debug 接口/FAQ）、`docs/04`（§2 L0 媒体元信息、§6 数据管理 DB v2、§7 新增 C4.2/C4.4）、`docs/06`（**283/82**、§14 C4.1/C4.3、§15 C2 结论、§16 C4.2/C4.4 验收、§17.15 审查遗留补齐记录、**§18 模型页改版验证记录 + §18.1 聚合元数据补充 + §18.2 思考参数自主配置**）、`docs/07`（§4.1 原图修正/C2 暂停、§4.4 视觉缓存、**§4.5 媒体落库/重识别限制**、§7 后续阶段）。`docs/prompts/phase-c2-c4-dev.md` 为历史任务提示词，当前状态以本文为准。
 - git：Phase C3：`95cd20c`、`84d73e0`、`23b1900`、`fe04eb5`、`4736a7c`；C4.1/C4.3：`9af4cc3`、`2bfe8eb`、`4a36bc3`；C4.2/C4.4：`c4067ab`（代码+单测）、`fe7337e`（文档+dist App 1.5.0）；交接/审查提示词：`4a9cccb`；**P1/P2 修复（2026-11-27 晚）：`961d41f`（P1-1 掩码）、`59cc599`（P1-2 重定向）、`89ce86a`（P1-4 kv）、`999e61d`（P2-1 去重前移）、`b8fa7a7`（P2-2 截断）、`dddf4d1`（P2-5 413）、`c95c85e`（P2-6 鉴权）、`ec5d5cf`（P2-7 唤醒）、`5fce868`（P3-9/P3-13）、`99abb67`（docs）、`a9af18e`（1.5.1 + dist APK）**；**审查遗留补齐（2026-11-28，§17.15）：`cf9cc80`（G1 e2e debug 路由）、`0480154`（G2 plugin_version）、`2bd9705`（G3 harness 解码超限）、`251f11b`（G4 桥接并发/慢客户端）、`d39baba`（G5 onDowngrade）、`e325638`（G6/P3-8 部署版本）+ 1.5.6/文档收尾 commit**（见 `git log --oneline`；新会话先 `git status` 确认工作区干净）。
 - **交付遗留（非阻塞，后续处理）**：
   1. App 1.5.6 APK 的 assets 内置插件副本为 **1.3.4**（与 `dist/WeChatAI-Plugin-1.3.4.zip` 一致；P3-8 起一键部署 VERSION 文件与导出 zip 名读 assets info.prop）；一键部署与 zip 部署一致；
   2. `tools/install_on_target.sh` 内置默认 `APK` 已指向 `dist/WeChatAI-App-1.5.6-debug.apk`（如装旧版本用 `APK=...` 覆盖）；
-  3. e2e 的 3 项新增 debug 路由 check 已真机复跑（2026-11-28 设备 8d70e509：**36/36**，见 docs/06 §17.15 G1）；本次 e2e 同时把设备 App 覆盖升级为 **1.5.6**（bridge /v1/ping 返回 version=1.5.6）；
+  3. e2e 36/36 真机复跑（App 1.6.1；1.7.0 未改桥接协议与引擎行为面）；`tools/install_on_target.sh` 默认 APK 已指向 1.7.0；**注意该脚本在 Windows Git Bash 下 `MSYS_NO_PATHCONV=1` 导致 `adb push`/`adb install` 收到 `/d/...` 路径会失败，用 `APK="D:/..." bash tools/install_on_target.sh` 传参**（本轮实测）；
   3. C1 的 `Service.java` 重复 helper 清理已完成（`564234d`）；C4 系列未改插件；
   4. C1/C3 真实模型/视觉 Key 复测均已完成，临时 Key 已从设备清除；C4 验收全用 Mock，无需真实 Key；
   5. 微信原图/DB 副本等验证样本已按用户要求清理（仓库外仅保留不含图片的分析脚本与实验记录；`D:/wcai_c2_samples/`）；
@@ -685,18 +704,18 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 1. `cd D:/WeChatAI_Mobile && git log --oneline -5 && git status`（确认改动范围，不要回滚他人未提交改动）
 2. 完整读本文；按 §1.2 定点读文件，先输出「阅读文件清单 + 计划 + 风险」再动手。
 3. `adb devices`（应看到 `8d70e509`；锁屏需请用户解锁）
-4. 自动化基线：`./gradlew :app:testDebugUnitTest --rerun-tasks`（应 **233/233**）；`bash test/plugin-harness/run.sh mock`（应 **82/82**）
-5. 桥接：`adb forward tcp:18765 tcp:18765` + 取 token + `/v1/ping`（engine=ready）；需要时确认 `/v1/debug/state.media`（图片/表情包共用 `last_*`）与 **`/v1/debug/state.vision`（C4.3：requests/cache_hits/api_calls/failures/latency_ms_total/prompt_tokens/completion_tokens）**。
-6. 插件：看 `plugin.log` 是否 `v1.3.4 已加载 · 构建 p32-prune` + 配置同步；改插件后按 §3 缓存坑重升版本重推（C4 系列/审查遗留补齐均未改插件）。
+4. 自动化基线：`./gradlew :app:testDebugUnitTest --rerun-tasks`（应 **283/283**）；`bash test/plugin-harness/run.sh mock`（应 **82/82**）
+5. 桥接：`adb forward tcp:18765 tcp:18765` + 取 token + `/v1/ping`（engine=ready，version=1.7.6）；需要时确认 `/v1/debug/state.media`、`/v1/debug/state.vision`（C4.3）与 `settings.modelProfiles`（模型页改版；apiKey 已掩码）。**`adb reverse tcp:19090 tcp:19090`（Mock 联调）在覆盖安装/重连后可能丢失，用前先 `adb reverse --list` 确认**。
+6. 插件：看 `plugin.log` 是否 `v1.3.4 已加载 · 构建 p32-prune` + 配置同步；改插件后按 §3 缓存坑重升版本重推（C4 系列/审查遗留补齐/模型页改版均未改插件）。
 7. Mock：需要时 `python tools/mock_llm.py 19090` + `adb reverse tcp:19090 tcp:19090`；视觉/表情包联调用其视觉模式（`/__stats.vision`），C3 重发用其重发意图模式；**C4.1 缓存验证：同 md5 媒体事件注入两次 → `/__stats.vision` 只增 1、`state.vision.cache_hits` 增 1，App 日志 `视觉描述缓存命中: …`**。
 8. 真机图片/表情包/视觉/重发/**描述缓存**验收按 `docs/06-testing.md` §5.2 第 14~21 步、§11、§12、§13、**§14**；C3/C4 可用 Mock 验证，真实主模型/视觉需要用户提供临时 Key（填入设备，不写文件）。
-9. **新会话入口**：继续开发读本文（§9 检查清单 + §7.2 方向）；**完整代码审查用 `docs/prompts/code-review.md`（整段复制给新对话，详见 §10）**。当前状态：C2 0 号实验已完成（结论：**C2 暂停**，§5.7 / docs/06 §15）；**C4 四项全部交付**（C4.1 描述缓存、C4.2 媒体落库 DB v2、C4.3 成本统计、C4.4 历史媒体重识别，验收见 §5.6/§5.8）。下一步方向：语音 ASR、文件文本提取（§7.2 第 1/2 条）或用户指定任务；**不要按旧假设重启 C2**（如需重启先做「原图回补」设计并取得用户确认）。先输出阅读文件清单与计划，再改代码；每阶段跑单测/harness/真机验证并同步 docs 与本文。改动 C3 相关必须复跑相关验收 + App 124/harness 67；改动 C4 缓存/DB 相关必须复跑 `VisionDescCacheTest`/`AgentEngineTest`/`MediaPersistenceTest` + 真机 `/__stats.vision` 与 `/v1/debug/media/*` 验证。
+9. **新会话入口**：继续开发读本文（§9 检查清单 + §7.2 方向）；**完整代码审查用 `docs/prompts/code-review.md`（整段复制给新对话，详见 §10）**。当前状态：C2 0 号实验已完成（结论：**C2 暂停**，§5.7 / docs/06 §15）；**C4 四项全部交付**（验收见 §5.6/§5.8）；**UI/操作逻辑修改进行中——任务 1「模型页改版（语言模型配置库）」已交付（App 1.7.6，docs/06 §18/§18.1/§18.2），后续任务待用户提出**。下一步方向：用户指定任务或语音 ASR/文件文本提取（§7.2 第 1/2 条）；**不要按旧假设重启 C2**（如需重启先做「原图回补」设计并取得用户确认）。先输出阅读文件清单与计划，再改代码；每阶段跑单测/harness/真机验证并同步 docs 与本文。改动模型页相关必须复跑 `ModelProfilesTest`/`ModelListClientTest`/`ModelMetaTest`/`LlmReasoningTest`/`SettingsRedactionTest` + 真机「获取模型列表/保存/设为使用/删除」流程；**改思考参数注入必须跑 mock 日志回归（off 档请求体无 reasoning 字段）**；改动 C3/C4 相关必须复跑对应验收（§9 第 4 条基线 257/82）。
 
 ---
 
 ## 10. 完整代码审查（新对话入口）
 
-对当前交付状态（App 1.5.6 / 插件 1.3.4 / 协议 v1 / DB v2 / 233+82 测试）做一次**只读、可执行**的完整代码审查时：
+对当前交付状态（App 1.7.6 / 插件 1.3.4 / 协议 v1 / DB v2 / 283+82 测试）做一次**只读、可执行**的完整代码审查时：
 
 1. 新开一个对话，把 **`docs/prompts/code-review.md` 的全文**作为第一条用户消息发送（文件内已包含：上下文预算规则、必读文件、12 个审查维度、可运行只读命令、报告格式与红线）。
 2. 审查者会先完整读本文，再按 §1.2 定点读代码；**不会修改源码**，只写 `reports/code-review-<日期>.md`（gitignored）并在聊天里给 10 行摘要。

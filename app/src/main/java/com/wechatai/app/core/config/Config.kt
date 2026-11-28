@@ -13,6 +13,11 @@ data class ProviderConfig(
     val temperature: Double = 0.8,
     val maxTokens: Int = 800,
     val timeoutMs: Long = 60_000L,
+    // 1.7.5：当前使用模型的思考参数（激活配置时同步；默认不添加任何参数——请求体与无思考参数一致）
+    /** thinking 参数取值；"" = 不添加该参数（enabled / disabled） */
+    val thinkingParam: String = "",
+    /** reasoning_effort 取值；"" = 不添加该参数 */
+    val reasoningEffort: String = "",
 ) {
     fun isConfigured(): Boolean = apiKey.isNotBlank() && model.isNotBlank() && baseUrl.isNotBlank()
 
@@ -20,6 +25,7 @@ data class ProviderConfig(
         put("type", type); put("name", name); put("baseUrl", baseUrl); put("apiKey", apiKey)
         put("model", model); put("temperature", temperature); put("maxTokens", maxTokens)
         put("timeoutMs", timeoutMs)
+        put("thinkingParam", thinkingParam); put("reasoningEffort", reasoningEffort)
     }
 
     companion object {
@@ -36,6 +42,9 @@ data class ProviderConfig(
             temperature = o.optDouble("temperature", 0.8),
             maxTokens = o.optInt("maxTokens", 800),
             timeoutMs = o.optLong("timeoutMs", 60_000L),
+            // 旧字段迁移：thinkingLevel 非 off 档位 → reasoningEffort
+            thinkingParam = o.optString("thinkingParam", if (o.optBoolean("thinkingEnabled", false)) "enabled" else ""),
+            reasoningEffort = o.optString("reasoningEffort", o.optString("thinkingLevel", "").takeUnless { it.isBlank() || it == "off" } ?: ""),
         )
 
         /** 常见提供商预设 */
@@ -220,6 +229,8 @@ data class AppSettings(
     val search: SearchConfig = SearchConfig(),
     val bridge: BridgeConfig = BridgeConfig(),
     val triggers: PluginTriggerConfig = PluginTriggerConfig(),
+    // 模型页改版（2026-11-28）：已保存的模型配置库；「当前使用」仍由 provider 承载（引擎零改动）
+    val modelProfiles: List<ModelProviderProfile> = emptyList(),
     val paused: Boolean = false,
     val setupCompleted: Boolean = false,
     val autoStart: Boolean = true,
@@ -228,6 +239,7 @@ data class AppSettings(
         put("provider", provider.toJson()); put("vision", vision.toJson())
         put("agent", agent.toJson()); put("tools", tools.toJson())
         put("search", search.toJson()); put("bridge", bridge.toJson()); put("triggers", triggers.toJson())
+        put("modelProfiles", JSONArray().apply { modelProfiles.forEach { put(it.toJson()) } })
         put("paused", paused); put("setupCompleted", setupCompleted); put("autoStart", autoStart)
     }
 
@@ -240,6 +252,9 @@ data class AppSettings(
             search = SearchConfig.fromJson(o.optJSONObject("search") ?: JSONObject()),
             bridge = BridgeConfig.fromJson(o.optJSONObject("bridge") ?: JSONObject()),
             triggers = PluginTriggerConfigJson.fromJson(o.optJSONObject("triggers") ?: JSONObject()),
+            modelProfiles = o.optJSONArray("modelProfiles")?.let { a ->
+                (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { ModelProviderProfile.fromJson(it) } }
+            } ?: emptyList(),
             paused = o.optBoolean("paused", false),
             setupCompleted = o.optBoolean("setupCompleted", false),
             autoStart = o.optBoolean("autoStart", true),

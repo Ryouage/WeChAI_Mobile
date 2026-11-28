@@ -29,6 +29,11 @@ data class LlmRequest(
     val system: String = "",
     val temperature: Double = 0.8,
     val maxTokens: Int = 800,
+    // 1.7.5：思考参数由用户自主配置（默认都不添加——请求体与无思考参数完全一致）
+    /** thinking 参数取值；"" = 不添加（enabled / disabled） */
+    val thinkingParam: String = "",
+    /** reasoning_effort 取值；"" = 不添加 */
+    val reasoningEffort: String = "",
 )
 
 data class LlmResponse(
@@ -136,6 +141,8 @@ class OpenAiCompatibleClient(
             put("temperature", req.temperature)
             put("max_tokens", req.maxTokens)
             put("stream", false)
+            if (req.thinkingParam.isNotBlank()) put("thinking", JSONObject().put("type", req.thinkingParam))
+            if (req.reasoningEffort.isNotBlank()) put("reasoning_effort", req.reasoningEffort)
         }
         val headers = mapOf("Authorization" to "Bearer ${provider.apiKey}", "Accept" to "application/json")
         val t0 = System.currentTimeMillis()
@@ -184,6 +191,7 @@ class OpenAiCompatibleClient(
         val base = provider.baseUrl.trim().trimEnd('/')
         return if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
     }
+
 }
 
 /** Anthropic Messages API */

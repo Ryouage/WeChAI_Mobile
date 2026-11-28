@@ -189,6 +189,18 @@ class Handler(BaseHTTPRequestHandler):
             with open(LOG_FILE, "a", encoding="utf-8") as f:
                 f.write(json.dumps({"path": self.path, "req": shrink(body), "resp_content": content, "vision": has_image_request(body)}, ensure_ascii=False) + "\n")
         if self.path.endswith("/chat/completions") or "/chat/completions" in self.path:
+            # 思考档位探测联调（1.7.3）：xhigh/max 返回 400，其余档位正常——
+            # 验证 App「检测后只渲染有效档位」（有效 = 关/低/中/高）
+            effort = body.get("reasoning_effort")
+            # 对照组假档位同样 400 → 模拟「会校验档位值」的供应商（探测结果可信）
+            if effort in ("xhigh", "max", "__wcai_probe_invalid__"):
+                data = json.dumps({"error": {"message": "unsupported reasoning effort: " + str(effort)}}, ensure_ascii=False).encode("utf-8")
+                self.send_response(400)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             resp = {
                 "id": "mock-chat",
                 "object": "chat.completion",
@@ -204,6 +216,12 @@ class Handler(BaseHTTPRequestHandler):
                 "content": [{"type": "text", "text": content}],
                 "usage": {"input_tokens": 100, "output_tokens": 50},
             }
+        elif ":generateContent" in self.path or "generateContent" in self.path:
+            # 思考档位验证（1.7.0）：Gemini generateContent 形状（含思考参数的请求体会被记录到日志文件）
+            resp = {
+                "candidates": [{"content": {"parts": [{"text": content}], "role": "model"}}],
+                "usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 50},
+            }
         else:
             resp = {"ok": True, "content": content}
         data = json.dumps(resp, ensure_ascii=False).encode("utf-8")
@@ -218,6 +236,42 @@ class Handler(BaseHTTPRequestHandler):
             data = json.dumps(stats, ensure_ascii=False).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+        elif "/models" in self.path:
+            # 模型页改版（2026-11-28）：模型列表联调。
+            # 1) 覆盖思考档位的各家族模型名（gpt-5 → reasoning_effort；claude → thinking budget；
+            #    gemini → thinkingConfig；qwen3 → enable_thinking；glm → thinking.type；deepseek → 模型级不发参数）；
+            # 2) text-embedding-* 用于验证客户端的非对话模型过滤；
+            # 3) Gemini 格式（/v1beta/models）返回 models[] 形状（name/inputTokenLimit/supportedGenerationMethods）。
+            ids = [
+                "deepseek-chat",
+                "deepseek-reasoner",
+                "kimi-k2",
+                "gpt-5",
+                "claude-sonnet-4.5",
+                "gemini-2.5-flash",
+                "qwen3-max",
+                "glm-4.6",
+                "text-embedding-mock",
+            ]
+            if "/v1beta/models" in self.path:
+                resp = {
+                    "models": [
+                        {
+                            "name": "models/" + i,
+                            "inputTokenLimit": 1048576,
+                            "supportedGenerationMethods": ["generateContent"],
+                        }
+                        for i in ids
+                    ]
+                }
+            else:
+                resp = {"object": "list", "data": [{"id": i, "object": "model"} for i in ids]}
+            data = json.dumps(resp, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)

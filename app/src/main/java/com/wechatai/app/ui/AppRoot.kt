@@ -68,6 +68,7 @@ fun AppRoot(viewModel: MainViewModel = viewModel()) {
         sub == "plugin" -> "插件部署"
         sub == "logs" -> "运行日志"
         sub == "contact" -> "联系人档案"
+        sub == "model_edit" -> if (subArg == ModelEditNav.NEW_PROFILE_ID) "添加模型配置" else "编辑模型配置"
         tab == "home" -> "WeChatAI"
         tab == "memory" -> "分层记忆"
         tab == "persona" -> "人格与关系"
@@ -126,6 +127,7 @@ fun AppRoot(viewModel: MainViewModel = viewModel()) {
                 "plugin" -> PluginScreen(viewModel)
                 "logs" -> LogsScreen(viewModel)
                 "contact" -> ContactDetailScreen(viewModel, subArg ?: "")
+                "model_edit" -> ModelEditScreen(viewModel, subArg ?: ModelEditNav.NEW_PROFILE_ID, onBack = { sub = null; subArg = null })
                 else -> when (tab) {
                     "home" -> HomeScreen(
                         viewModel,
@@ -136,7 +138,7 @@ fun AppRoot(viewModel: MainViewModel = viewModel()) {
                     )
                     "memory" -> MemoryScreen(viewModel, onOpenContact = { t -> subArg = t; sub = "contact" })
                     "persona" -> PersonaScreen(viewModel)
-                    "model" -> ModelScreen(viewModel)
+                    "model" -> ModelScreen(viewModel, onOpenEdit = { id -> subArg = id; sub = "model_edit" })
                     else -> SettingsScreen(viewModel, onOpenPlugin = { sub = "plugin" }, onOpenTools = { sub = "tools" }, onOpenLogs = { sub = "logs" })
                 }
             }

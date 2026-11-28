@@ -10,6 +10,7 @@ import com.wechatai.app.core.bridge.HttpResponseData
 import com.wechatai.app.core.bridge.LocalHttpServer
 import com.wechatai.app.core.bridge.RateLimiter
 import com.wechatai.app.core.config.AppSettings
+import com.wechatai.app.core.llm.ModelMetaClient
 import com.wechatai.app.core.llm.UrlConnectionTransport
 import com.wechatai.app.core.media.CachedMedia
 import com.wechatai.app.core.media.HttpMediaFetcher
@@ -79,6 +80,8 @@ class AppContainer(val context: Context) {
     val db = WeChatAiDb(context)
     val settings = SettingsRepository(context)
     val transport = UrlConnectionTransport()
+    // 模型页改版：聚合模型元数据源（OpenRouter 公开目录，内存缓存；失败静默降级预置表）
+    val modelMetaClient = ModelMetaClient(transport)
     // Phase B2：视觉模型（图片理解）；未配置时引擎自动回落 Phase A 占位提示词
     val visionDescriber = LlmVisionDescriber(transport)
     // C4.1：视觉描述缓存（复用 DB kv 表，不新增表；C4.2 起 DB 为 v2）

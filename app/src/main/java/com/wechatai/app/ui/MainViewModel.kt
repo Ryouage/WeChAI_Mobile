@@ -5,9 +5,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.wechatai.app.WeChatAiApp
 import com.wechatai.app.core.config.AppSettings
+import com.wechatai.app.core.config.ModelProviderProfile
+import com.wechatai.app.core.config.ProviderConfig
 import com.wechatai.app.core.llm.LlmClientFactory
 import com.wechatai.app.core.llm.LlmMessage
 import com.wechatai.app.core.llm.LlmRequest
+import com.wechatai.app.core.llm.ModelListClient
+import com.wechatai.app.core.llm.ModelMetaResolver
 import com.wechatai.app.core.media.LlmVisionDescriber
 import com.wechatai.app.core.memory.AgentStore
 import com.wechatai.app.core.memory.MemoryPolicy
@@ -22,6 +26,7 @@ import com.wechatai.app.core.model.ToolAudit
 import com.wechatai.app.deploy.PluginDeployer
 import com.wechatai.app.service.AgentService
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -34,6 +39,13 @@ import java.util.Locale
 data class SimMessage(val role: String, val text: String, val detail: String = "", val time: Long = System.currentTimeMillis())
 
 data class TestState(val testing: Boolean, val ok: Boolean? = null, val message: String = "")
+
+/** 模型页改版：模型列表拉取状态（添加/编辑页使用；models 为已合并聚合元数据的预填项） */
+data class ModelFetchState(
+    val loading: Boolean = false,
+    val models: List<ModelListClient.FetchedModel> = emptyList(),
+    val error: String? = null,
+)
 data class ContactDetailData(
     val talker: String,
     val attitude: ContactAttitude?,
@@ -74,6 +86,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val simulatorMessages: StateFlow<List<SimMessage>> = _simulatorMessages.asStateFlow()
     private val _testState = MutableStateFlow<TestState>(TestState(false))
     val testState: StateFlow<TestState> = _testState.asStateFlow()
+    private val _modelFetch = MutableStateFlow(ModelFetchState())
+    val modelFetchState: StateFlow<ModelFetchState> = _modelFetch.asStateFlow()
     private val _toast = MutableStateFlow<String?>(null)
     val toast: StateFlow<String?> = _toast.asStateFlow()
     private val _deployResult = MutableStateFlow<PluginDeployer.Result?>(null)
@@ -139,9 +153,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun testConnection() {
-        val cfg = settings.value.provider
+        testProvider(settings.value.provider)
+    }
+
+    /** 连通性测试（通用）：模型页改版后既测试当前使用中的配置，也测试添加/编辑页的未保存表单 */
+    fun testProvider(cfg: ProviderConfig) {
         if (!cfg.isConfigured()) {
-            _testState.value = TestState(false, false, "请先填写 API Key / 模型 / 接口地址")
+            _testState.value = TestState(false, false, "请先填写接口地址 / API Key，并勾选至少一个模型")
             return
         }
         _testState.value = TestState(true)
@@ -156,6 +174,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             system = "你是一个连通性测试助手。",
                             temperature = 0.1,
                             maxTokens = 20,
+                            // 连通性测试带上配置的思考参数：验证真实对话将发送的参数组合
+                            thinkingParam = cfg.thinkingParam,
+                            reasoningEffort = cfg.reasoningEffort,
                         )
                     )
                     TestState(false, true, "连接成功 · " + (System.currentTimeMillis() - t0) + "ms · 返回: " + resp.text.take(80))
@@ -165,6 +186,84 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             _testState.value = result
         }
+    }
+
+    /**
+     * 模型页改版：按表单里的接口格式 / Base URL / Key 拉取供应商模型列表，
+     * 并行拉取聚合目录（OpenRouter，含 context_length/推理能力；失败静默降级）合并为预填元数据。
+     */
+    fun fetchModelList(apiFormat: String, baseUrl: String, apiKey: String) {
+        if (_modelFetch.value.loading) return
+        _modelFetch.value = ModelFetchState(loading = true)
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                try {
+                    val providerDeferred = async {
+                        ModelListClient(container.transport).fetch(apiFormat, baseUrl, apiKey)
+                    }
+                    val catalogDeferred = async { container.modelMetaClient.fetchCatalog() }
+                    val provider = providerDeferred.await()
+                    when {
+                        provider.error != null -> ModelListClient.Result(emptyList(), provider.error)
+                        provider.models.isEmpty() -> ModelListClient.Result(emptyList(), "接口未返回任何可用模型")
+                        else -> ModelListClient.Result(
+                            ModelMetaResolver.resolve(provider.models, catalogDeferred.await().models),
+                        )
+                    }
+                } catch (e: Exception) {
+                    ModelListClient.Result(emptyList(), "获取失败: " + (e.message ?: e.javaClass.simpleName))
+                }
+            }
+            _modelFetch.value = when {
+                result.error != null -> ModelFetchState(false, emptyList(), result.error)
+                result.models.isEmpty() -> ModelFetchState(false, emptyList(), "接口未返回任何可用模型")
+                else -> ModelFetchState(false, result.models)
+            }
+        }
+    }
+
+    /** 模型页改版：保存（新增或覆盖）一份供应商配置 */
+    fun saveModelProfile(profile: ModelProviderProfile) {
+        updateSettings { s ->
+            val next = ArrayList(s.modelProfiles)
+            val idx = next.indexOfFirst { it.id == profile.id }
+            if (idx >= 0) next[idx] = profile else next.add(profile)
+            s.copy(modelProfiles = next)
+        }
+        showToast("模型配置已保存")
+    }
+
+    /** 模型页改版：删除一份供应商配置（当前使用中的 provider 不受影响） */
+    fun deleteModelProfile(id: String) {
+        updateSettings { s -> s.copy(modelProfiles = s.modelProfiles.filterNot { it.id == id }) }
+        showToast("配置已删除")
+    }
+
+    /** 模型页改版：把配置库中的某一条设为当前使用（同步写入 provider，引擎零改动） */
+    fun activateModelProfile(profileId: String, modelId: String) {
+        val before = settings.value
+        val p = before.modelProfiles.firstOrNull { it.id == profileId } ?: return
+        val entry = p.models.firstOrNull { it.model == modelId } ?: return
+        updateSettings { s ->
+            val cp = s.modelProfiles.firstOrNull { it.id == profileId } ?: return@updateSettings s
+            val ce = cp.models.firstOrNull { it.model == modelId } ?: return@updateSettings s
+            s.copy(
+                provider = ProviderConfig(
+                    type = cp.apiFormat,
+                    name = cp.displayName() + "_" + ce.displayName(),
+                    baseUrl = cp.baseUrl,
+                    apiKey = cp.apiKey,
+                    model = modelId,
+                    temperature = s.provider.temperature,
+                    maxTokens = s.provider.maxTokens,
+                    timeoutMs = s.provider.timeoutMs,
+                    // 1.7.5：思考参数随激活同步（用户自主配置，原样直传）
+                    thinkingParam = ce.thinkingParam,
+                    reasoningEffort = ce.reasoningEffort,
+                ),
+            )
+        }
+        showToast("当前使用: " + p.displayName() + "_" + entry.displayName())
     }
 
     /** 视觉连通性测试：写入 1 张内联测试 PNG，调用视觉模型要求描述 */

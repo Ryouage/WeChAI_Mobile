@@ -11,6 +11,8 @@ class ScriptedTransport : LlmTransport {
 
     var responder: Responder = Responder { _, _ -> HttpResponse(200, "{}") }
     val requests = ArrayList<String>()
+    /** GET 请求头记录（模型列表拉取的鉴权头断言用） */
+    val getHeaders = ArrayList<Map<String, String>>()
 
     override fun post(url: String, headers: Map<String, String>, body: String, connectTimeoutMs: Long, readTimeoutMs: Long): HttpResponse {
         requests.add(body)
@@ -19,7 +21,8 @@ class ScriptedTransport : LlmTransport {
 
     override fun get(url: String, headers: Map<String, String>, connectTimeoutMs: Long, readTimeoutMs: Long): HttpResponse {
         requests.add(url)
-        return HttpResponse(200, "{}")
+        getHeaders.add(headers)
+        return responder.respond(url, "")
     }
 
     companion object {

@@ -81,4 +81,34 @@ class SettingsRedactionTest {
         assertEquals(18765, masked.getJSONObject("bridge").getInt("port"))
         assertTrue(masked.has("agent"))
     }
+
+    @Test
+    fun modelProfileApiKeysAreMasked() {
+        val profileKey = "sk-profile-abcdef123456"
+        val cfg = settings().copy(
+            modelProfiles = listOf(
+                com.wechatai.app.core.config.ModelProviderProfile(
+                    id = "p1",
+                    note = "DeepSeek",
+                    baseUrl = "https://api.deepseek.com/v1",
+                    apiKey = profileKey,
+                    models = listOf(com.wechatai.app.core.config.ModelProfileEntry("deepseek-chat")),
+                ),
+                com.wechatai.app.core.config.ModelProviderProfile(
+                    id = "p2",
+                    note = "短Key",
+                    baseUrl = "https://x.local",
+                    apiKey = "short",
+                ),
+            ),
+        )
+        val text = SettingsRedaction.maskedSettings(cfg).toString()
+        assertFalse("配置库 Key 不得出现明文", text.contains(profileKey))
+        val profiles = SettingsRedaction.maskedSettings(cfg).getJSONArray("modelProfiles")
+        assertEquals(2, profiles.length())
+        val first = profiles.getJSONObject(0)
+        assertEquals(profileKey.substring(0, 4) + "****" + profileKey.substring(profileKey.length - 4), first.getString("apiKey"))
+        assertEquals("DeepSeek", first.getString("note"))
+        assertEquals("***", profiles.getJSONObject(1).getString("apiKey"))
+    }
 }

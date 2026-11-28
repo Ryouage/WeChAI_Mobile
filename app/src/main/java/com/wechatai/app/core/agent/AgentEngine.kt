@@ -227,7 +227,7 @@ class AgentEngine(
         try {
             var rounds = 0
             while (true) {
-                val resp = client.chat(LlmRequest(messages.toList(), systemPrompt, settings.provider.temperature, settings.provider.maxTokens))
+                val resp = client.chat(LlmRequest(messages.toList(), systemPrompt, settings.provider.temperature, settings.provider.maxTokens, settings.provider.thinkingParam, settings.provider.reasoningEffort))
                 latency += resp.latencyMs
                 when (val parsed = ToolProtocol.parse(resp.text)) {
                     is ParsedOutput.Reply -> {
@@ -248,7 +248,7 @@ class AgentEngine(
                                     "已达到工具调用上限，请不要再调用工具，直接输出最终 reply JSON。"
                                 )
                             )
-                            val last = client.chat(LlmRequest(messages.toList(), systemPrompt, settings.provider.temperature, settings.provider.maxTokens))
+                            val last = client.chat(LlmRequest(messages.toList(), systemPrompt, settings.provider.temperature, settings.provider.maxTokens, settings.provider.thinkingParam, settings.provider.reasoningEffort))
                             latency += last.latencyMs
                             finalText = when (val lp = ToolProtocol.parse(last.text)) {
                                 is ParsedOutput.Reply -> {
