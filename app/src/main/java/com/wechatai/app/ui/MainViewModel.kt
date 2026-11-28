@@ -152,6 +152,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showToast("后台服务已停止")
     }
 
+    /** 重启微信（2026-11-29）：su 强停 com.tencent.mm → LAUNCHER 拉起；依赖设备 KernelSU 对本 App 的 allow_su 授权 */
+    private val _wechatRestarting = MutableStateFlow(false)
+    val wechatRestarting: StateFlow<Boolean> = _wechatRestarting.asStateFlow()
+
+    fun restartWeChat() {
+        if (_wechatRestarting.value) {
+            showToast("正在重启微信，请稍候")
+            return
+        }
+        _wechatRestarting.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = com.wechatai.app.core.util.WeChatRestarter.restart()
+            _wechatRestarting.value = false
+            showToast(
+                if (result.isSuccess) "微信已重启（插件将随微信重新加载）"
+                else "重启微信失败：${result.exceptionOrNull()?.message ?: "未知原因"}"
+            )
+            refreshLogs()
+        }
+    }
+
     fun testConnection() {
         testProvider(settings.value.provider)
     }
