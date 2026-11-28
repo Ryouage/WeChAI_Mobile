@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -208,10 +209,12 @@ private fun ProfileRow(title: String, subtitle: String, active: Boolean, onEdit:
             Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
         }
+        // 固定宽度对齐：「设为使用/使用中」按钮按 4 字宽度统一（宽度不随内容收缩，各行列表对齐）
         OptionButton(
             if (active) "使用中" else "设为使用",
             selected = active,
             onClick = onActivate,
+            modifier = Modifier.widthIn(min = 92.dp),
         )
     }
 }
