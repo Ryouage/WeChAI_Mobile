@@ -7,7 +7,7 @@ export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
 
-APK="${APK:-$ROOT/dist/WeChatAI-App-1.7.12-debug.apk}"
+APK="${APK:-$ROOT/dist/WeChatAI-App-1.7.13-debug.apk}"
 PLUGIN_SRC="$ROOT/plugin/WeChatAI"
 DST="${PLUGIN_DST:-/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI}"
 

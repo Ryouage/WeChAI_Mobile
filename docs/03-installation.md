@@ -34,26 +34,27 @@
 ```bash
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 # 或使用交付物：
-adb install -r dist/WeChatAI-App-1.7.12-debug.apk
+adb install -r dist/WeChatAI-App-1.7.13-debug.apk
 ```
 
 ### 2.1 交付物与 sha256 校验
 
 | 交付物 | sha256 |
 |---|---|
-| `dist/WeChatAI-App-1.7.12-debug.apk` | `8ad1ab951b7169995b6c4e3278e59ddf2b7961a4a1143ccf056ac0a191ab665b` |
+| `dist/WeChatAI-App-1.7.13-debug.apk` | `3829632278d9714f0dd7700cb5075e7f13c71fe7cbb7d867a0cb2cb0310809c5` |
 | `dist/WeChatAI-Plugin-1.3.4.zip` | `787fb647ec6cc5346953a636ee046a674ac22054c7bf50a3c232b55b4023d493` |
 
 ```bash
 # Git Bash / Linux / macOS
-sha256sum dist/WeChatAI-App-1.7.12-debug.apk dist/WeChatAI-Plugin-1.3.4.zip
+sha256sum dist/WeChatAI-App-1.7.13-debug.apk dist/WeChatAI-Plugin-1.3.4.zip
 # Windows PowerShell
-Get-FileHash dist\WeChatAI-App-1.7.12-debug.apk -Algorithm SHA256
+Get-FileHash dist\WeChatAI-App-1.7.13-debug.apk -Algorithm SHA256
 ```
 
-> 校验值不一致时不要安装/部署。**`dist/` 仅保留 App 1.7.12（当前）、1.7.11（上一交付）与插件 1.3.4**；其余历史产物（App 1.0.1~1.5.6、1.7.7/1.7.8，插件 1.0.8/1.1.2/1.2.3/1.3.2/1.3.3；1.6.0~1.7.5 更早清理未保留）已按用户要求于 2026-11-28 删除，文件内容与 sha256 见 git 历史。版本变更说明见下方版本块；各阶段验收 sha256 见 git 历史和 `docs/06-testing.md` §10/§11/§12/§17/§18。
+> 校验值不一致时不要安装/部署。**`dist/` 仅保留 App 1.7.13（当前）、1.7.12（上一交付）与插件 1.3.4**；其余历史产物（App 1.0.1~1.5.6、1.7.7/1.7.8，插件 1.0.8/1.1.2/1.2.3/1.3.2/1.3.3；1.6.0~1.7.5 更早清理未保留）已按用户要求于 2026-11-28 删除，文件内容与 sha256 见 git 历史。版本变更说明见下方版本块；各阶段验收 sha256 见 git 历史和 `docs/06-testing.md` §10/§11/§12/§17/§18。
 >
-> **App 1.7.12（2026-11-29，当前）**：**「设为使用/使用中」按钮固定宽度对齐**——语言模型列表各行的操作按钮宽度随内容收缩（4 字 vs 3 字不一致），加 `widthIn(min=92dp)` 统一最小宽度；真机实测两行按钮容器均 242px、右缘对齐。单行 UI 改动；单测不变 289。详见 docs/06 §18.6。
+> **App 1.7.13（2026-11-29，当前）**：**首页「重启微信」按钮**——自动回复开关下方新增「重启微信」（进行中显示 LoadingRow）：`su -c am force-stop com.tencent.mm` → 延时 1.5s → LAUNCHER 拉起微信 → pidof 确认存活；依赖设备 KernelSU 对 `com.wechatai.app` 的 allow_su root profile（ksud profile set 写入，同签名覆盖安装不失效）。普通设备（无 root/未授权）点击会明确提示 su 不可用。单测 289→296（WeChatRestarterTest 7 项）。详见 docs/06 §18.7。
+> **App 1.7.12（2026-11-29，上一交付）**：**「设为使用/使用中」按钮固定宽度对齐**——语言模型列表各行的操作按钮宽度随内容收缩（4 字 vs 3 字不一致），加 `widthIn(min=92dp)` 统一最小宽度；真机实测两行按钮容器均 242px、右缘对齐。单行 UI 改动；单测不变 289。详见 docs/06 §18.6。
 > **App 1.7.11（2026-11-29，上一交付）**：**「启用视觉」改标准开关**——视觉卡片第一级的启用项由胶囊按钮改为 SwitchRow 标准开关（左标签+右 Material Switch，绿轨道=开），onCheckedChange 直调 setVisionEnabled（合并开关唯一写入口/双开红线零改动）；单文件 UI 改动；单测不变 289。详见 docs/06 §18.5。
 > **App 1.7.10（2026-11-29，上一交付）**：**选项按钮排版修复**——选中态按钮原用「● 」文字前缀表示，选中时文字变长在窄按钮里换行甩字（如 thinking 三选项 disabled 尾字符甩到第二行）；新增 `OptionButton` 组件，选中态改用颜色表达（绿底深字 SemiBold、未选中=透明底边框），文字恒定单行（`maxLines=1+ellipsis` 兜底）；effort 六快选项由硬塞一行改 `FlowRow` 按内容宽度自然排列、放不下整按钮换行。共替换 8 处「● 前缀」（两编辑页格式三选、thinking 三选、记忆权限三选、视觉启用开关、配置列表使用中）。纯 Compose UI 层，引擎/协议/DB 零改动；单测不变 289。详见 `docs/06-testing.md` §18.4。
 >
@@ -150,7 +151,7 @@ bash tools/check_target.sh
 目标设备连接 adb 后，可运行：
 
 ```bash
-bash tools/install_on_target.sh   # 安装 App 1.7.12 并推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.7.12-debug.apk）
+bash tools/install_on_target.sh   # 安装 App 1.7.13 并推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.7.13-debug.apk）
 # 若脚本内置默认 APK 变量仍指向旧版本，用 APK=... 覆盖即可
 ```
 
