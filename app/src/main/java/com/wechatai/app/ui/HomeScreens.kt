@@ -89,14 +89,6 @@ fun HomeScreen(
                     }
                     SecondaryButton("模拟聊天", onOpenSimulator, Modifier.weight(1f))
                 }
-                // 重启微信（2026-11-29）：su 强停+拉起微信；依赖设备 KernelSU 对本 App 的 allow_su 授权
-                Spacer(Modifier.height(8.dp))
-                val wechatRestarting by vm.wechatRestarting.collectAsStateWithLifecycle()
-                if (wechatRestarting) {
-                    com.wechatai.app.ui.components.LoadingRow("正在重启微信…")
-                } else {
-                    SecondaryButton("重启微信", { vm.restartWeChat() }, Modifier.fillMaxWidth())
-                }
             }
         }
         item {
