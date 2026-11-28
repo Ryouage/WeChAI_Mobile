@@ -105,7 +105,7 @@ real 模式（插件连接真实 App 桥接）已纳入 §4 的 E2E 第 14 步�
 3. **real 模式断言**：real 模式下 MockHost 不记录 `lastEventBody`，事件体断言仅应在 mock 模式执行；已加条件。
 修复后 E2E 第 14 步 **通过**（`全部通过 ✓`）。
 
-## 4. App 真机端到端测试（33/33 通过）
+## 4. App 真机端到端测试（36/36 通过，2026-11-28）
 
 命令：
 ```bash
@@ -114,9 +114,9 @@ python tools/e2e_test.py
 
 链路：PC 脚本 → `adb forward` → 手机 App（真实 SQLite/引擎/桥接） → `adb reverse` → PC Mock LLM。
 
-**最近一次完整 E2E 结果（2026-11-24 复跑）：通过 33，失败 0。** 覆盖：
+**最近一次完整 E2E 结果（2026-11-28 复跑，设备 8d70e509）：通过 36，失败 0。** 覆盖：
 
-> 口径说明：脚本原有 34 个 `check()` 调用点，其中 1 个是异常兜底分支，实际唯一断言 **33 项**（历史文档曾写 32/32，是更早一次运行的口径，统一以 33/33 为准）。**2026-11-28 审查遗留补齐新增 3 个 check**（§17.15 G1：`/v1/debug/media/history` ×2、`/v1/debug/media/reanalyze` 视觉未配置 400，对应审查缺口 7），调用点变为 **37 个、实际断言 36 项**；上述 3 项尚未真机复跑（本轮无设备在线，见 §17.15），最近一次**实际执行**的完整 E2E 仍为 33/33（2026-11-27）。Phase B/C1/C3 未修改 E2E 脚本（不含视觉/重发断言），对应自动化覆盖在 JVM 单测与插件 harness，真机专项验收见 §11/§12/§13。
+> 口径说明：脚本现有 **37 个 `check()` 调用点**，其中 1 个是异常兜底分支，实际唯一断言 **36 项**（历史口径 32/33 项见 git 历史；**2026-11-28 审查遗留补齐新增 3 个 check**——`/v1/debug/media/history` ×2、`/v1/debug/media/reanalyze` 视觉未配置 400，对应审查缺口 7，见 §17.15 G1）。2026-11-28 真机复跑 36/36 全绿（3 项新增 check 逐一 PASS：history limit=5 → 200、reanalyze → 400 `vision_not_configured`、history talker+limit → 200）；本次安装的 APK 为 **App 1.5.6**（覆盖安装）。Phase B/C1/C3 不含视觉/重发断言，对应自动化覆盖在 JVM 单测与插件 harness，真机专项验收见 §11/§12/§13。
 
 | 分类 | 断言 |
 |---|---|
@@ -1016,7 +1016,7 @@ String name = "wcai_send_" + hint + "." + ext;
 
 | 项 | 审查编号 | 改动 | 测试证据 |
 |---|---|---|---|
-| G1 | 缺口 7 | `tools/e2e_test.py`：#13 心跳后新增 3 个 check——`GET /v1/debug/media/history?limit=5`（200+ok+`media` 数组）、`POST /v1/debug/media/reanalyze`（e2e 下发的 settings **不含 vision 配置** → 断言 400 + `code=vision_not_configured`，即 C4.4「未配置视觉 400」边界；200+六字段分支由 AgentEngineTest C4.4 单测覆盖）、`GET /v1/debug/media/history?talker=wxid_e2e_friend&limit=1`（参数容错）。check() 调用点 34→37、有效断言 33→36，§4 口径说明同步 | Python 语法校验通过；**未真机复跑**（目标设备 8d70e509 当日离线、无 emulator 可用），最近一次**实际执行**仍为 33/33（2026-11-27，§17.5）——待设备在线后复跑补证 |
+| G1 | 缺口 7 | `tools/e2e_test.py`：#13 心跳后新增 3 个 check——`GET /v1/debug/media/history?limit=5`（200+ok+`media` 数组）、`POST /v1/debug/media/reanalyze`（e2e 下发的 settings **不含 vision 配置** → 断言 400 + `code=vision_not_configured`，即 C4.4「未配置视觉 400」边界；200+六字段分支由 AgentEngineTest C4.4 单测覆盖）、`GET /v1/debug/media/history?talker=wxid_e2e_friend&limit=1`（参数容错）。check() 调用点 34→37、有效断言 33→36，§4 口径说明同步 | **真机复跑通过**（2026-11-28 设备 8d70e509 上线后补跑：**e2e 36/36 全绿**，3 项新 check 逐一 PASS：`code=200 total=0` / `400 vision_not_configured` / `code=200 total=0`；e2e 安装的 APK 即本轮 1.5.6，覆盖安装） |
 | G2 | 文档不一致 #9 | e2e `plugin_version` 抽为脚本顶部常量 `PLUGIN_VERSION = "1.3.4"`，事件载荷与心跳两处引用（原失真为 1.0.0，与 `plugin/WeChatAI/info.prop` 一致） | 协议字段可选、向后兼容；语法校验通过 |
 | G3 | 缺口 6③ | harness：`MockHost` 新增 `replyMode="media-too-big"`（解码后 700,001 字节的真实形状载荷）+ `Harness` 2 个 check（文字仍发送 / 不调 `sendImage` 且 worker 存活）；与 `media-large`（1.4M 字符占位串触发字符上限）是不同语义载荷，未合并 | **harness 80→82**；变异验证：把 `Bridge.java` 的 900,000 字符门与 700,000 字节门同时关掉 → 新 check FAIL（sendImage 被调用）→ 还原全绿 |
 | G4 | 缺口 1 剩余 | `LocalHttpServerTest` 新增 2 项：①并发 4 连接（与服务端 `newFixedThreadPool(4)` 等规模，4 个不同长度 body 并发，各自响应回显自己的长度=不串包，router 恰收 4 个请求）；②慢客户端（只发半个请求行挂起）不阻塞其它连接（完整请求 <5s 拿到 200，远小于 soTimeout 15s） | **App 227→229**；变异验证：服务端池临时改 1 → 慢客户端用例 FAIL（请求排在 15s 挂起连接之后、客户端 10s 超时）→ 还原 |
@@ -1025,7 +1025,7 @@ String name = "wcai_send_" + hint + "." + ext;
 
 **G3 附带发现（数学事实，已写入夹具注释）**：`Bridge.java:467` 的「解码 >700,000 字节」分支对**合法 base64 输入不可达**——900,000 字符上限内最多解出 675,000 字节；而 700,001 字节必然编码为 933,336 字符（>900,000，先被字符门拦截）。该分支属防御性深一层；夹具锁定的是用户可见结果（>700KB 媒体绝不被发送、文字照发、worker 不崩），若未来字符上限放宽超过 933,336，同一夹具自动落到字节门。本轮**未改插件源码**（插件保持 1.3.4）。
 
-**计数变化**：App 单测 **227 → 233**（G4 +2、G5 +2、G6 +2）；harness **80 → 82**（G3 +2）；e2e check() 调用点 **34 → 37**（有效断言 33 → 36，未真机复跑，见 G1 行）。
+**计数变化**：App 单测 **227 → 233**（G4 +2、G5 +2、G6 +2）；harness **80 → 82**（G3 +2）；e2e check() 调用点 **34 → 37**（有效断言 **33 → 36，2026-11-28 真机复跑 36/36**，见 G1 行）。
 
 **行为变更（仅 G6）**：App 内「一键部署」写出的 VERSION 文件内容、「导出插件包」的 zip 文件名从 `1.0.0` 修正为内置插件实际版本（当前 1.3.4）。WAuxiliary 按 `info.prop` 的 version 缓存编译产物，VERSION 文件仅记录用途，无兼容性影响。随本项升版 **App 1.5.6（versionCode 14）**，APK `dist/WeChatAI-App-1.5.6-debug.apk` sha256 `ccf3cffb59d26bfaae156aadad22d1598e34b19081cf4825949b8aba3dad55b0`（AAPT 校验 versionCode=14/versionName=1.5.6），`docs/03` §2.1 表与 `tools/install_on_target.sh` 默认 APK 已同步。
 
@@ -1035,6 +1035,6 @@ String name = "wcai_send_" + hint + "." + ext;
 - 缺口 1（LocalHttpServer 并发/soTimeout）→ **已解决**（G4；解析/413/超长 header 等已在 §17.6 前 P2-5 覆盖）
 - 缺口 3（onDowngrade 2→1）→ **已解决**（G5；onUpgrade 真实 SQLite 已在 §17.6）
 - 缺口 6③（解码 >700,000 字节拒绝）→ **已解决**（G3；并确认该分支为防御性深一层、对合法 base64 不可达）
-- 缺口 7（e2e 未覆盖 C3/C4 debug 路由）→ **脚本已补**（G1，33→36 口径）；真机复跑待设备在线
+- 缺口 7（e2e 未覆盖 C3/C4 debug 路由）→ **已解决**（G1，真机复跑 36/36）
 - 文档不一致 #9（e2e plugin_version 失真）→ **已解决**（G2）
 - 文档不一致 #10 = P3-8（导出 zip/VERSION 版本失真）→ **已解决**（G6，App 1.5.6）
