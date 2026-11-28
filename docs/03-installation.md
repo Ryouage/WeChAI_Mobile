@@ -27,31 +27,33 @@
 
 ## 2. 安装 App
 
-> 当前交付版本：**App 1.5.5（versionCode 13，debug）/ 插件 1.3.4**；桥接协议仍为 **v1**（Phase B/C1/C3 新增字段全部可选，Phase C4.1/C4.3 与 C4.2/C4.4 均未新增协议字段，向后兼容）。
+> 当前交付版本：**App 1.5.6（versionCode 14，debug）/ 插件 1.3.4**；桥接协议仍为 **v1**（Phase B/C1/C3 新增字段全部可选，Phase C4.1/C4.3 与 C4.2/C4.4 均未新增协议字段，向后兼容）。
 > App 1.5.0 支持 Phase B（图片消息本地缩略图 Base64 上报、私有媒体缓存、视觉两段式识别与失败降级）、**Phase C1「表情包语义」**（插件从原始 XML 解析表情 `md5`/`cdnurl` 上报，App 仅对白名单腾讯 CDN 下载表情图片 → 私有缓存 → 视觉模型识别图案含义 → 主模型自然回应；下载/识别失败回落占位；插件全程不下载、不联网、不调用 WA `downloadImg`）与 **Phase C3「AI 主动重发媒体」**：用户明确要求「再发一遍/重发刚才那张图或表情」时，App 把本会话最近一次缓存的图片/表情随回复 `reply.media` 下发给插件，插件写缓存后调用 WA `sendImage` 再发一次（一次最多 1 张、源文件 ≤500KB；失败只记日志、不影响文字回复）。App 1.4.0 另新增 **Phase C4.1「视觉描述缓存」与 C4.3「成本/延迟统计」**：按 `image_md5`（缺失时用本地文件内容 SHA-256）把视觉识别结果缓存到 DB `kv`（key `vision_desc_*`，含 provider/model/耗时/token/时间；换 provider/model/BaseURL 自动失效；命中不调视觉 API、失败不缓存），并在 `/v1/debug/state.vision` 暴露 requests/cache_hits/api_calls/failures/latency/tokens 统计；**DB 仍为 v1，插件零改动**。App 1.5.0 再新增 **Phase C4.2「媒体落库（DB v2）」与 C4.4「历史媒体重识别」**：messages 表增加 `msg_type/media_path/media_md5`（`onUpgrade` v1→v2 只做 ADD COLUMN，旧数据默认 `text`/NULL，不丢数据；**降级说明**：≤1.4.0 旧版 App 遇到 v2 数据库会因版本降级抛错，需清除 App 数据才能回退；1.5.0 起新增 `onDowngrade` 保留数据，未来回退到 ≥1.5.0 可安全共存）；带媒体的历史消息可按需通过 debug 接口 `POST /v1/debug/media/reanalyze`（body `{"talker":"可选","limit":5,"force":false}`，仅 debug）重跑视觉链路、刷新 C4.1 描述缓存（`force=true` 强制重新识别），`GET /v1/debug/media/history` 可查看已落库媒体。
 > 历史产物仍保留：App 1.0.1 / 1.1.0 / 1.1.1 / 1.2.0，插件 1.0.8 / 1.1.2 / 1.2.3（Phase A/B/C1 验收记录见 `docs/06-testing.md` §10/§11/§12）；C1 的插件 1.2.1/1.2.2、C3 的插件 1.3.0/1.3.1 为开发中间版本，**最终交付为 App 1.5.0 + 插件 1.3.2**。
 
 ```bash
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 # 或使用交付物：
-adb install -r dist/WeChatAI-App-1.5.5-debug.apk
+adb install -r dist/WeChatAI-App-1.5.6-debug.apk
 ```
 
 ### 2.1 交付物与 sha256 校验
 
 | 交付物 | sha256 |
 |---|---|
-| `dist/WeChatAI-App-1.5.5-debug.apk` | `7cc7f0189f41053d012ed780ea6bfda048c70a50be5b42fee4fda1a8e5d3cc0f` |
+| `dist/WeChatAI-App-1.5.6-debug.apk` | `ccf3cffb59d26bfaae156aadad22d1598e34b19081cf4825949b8aba3dad55b0` |
 | `dist/WeChatAI-Plugin-1.3.4.zip` | `787fb647ec6cc5346953a636ee046a674ac22054c7bf50a3c232b55b4023d493` |
 
 ```bash
 # Git Bash / Linux / macOS
-sha256sum dist/WeChatAI-App-1.5.5-debug.apk dist/WeChatAI-Plugin-1.3.4.zip
+sha256sum dist/WeChatAI-App-1.5.6-debug.apk dist/WeChatAI-Plugin-1.3.4.zip
 # Windows PowerShell
-Get-FileHash dist\WeChatAI-App-1.5.1-debug.apk -Algorithm SHA256
+Get-FileHash dist\WeChatAI-App-1.5.6-debug.apk -Algorithm SHA256
 ```
 
-> 校验值不一致时不要安装/部署。历史交付物（App 1.0.1 / 1.1.0 / 1.1.1 / 1.2.0 / 1.3.0 / 1.4.0 / 1.5.0 / **1.5.1**、插件 1.0.8 / 1.1.2 / 1.2.3 / **1.3.4**）仍在 `dist/`，其 sha256 见 git 历史和 `docs/06-testing.md` §10/§11/§12/§17。
+> 校验值不一致时不要安装/部署。历史交付物（App 1.0.1 / 1.1.0 / 1.1.1 / 1.2.0 / 1.3.0 / 1.4.0 / 1.5.0 / **1.5.1** / **1.5.5**、插件 1.0.8 / 1.1.2 / 1.2.3 / **1.3.4**）仍在 `dist/`，其 sha256 见 git 历史和 `docs/06-testing.md` §10/§11/§12/§17。
+>
+> **App 1.5.6（2026-11-28，当前）**：**审查遗留补齐**——修复 P3-8：插件部署的 VERSION 文件与「导出插件包」zip 文件名改为读取 assets 内置插件副本的 `info.prop` 实际版本（此前硬编码 1.0.0 失真；读不到回退 `unknown`）；同轮补齐测试缺口（桥接并发/慢客户端、DB onDowngrade 仿真、e2e C3/C4 debug 路由、harness >700KB 解码拒绝，计数 App 231→233 / harness 80→82 / e2e 33→36 口径）。**无协议/DB 变更**；从 1.5.5 直接覆盖安装。详见 `docs/06-testing.md` §17.15。
 >
 > **App 1.5.1（2026-11-27）**：仅修复 2026-11-27 代码审查的 P1/P2 问题（debug state 第 4 个密钥掩码、表情包下载重定向重新过白名单、kv 清理、去重前移、提示词截断、413、定长 token 比较、唤醒 action 校验），**不改协议、不改 DB schema（仍 v2）、插件零改动**；从 1.5.0 升级可直接覆盖安装（无数据迁移动作）。详见 `docs/06-testing.md` §17。
 >
@@ -132,7 +134,7 @@ bash tools/check_target.sh
 目标设备连接 adb 后，可运行：
 
 ```bash
-bash tools/install_on_target.sh   # 安装 App 1.5.5 并推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.5.5-debug.apk）
+bash tools/install_on_target.sh   # 安装 App 1.5.6 并推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.5.6-debug.apk）
 # 若脚本内置默认 APK 变量仍指向旧版本，用 APK=... 覆盖即可
 ```
 
