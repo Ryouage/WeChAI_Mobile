@@ -44,6 +44,8 @@
 
 **UI 修复与清理（2026-11-28 晚，App 1.7.8/1.7.9）**：① 用户反馈保存配置的白色横幅（Snackbar）白字不可读 → AppRoot 唯一 `SnackbarHost` 改为自定义 content 显式白底黑字（根因 = 默认容器 inverseSurface 浅色 + Typography 固定样式色盖过 contentColor，两层都修）；② 按用户要求 `AppTypography` 移除全部固定 `color`（33 处灰提示显式补 `WcaiMuted`、对话框 1 处补 `WcaiText`，外观 1:1 保持，首页/模型/视觉编辑/人格/设置五页真机截图核对）；③ dist 历史产物与历史提示词清理（详见 §3/§8）。
 
+**「重启微信」功能已撤销（2026-11-29，按用户决定；不要重复尝试）**：曾实现首页「重启微信」按钮（App 1.7.13，su 强停微信 + LAUNCHER 拉起，WeChatRestarter + 7 项单测），真机排查后确认**本设备两条路径均不可达**：① root 方案（KernelSU allow_su 授权 + sepolicy 全量放行后）：设备 SuSFS 安全设计**按调用 uid（≥10000）隐藏其他应用进程**——App 内 root 会话（uid=0 但源自 App fork）`pidof`/`/proc` 看不到微信 pid、kill 报 bad pid、`am`/`app_process` exec 被 SELinux 拒（补 sepolicy 亦不通，dmesg 无对应 AVC=拒绝在 DAC/内核 ksu 处理层）；② 普通 API `ActivityManager.killBackgroundProcesses`（KILL_BACKGROUND_PROCESSES normal 权限已声明授予）被 ColorOS 拒杀微信（微信被系统保护）。按用户确认撤销：git revert 三个 commit（代码/文档/dist，1.7.12 基线恢复 289/289）、真机降级装回 1.7.12（`adb install -r -d` 允许 debug 降级）、**设备侧 KernelSU profile 已恢复原状（allow_su=false + use_default、sepolicy 清空，App 内 su 实测已失效）**。若未来重启微信需求再现，可行方向仅剩：微信内插件自身触发（无下行命令通道）、或 root 后由外部（adb/PC）执行——不要在 App 内重试 root kill 路线。
+
 **按钮宽度对齐（2026-11-29，App 1.7.12）**：语言模型列表「设为使用/使用中」按钮加 `widthIn(min=92dp)` 统一宽度（4 字宽），真机实测两行按钮容器均 242px、右缘对齐 1006px。详见 docs/06 §18.6。
 
 **视觉启用开关（2026-11-29，App 1.7.11）**：「启用视觉」胶囊按钮改 `SwitchRow` 标准开关（左标签+右 Material Switch，绿轨道=开）；`onCheckedChange` 直调 `setVisionEnabled`（合并开关唯一写入口、双开红线零改动）；真机验证关→双 false / 开→双 true 联动正确。详见 docs/06 §18.5。
