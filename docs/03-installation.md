@@ -51,7 +51,7 @@ sha256sum dist/WeChatAI-App-1.7.9-debug.apk dist/WeChatAI-Plugin-1.3.4.zip
 Get-FileHash dist\WeChatAI-App-1.7.8-debug.apk -Algorithm SHA256
 ```
 
-> 校验值不一致时不要安装/部署。历史交付物（App 1.0.1 / 1.1.0 / 1.1.1 / 1.2.0 / 1.3.0 / 1.4.0 / 1.5.0~1.5.6、插件 1.0.8 / 1.1.2 / 1.2.3 / 1.3.2 / 1.3.3 / 1.3.4）仍在 `dist/`；**App 1.6.0~1.7.5 为同轮迭代中间版本，已按用户要求清理、未保留**（其变更说明见下方版本块；1.7.6~1.7.8 为历史交付版，保留）。sha256 见 git 历史和 `docs/06-testing.md` §10/§11/§12/§17/§18。
+> 校验值不一致时不要安装/部署。**`dist/` 仅保留 App 1.7.9（当前）、1.7.6（上一交付）与插件 1.3.4**；其余历史产物（App 1.0.1~1.5.6、1.7.7/1.7.8，插件 1.0.8/1.1.2/1.2.3/1.3.2/1.3.3；1.6.0~1.7.5 更早清理未保留）已按用户要求于 2026-11-28 删除，文件内容与 sha256 见 git 历史。版本变更说明见下方版本块；各阶段验收 sha256 见 git 历史和 `docs/06-testing.md` §10/§11/§12/§17/§18。
 >
 > **App 1.7.9（2026-11-28，当前）**：**Typography 固定颜色清理**——`AppTypography` 各文本样式不再固定 `color`（headlineSmall/titleLarge/titleMedium/bodyMedium 固定 WcaiText、bodySmall/labelSmall 固定 WcaiMuted 是 Snackbar 白字白底事故根因）；颜色改为调用处显式给色或经 LocalContentColor 继承（onBackground/onSurface=WcaiText）。33 处灰色提示文本（bodySmall/labelSmall 无显式色）显式补 `WcaiMuted`、对话框 1 处 bodyMedium 补 `WcaiText`，真机核对首页/模型页/视觉编辑页/人格页/设置页外观与 1.7.8 一致、Snackbar 白底黑字不变；组件颜色链路（PrimaryButton labelLarge/TextField label/NavigationBarItem）不受影响。无功能/协议/DB 变更；单测不变 289。
 > **App 1.7.8（2026-11-28）**：**Snackbar 提示可读性修复**——保存配置等操作弹出的底部白色横幅上文字为白色不可读（默认容器 inverseSurface 为浅色 + 全局 Typography 把 bodyMedium 颜色固定为浅色 WcaiText，Snackbar 内部 Text 的样式色盖过 contentColor）；改为自定义 content 的 Snackbar，显式白底黑字（AppRoot 唯一 SnackbarHost 处修复，全 App toast 生效）。无功能/协议/DB 变更；单测不变 289。
