@@ -309,6 +309,21 @@ def main():
         code, state = http("GET", "/v1/debug/state", token=TOKEN)
         check("状态显示插件在线", state.get("state", {}).get("plugin_last_seen", 0) > 0)
 
+        # 13b. C3/C4 debug 路由（审查「测试缺口 7」）：history/reanalyze 的可达性与参数容错。
+        # 口径：本脚本下发的 settings（base_settings）不含 vision 配置 → 视觉未配置，
+        # 因此 reanalyze 断言 400 + code=vision_not_configured（C4.4 边界：不触发回复、不写 L1/L2）。
+        # 「视觉已配置 → 200 + scanned/processed/cache_hits/api_calls/failures/missing 六字段」
+        # 分支由 AgentEngineTest 的 C4.4 单测覆盖（docs/06 §2），e2e 不重复下发视觉配置。
+        code, body = http("GET", "/v1/debug/media/history?limit=5", token=TOKEN)
+        check("媒体历史接口(limit=5)", code == 200 and body.get("ok") and isinstance(body.get("media"), list),
+              f"code={code} total={body.get('total')}")
+        code, body = http("POST", "/v1/debug/media/reanalyze", {"limit": 5, "force": False}, token=TOKEN)
+        check("媒体重识别接口(视觉未配置 400)", code == 400 and body.get("code") == "vision_not_configured",
+              f"code={code} {json.dumps(body, ensure_ascii=False)[:120]}")
+        code, body = http("GET", "/v1/debug/media/history?talker=wxid_e2e_friend&limit=1", token=TOKEN)
+        check("媒体历史接口(talker/limit 参数不崩)", code == 200 and body.get("ok"),
+              f"code={code} total={body.get('total')}")
+
         # 14. 插件 ↔ App 联调：JVM 仿真插件 + 真实 App + Mock LLM
         run_sh = os.path.join(ROOT, "test", "plugin-harness", "run.sh")
         try:
