@@ -32,6 +32,7 @@ import com.wechatai.app.ui.components.LoadingRow
 import com.wechatai.app.ui.components.OptionButton
 import com.wechatai.app.ui.components.PrimaryButton
 import com.wechatai.app.ui.components.SecondaryButton
+import com.wechatai.app.ui.components.SwitchRow
 import com.wechatai.app.ui.components.SectionCard
 import com.wechatai.app.ui.components.EmptyHint
 import com.wechatai.app.ui.theme.WcaiGreen
@@ -156,12 +157,8 @@ fun ModelScreen(vm: MainViewModel, onOpenEdit: (String) -> Unit, onOpenVisionEdi
                 )
                 Spacer(Modifier.height(8.dp))
                 val vp = settings.vision.provider
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f).clickable(onClick = onOpenVisionEdit)) {
+                Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                    Column(Modifier.fillMaxWidth().clickable(onClick = onOpenVisionEdit)) {
                         Text(
                             if (vp.name.isNotBlank()) vp.name else "视觉模型",
                             style = MaterialTheme.typography.bodyMedium,
@@ -174,10 +171,10 @@ fun ModelScreen(vm: MainViewModel, onOpenEdit: (String) -> Unit, onOpenVisionEdi
                             color = WcaiMuted,
                         )
                     }
-                    OptionButton(
-                        "启用视觉",
-                        selected = settings.vision.mergedSwitchOn,
-                        onClick = { vm.setVisionEnabled(!settings.vision.mergedSwitchOn) },
+                    SwitchRow(
+                        title = "启用视觉",
+                        checked = settings.vision.mergedSwitchOn,
+                        onCheckedChange = { on -> vm.setVisionEnabled(on) },
                     )
                 }
                 Spacer(Modifier.height(8.dp))

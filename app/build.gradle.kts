@@ -12,8 +12,8 @@ android {
         applicationId = "com.wechatai.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 27
-        versionName = "1.7.10"
+        versionCode = 28
+        versionName = "1.7.11"
     }
 
     buildTypes {
