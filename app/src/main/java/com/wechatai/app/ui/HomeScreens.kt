@@ -69,7 +69,7 @@ fun HomeScreen(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Column {
                         Text("微信 AI 智能体", style = androidx.compose.material3.MaterialTheme.typography.headlineSmall)
-                        Text("基于 WAuxiliary · 分层记忆 · 有限工具权限", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                        Text("基于 WAuxiliary · 分层记忆 · 有限工具权限", style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = WcaiMuted)
                     }
                     SmallChip(engineLabel, engineColor)
                 }
@@ -142,14 +142,14 @@ fun HomeScreen(
                 SectionCard("开始使用") {
                     Text("还没有配置大模型。请到「模型」页填写 API Key 与模型名称。", style = androidx.compose.material3.MaterialTheme.typography.bodyMedium, color = WcaiAmber)
                     Spacer(Modifier.height(8.dp))
-                    Text("然后到「设置 → 插件部署」一键部署 WAuxiliary 插件。", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                    Text("然后到「设置 → 插件部署」一键部署 WAuxiliary 插件。", style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = WcaiMuted)
                 }
             }
         }
         item {
             SectionCard("最近日志") {
                 if (logs.isEmpty()) {
-                    Text("暂无日志", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                    Text("暂无日志", style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = WcaiMuted)
                 } else {
                     logs.take(4).forEach { line ->
                         Text(line, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = WcaiMuted)

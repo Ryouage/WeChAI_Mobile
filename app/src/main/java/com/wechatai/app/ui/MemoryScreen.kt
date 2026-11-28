@@ -81,7 +81,7 @@ fun MemoryScreen(vm: MainViewModel, onOpenContact: (String) -> Unit) {
                         FilterChip(
                             selected = filter == id,
                             onClick = { filter = id },
-                            label = { Text(label, style = androidx.compose.material3.MaterialTheme.typography.labelSmall) },
+                            label = { Text(label, style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = WcaiMuted) },
                             colors = FilterChipDefaults.filterChipColors(selectedContainerColor = WcaiGreen, selectedLabelColor = Color(0xFF06240F)),
                         )
                     }
@@ -107,13 +107,13 @@ fun MemoryScreen(vm: MainViewModel, onOpenContact: (String) -> Unit) {
                             SectionCard {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Text(s.displayName.ifBlank { s.contactId }, style = androidx.compose.material3.MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                                    Text(vm.formatTime(s.updatedAt), style = androidx.compose.material3.MaterialTheme.typography.labelSmall)
+                                    Text(vm.formatTime(s.updatedAt), style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = WcaiMuted)
                                 }
                                 Spacer(Modifier.height(6.dp))
                                 Text(s.summary, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium)
                                 if (s.topics.isNotEmpty()) {
                                     Spacer(Modifier.height(6.dp))
-                                    Text("话题：" + s.topics.joinToString("、"), style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                                    Text("话题：" + s.topics.joinToString("、"), style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = WcaiMuted)
                                 }
                                 Spacer(Modifier.height(8.dp))
                                 SecondaryButton("查看档案", { onOpenContact(s.contactId) })
@@ -145,7 +145,7 @@ private fun MemoryRow(m: MemoryItem, onDelete: () -> Unit) {
                 color = WcaiGreen,
             )
             Spacer(Modifier.weight(1f))
-            Text("重要度 " + m.importance + "/10 · " + android.text.format.DateFormat.format("MM-dd", m.createdAt), style = androidx.compose.material3.MaterialTheme.typography.labelSmall)
+            Text("重要度 " + m.importance + "/10 · " + android.text.format.DateFormat.format("MM-dd", m.createdAt), style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = WcaiMuted)
         }
         Spacer(Modifier.height(4.dp))
         Text(m.text, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium)
@@ -164,9 +164,10 @@ private fun AttitudeRow(a: ContactAttitude, vm: MainViewModel, onClick: () -> Un
                 Text(
                     "亲近 " + pct(a.affinity) + " · 信任 " + pct(a.trust) + " · 熟悉 " + pct(a.familiarity),
                     style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                    color = WcaiMuted,
                 )
                 if (a.stance.isNotBlank()) Text("立场：" + a.stance, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = WcaiAmber)
-                if (a.narrative.isNotBlank()) Text(a.narrative, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, maxLines = 2)
+                if (a.narrative.isNotBlank()) Text(a.narrative, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, maxLines = 2, color = WcaiMuted)
                 // P2-4：一眼看出该会话是否关闭了记忆写入
                 if (vm.memoryStateOf(a.contactId) == MemoryPolicy.STATE_OFF) {
                     Text("记忆已关闭", style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = WcaiRed)
@@ -245,12 +246,12 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
         item {
             SectionCard("关系摘要") {
                 if (d.summary == null) {
-                    Text("暂无摘要", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                    Text("暂无摘要", style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = WcaiMuted)
                 } else {
                     Text(d.summary!!.summary, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium)
                     if (d.summary!!.topics.isNotEmpty()) {
                         Spacer(Modifier.height(6.dp))
-                        Text("话题：" + d.summary!!.topics.joinToString("、"), style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                        Text("话题：" + d.summary!!.topics.joinToString("、"), style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = WcaiMuted)
                     }
                 }
             }
@@ -258,12 +259,12 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
         item {
             SectionCard("态度演化记录") {
                 if (d.evolutions.isEmpty()) {
-                    Text("暂无记录", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                    Text("暂无记录", style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = WcaiMuted)
                 } else {
                     d.evolutions.take(6).forEach { e ->
                         Column(Modifier.padding(vertical = 4.dp)) {
                             Text(vm.formatTime(e.createdAt) + " · " + e.reason, style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = WcaiMuted)
-                            Text(e.afterText, style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                            Text(e.afterText, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = WcaiMuted)
                         }
                         HorizontalDivider(color = Color(0xFF223047))
                     }
@@ -273,17 +274,17 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
         item {
             SectionCard("相关记忆 (" + d.memories.size + ")") {
                 if (d.memories.isEmpty()) {
-                    Text("暂无", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                    Text("暂无", style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = WcaiMuted)
                 }
                 d.memories.take(30).forEach { m ->
-                    Text("· [" + kindLabel(m.kind) + "] " + m.text, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 2.dp))
+                    Text("· [" + kindLabel(m.kind) + "] " + m.text, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 2.dp), color = WcaiMuted)
                 }
             }
         }
         item {
             SectionCard("最近对话") {
                 if (d.messages.isEmpty()) {
-                    Text("暂无", style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
+                    Text("暂无", style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = WcaiMuted)
                 }
                 d.messages.takeLast(20).forEach { msg ->
                     Text(

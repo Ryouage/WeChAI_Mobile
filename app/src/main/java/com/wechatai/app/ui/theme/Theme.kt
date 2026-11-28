@@ -40,13 +40,19 @@ private val DarkColors = darkColorScheme(
     onError = Color(0xFF2A0A0A),
 )
 
+/**
+ * 2026-11-28：Typography 不再固定颜色（用户要求清理）——此前 headlineSmall/titleLarge/titleMedium/bodyMedium
+ * 固定 WcaiText、bodySmall/labelSmall 固定 WcaiMuted，导致依赖样式色的组件（如 Snackbar）无法通过
+ * contentColor/LocalContentColor 控制颜色（白底白字事故根因）。颜色一律由调用处显式给色或经
+ * LocalContentColor（onBackground/onSurface = WcaiText）继承；提示类文本已在调用处显式 WcaiMuted。
+ */
 private val AppTypography = Typography(
-    headlineSmall = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 22.sp, color = WcaiText),
-    titleLarge = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 18.sp, color = WcaiText),
-    titleMedium = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = WcaiText),
-    bodyMedium = TextStyle(fontSize = 14.sp, color = WcaiText),
-    bodySmall = TextStyle(fontSize = 12.sp, color = WcaiMuted),
-    labelSmall = TextStyle(fontSize = 11.sp, color = WcaiMuted),
+    headlineSmall = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 22.sp),
+    titleLarge = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 18.sp),
+    titleMedium = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 15.sp),
+    bodyMedium = TextStyle(fontSize = 14.sp),
+    bodySmall = TextStyle(fontSize = 12.sp),
+    labelSmall = TextStyle(fontSize = 11.sp),
 )
 
 @Composable

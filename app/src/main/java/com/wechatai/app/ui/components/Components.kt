@@ -70,7 +70,7 @@ fun KeyValueRow(label: String, value: String, valueColor: Color = WcaiText) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, style = MaterialTheme.typography.bodySmall)
+        Text(label, style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
         Text(value, style = MaterialTheme.typography.bodyMedium, color = valueColor)
     }
 }
@@ -83,7 +83,7 @@ fun StatTile(label: String, value: String, modifier: Modifier = Modifier) {
             .padding(horizontal = 12.dp, vertical = 10.dp),
     ) {
         Text(value, style = MaterialTheme.typography.titleLarge, color = WcaiGreen)
-        Text(label, style = MaterialTheme.typography.labelSmall)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = WcaiMuted)
     }
 }
 
@@ -133,7 +133,7 @@ fun SwitchRow(
     ) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyMedium)
-            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall)
+            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
         }
         Switch(
             checked = checked,
@@ -182,14 +182,14 @@ fun LoadingRow(text: String = "加载中…") {
     Row(verticalAlignment = Alignment.CenterVertically) {
         CircularProgressIndicator(Modifier.size(18.dp), color = WcaiGreen, strokeWidth = 2.dp)
         Spacer(Modifier.width(10.dp))
-        Text(text, style = MaterialTheme.typography.bodySmall)
+        Text(text, style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
     }
 }
 
 @Composable
 fun EmptyHint(text: String) {
     Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
-        Text(text, style = MaterialTheme.typography.bodySmall)
+        Text(text, style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
     }
 }
 
@@ -205,7 +205,7 @@ fun LabeledSlider(
     Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(label, style = MaterialTheme.typography.bodyMedium)
-            Text(valueText, style = MaterialTheme.typography.bodySmall)
+            Text(valueText, style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
         }
         Slider(
             value = value,

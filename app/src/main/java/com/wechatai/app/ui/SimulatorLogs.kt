@@ -113,10 +113,10 @@ private fun MessageBubble(m: SimMessage) {
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
             if (!isSystem) {
-                Text(if (isUser) MainViewModel.SIM_NAME else "AI", style = androidx.compose.material3.MaterialTheme.typography.labelSmall)
+                Text(if (isUser) MainViewModel.SIM_NAME else "AI", style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = WcaiMuted)
             }
             Text(m.text, color = fg, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium)
-            if (m.detail.isNotBlank()) Text(m.detail, style = androidx.compose.material3.MaterialTheme.typography.labelSmall)
+            if (m.detail.isNotBlank()) Text(m.detail, style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = WcaiMuted)
         }
     }
 }

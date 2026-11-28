@@ -1158,6 +1158,8 @@ String name = "wcai_send_" + hint + "." + ext;
 3. **UI 结构**：第一级视觉卡片=摘要行（「视觉模型 · OpenAI 兼容 · deepseek-flash · 900 tokens」）+「● 启用视觉」+「复用语言模型配置」，平铺表单已移除；点摘要行进入「编辑视觉模型」二级页（三卡片齐全、已选模型预填、保存/测试视觉在底部）。
 4. **合并开关联动**：点开关关 → `/v1/debug/state` vision.enabled=false **且** consent=false（同步置位）；再点开 → 双 true，按钮恢复「● 启用视觉」。
 
+**追加修复 2（App 1.7.9，Typography 固定颜色清理）**：按用户要求移除 `AppTypography` 全部固定 `color`（6 个样式）——这是 1.7.8 Snackbar 白字事故的根因。外观 1:1 保持：33 处无显式色的 `bodySmall/labelSmall` 提示文本自动扫描后显式补 `WcaiMuted`（多行调用 1 处补丁语法错误已修），对话框 1 处 `bodyMedium` 补 `WcaiText`；白色正文类从 `LocalContentColor`（onBackground/onSurface=WcaiText）继承不变；按钮/输入框/导航栏颜色链路（labelLarge/label colors/NavigationBarItemDefaults）不经过被清理的样式，不受影响。真机核对首页（KeyValueRow/StatTile 灰标签）、模型页、视觉编辑页、人格页、设置页与 Snackbar（仍白底黑字）截图均与 1.7.8 一致（`reports/ui-177/v179_*.png`）；无功能/协议/DB 变更，单测 289/82 不变。
+
 **追加修复（App 1.7.8）**：用户反馈保存配置时底部白色横幅（Snackbar）文字为白色、可读性极差。根因：默认 Snackbar 容器取 `inverseSurface`（浅色），且全局 `Typography` 把 `bodyMedium` 颜色固定为浅色 `WcaiText`，Snackbar 内部 `Text` 的样式色会盖过 `contentColor` 参数（`style.color.takeOrElse`）——单传 `containerColor/contentColor` 只能改背景。修复：AppRoot 唯一 `SnackbarHost` 改为自定义 content 的 Snackbar（容器显式白色 + 消息 Text 显式黑色，App 全部 toast 走此一处）。真机复验：触发「视觉已启用」toast 截图确认白底黑字清晰可读（`reports/ui-177/snackbar_toast_fixed.png`）；无功能/协议/DB 变更，单测不变 289/82。
 
 **红线核对**：插件零改动；协议/DB schema 未变；`isConfigured()` 双开语义不变（单测锁定）；`SettingsRedaction` 掩码面不变（未新增密钥字段）；模型页语言模型部分未触碰（ModelProfilesTest/ModelListClientTest/ModelMetaTest/LlmReasoningTest/SettingsRedactionTest 随全量基线通过）；无 Key/token 落仓库（文档一律 `sk-…` 占位）。

@@ -72,16 +72,16 @@ fun ToolsScreen(vm: MainViewModel) {
         item {
             SectionCard("调用审计（最近 60 条）") {
                 if (audit.isEmpty()) {
-                    Text("暂无工具调用", style = MaterialTheme.typography.bodySmall)
+                    Text("暂无工具调用", style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
                 } else {
                     audit.take(60).forEach { a ->
                         Column(Modifier.padding(vertical = 3.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(a.tool, style = MaterialTheme.typography.bodyMedium, color = if (a.ok) WcaiGreen else WcaiRed)
-                                Text(vm.formatTime(a.createdAt) + " · " + a.durationMs + "ms", style = MaterialTheme.typography.labelSmall)
+                                Text(vm.formatTime(a.createdAt) + " · " + a.durationMs + "ms", style = MaterialTheme.typography.labelSmall, color = WcaiMuted)
                             }
                             if (a.args.isNotBlank()) Text("参数: " + a.args.take(160), style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
-                            if (a.resultSummary.isNotBlank()) Text("结果: " + a.resultSummary.take(160), style = MaterialTheme.typography.bodySmall)
+                            if (a.resultSummary.isNotBlank()) Text("结果: " + a.resultSummary.take(160), style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
                         }
                         HorizontalDivider(color = Color(0xFF223047))
                     }

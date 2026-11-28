@@ -50,7 +50,7 @@ fun PersonaScreen(vm: MainViewModel) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column {
                         Text("人格状态", style = MaterialTheme.typography.titleLarge)
-                        Text("第 " + persona.version + " 版 · " + vm.formatTime(persona.updatedAt) + " 更新", style = MaterialTheme.typography.bodySmall)
+                        Text("第 " + persona.version + " 版 · " + vm.formatTime(persona.updatedAt) + " 更新", style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
                     }
                     Text(if (settings.agent.evolutionEnabled) "演化中" else "固定", color = if (settings.agent.evolutionEnabled) WcaiGreen else WcaiMuted)
                 }
@@ -73,7 +73,7 @@ fun PersonaScreen(vm: MainViewModel) {
                     val v = persona.traits.get(key)
                     Column(Modifier.padding(vertical = 3.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            Text(label, style = MaterialTheme.typography.bodySmall)
+                            Text(label, style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
                             Text((v * 100).toInt().toString(), style = MaterialTheme.typography.bodySmall, color = WcaiGreen)
                         }
                         LinearProgressIndicator(
@@ -152,13 +152,13 @@ fun PersonaScreen(vm: MainViewModel) {
         item {
             SectionCard("人格演化历史") {
                 if (evolutions.isEmpty()) {
-                    Text("暂无演化记录", style = MaterialTheme.typography.bodySmall)
+                    Text("暂无演化记录", style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
                 } else {
                     evolutions.take(10).forEach { e ->
                         Column(Modifier.padding(vertical = 4.dp)) {
                             Text("v" + e.version + " · " + vm.formatTime(e.createdAt), style = MaterialTheme.typography.labelSmall, color = WcaiMuted)
                             Text(e.reason.ifBlank { "（无理由）" }, style = MaterialTheme.typography.bodySmall, color = WcaiAmber)
-                            Text(e.afterText, style = MaterialTheme.typography.bodySmall)
+                            Text(e.afterText, style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
                         }
                     }
                 }

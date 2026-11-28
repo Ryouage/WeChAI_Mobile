@@ -82,10 +82,9 @@ fun AppRoot(viewModel: MainViewModel = viewModel()) {
         containerColor = WcaiBg,
         snackbarHost = {
             SnackbarHost(snackbar) { data ->
-                // 2026-11-28 修复（用户要求白底黑字）：默认 Snackbar 白底白字不可读——容器取 inverseSurface
-                // （浅色），且全局 Typography 把 bodyMedium 颜色固定为 WcaiText（浅色），Snackbar 内部
-                // Text 的样式色会盖过 contentColor 参数，因此必须用自定义 content 在 Text 上显式给黑字。
-                // 注：当前所有 toast 均无 actionLabel（showSnackbar 只传 message），故不复刻 action 按钮。
+                // 2026-11-28 修复（用户要求白底黑字）：默认 Snackbar 容器取 inverseSurface（浅色），在
+                // 深色主题下配上浅色文字不可读；显式白底 + 消息 Text 显式黑字（Typography 清理后
+                // contentColor 已可生效，此处仍显式给色作为兜底）。当前所有 toast 均无 actionLabel。
                 Snackbar(
                     containerColor = Color.White,
                     contentColor = Color.Black,

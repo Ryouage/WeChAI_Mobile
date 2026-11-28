@@ -39,6 +39,7 @@ import com.wechatai.app.ui.components.SwitchRow
 import com.wechatai.app.ui.theme.WcaiGreen
 import com.wechatai.app.ui.theme.WcaiMuted
 import com.wechatai.app.ui.theme.WcaiRed
+import com.wechatai.app.ui.theme.WcaiText
 import java.util.UUID
 
 /** AppRoot 二级页参数：新增配置时传该值 */
@@ -245,8 +246,8 @@ fun ModelEditScreen(vm: MainViewModel, profileId: String, onBack: () -> Unit) {
                         { ctxText = it.filter { c -> c.isDigit() } },
                         keyboardType = KeyboardType.Number,
                     )
-                    Text("思考参数（由用户自主配置；仅对 OpenAI 兼容端点生效，取值正确性用「测试连接」验证）", style = MaterialTheme.typography.bodySmall)
-                    Text("thinking 参数", style = MaterialTheme.typography.bodySmall)
+                    Text("思考参数（由用户自主配置；仅对 OpenAI 兼容端点生效，取值正确性用「测试连接」验证）", style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
+                    Text("thinking 参数", style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(
                             "" to "不添加",
@@ -309,6 +310,7 @@ fun ModelEditScreen(vm: MainViewModel, profileId: String, onBack: () -> Unit) {
                 Text(
                     "将删除「" + existing.displayName() + "」及其勾选的全部模型（当前使用中的模型不受影响）。",
                     style = MaterialTheme.typography.bodyMedium,
+                    color = WcaiText,
                 )
             },
             confirmButton = {
