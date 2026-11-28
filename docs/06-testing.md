@@ -25,7 +25,7 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 ./gradlew :app:testDebugUnitTest --no-daemon
 ```
 
-结果：**BUILD SUCCESSFUL**。Phase A 基线 33 项 → Phase B 63 项 → Phase C1 后 83 项 → Phase C3 后 97 项 → Phase C4.1/C4.3 后 112 项 → Phase C4.2/C4.4 后 124 项 → P1/P2 修复后 169 项 → 补测试缺口（第一批）175 项 → 第二批 190 项 → P1-3 备份加固 197 项 → P2-3 媒体边界 204 项 → P2-4 记忆开关 219 项 → P2-8 慢请求保护 227 项 → **审查遗留补齐后共 233 项（2026-11-28 全绿；本次条目以 §17 为准）**：
+结果：**BUILD SUCCESSFUL**。Phase A 基线 33 项 → Phase B 63 项 → Phase C1 后 83 项 → Phase C3 后 97 项 → Phase C4.1/C4.3 后 112 项 → Phase C4.2/C4.4 后 124 项 → P1/P2 修复后 169 项 → 补测试缺口（第一批）175 项 → 第二批 190 项 → P1-3 备份加固 197 项 → P2-3 媒体边界 204 项 → P2-4 记忆开关 219 项 → P2-8 慢请求保护 227 项 → **审查遗留补齐后共 233 项（2026-11-28 全绿；本次条目以 §17 为准）** → 模型页改版 257（§18）→ 聚合元数据 277（§18.1）→ 思考档位链路 300/301/284/291/292/282 → **283（§18.2 thinking 加 disabled）→ 视觉 UI 改版后 289 项（§18.3，2026-11-28 全绿）**：
 
 | 测试类 | 项数 | 说明 |
 |---|---|---|
@@ -1134,3 +1134,28 @@ String name = "wcai_send_" + hint + "." + ext;
 - 设备现场已恢复（provider=MockLLM/mock-model、thinkingLevel 空、whitelist/owner/token 原样）
 
 **红线核对**：插件零改动；协议/DB schema 未变；默认档请求体字节不变（单测锁定）；档位/预算映射集中在 ReasoningTiers；无 Key/token 落仓库。
+
+### 18.3 视觉模型配置 UI 改版（2026-11-28，App 1.7.7）
+
+**需求**：视觉配置的「启用视觉」与「同意上传图片」两开关合并为单个开关；第一级视觉卡片保留合并后的「启用视觉」+「复用语言模型配置」两个按钮；其余配置项复用语言模型编辑页（ModelEditScreen）改版后的 UI。
+
+**改动（App-only，插件/协议/DB 零改动，引擎零改动）**：
+
+| 文件 | 内容 |
+|---|---|
+| `Config.kt` | `VisionConfig` 新增 `withMergedSwitch(on)`（开=enabled/consent 同步置 true、关=同步置 false）与 `mergedSwitchOn`（显示态=`enabled && consent`）；**数据模型/JSON/`isConfigured()` 不变**——隐私红线不变（仍双开才上传） |
+| `MainViewModel.kt` | 新增 `setVisionEnabled(on)`（合并开关唯一写入口，toast 提示）与 `saveVisionProvider(provider, maxTokens)`（只保存 provider/maxTokens，不触碰开关）；`testVisionConnection` 未配置文案去掉「勾选同意」措辞 |
+| `ModelScreen.kt` | 视觉卡片重写：说明文字 + 配置摘要行（标题=provider.name，副标题=`格式 · 模型 · maxTokens tokens` 或「未配置 · 点击录入」，点击进入二级页）+「● 启用视觉」合并开关 +「复用语言模型配置」按钮（拷贝主模型 type/baseUrl/apiKey/model，保留视觉侧 temperature=0.2/maxTokens=900/timeout=60s，name=视觉模型）；原平铺表单（格式三选/URL/Key/模型/Tokens/保存/预设）全部移除 |
+| `VisionEditScreen.kt`（新增） | 「编辑视觉模型」二级页，复用 ModelEditScreen 结构：①接口与密钥（格式三选/URL/Key/名称备注）；②模型列表（「获取模型列表」+**单选**勾选，已选项显示聚合上下文预填信息仅供参考；拉取失败时已选项仍可见）；③视觉参数（视觉最大 Tokens + DeepSeek Flash 预设 + 建议 ≥900 提示）；底部「保存配置」（校验 URL 非空+已选模型，同语言模型页）与「测试视觉」（先静默保存再测试，停留页面）；保存不改动 enabled/consent |
+| `AppRoot.kt` | 新增 `vision_edit` 子页路由与标题「编辑视觉模型」；ModelScreen 增加 `onOpenVisionEdit` 回调 |
+| `VisionConfigTest.kt`（新增 6 项） | 合并开/关同步置位、不改 provider/maxTokens、旧数据 enabled=true/consent=false 显示为关且打开后双 true、`isConfigured` 仍要求双开+provider 完整（红线回归）、JSON 往返仍保留双字段 |
+
+**自动化**：App 单测 **283→289**（+VisionConfigTest 6）；harness **82/82**（插件零改动）；插件包重构建无差异（1.3.4 不变）。
+
+**真机验证（设备 8d70e509，App 1.7.7 覆盖安装，数据保留；截图在 `reports/ui-177/`）**：
+1. **配置跨升级保留**：vision.enabled/consent=true、deepseek-flash @ api.deepseek.com、modelProfiles 2 条（千帆/DeepSeek，用户重填的真实 Key）完好。
+2. **视觉链路回归（真实 DeepSeek API）**：注入合成「白底蓝色三角」PNG 事件（talker=wxid_e2e_friend，不经插件、不发真实微信）→ `图片缓存成功 img_bff902ee….png · 371B` → `视觉识别成功: 蓝色三角形…背景为纯白色`（准确）→ 主模型正常回复（3021ms）；`/v1/debug/state.vision`: requests=1, api_calls=1, failures=0。
+3. **UI 结构**：第一级视觉卡片=摘要行（「视觉模型 · OpenAI 兼容 · deepseek-flash · 900 tokens」）+「● 启用视觉」+「复用语言模型配置」，平铺表单已移除；点摘要行进入「编辑视觉模型」二级页（三卡片齐全、已选模型预填、保存/测试视觉在底部）。
+4. **合并开关联动**：点开关关 → `/v1/debug/state` vision.enabled=false **且** consent=false（同步置位）；再点开 → 双 true，按钮恢复「● 启用视觉」。
+
+**红线核对**：插件零改动；协议/DB schema 未变；`isConfigured()` 双开语义不变（单测锁定）；`SettingsRedaction` 掩码面不变（未新增密钥字段）；模型页语言模型部分未触碰（ModelProfilesTest/ModelListClientTest/ModelMetaTest/LlmReasoningTest/SettingsRedactionTest 随全量基线通过）；无 Key/token 落仓库（文档一律 `sk-…` 占位）。

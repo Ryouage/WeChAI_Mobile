@@ -132,7 +132,7 @@ Phase B 已实现"图片消息 + 视觉模型"两段式，Phase C1 在此基础�
 
 1. **图片落地（B1，不依赖视觉 API）**：插件在图片消息时读取微信本地已解密的缩略图（`THUMBNAIL_DIRPATH://th_<hash>`），以 Base64 `image_b64` 上报；App 校验魔数/大小后写入私有缓存 `cache/media/`，得到当轮 `media_path`。插件不调用 WA `downloadImg`、不联网、不新增线程。
 2. **表情包语义（C1，新增）**：插件在 `msg_type=emoji` 时读取原始 XML，提取表情 `md5` 与 `cdnurl`，清洗（`*#*`→`:`、`&amp;`→`&`）后复用可选字段 `image_md5`/`image_url` 上报；**插件不下载、不联网**。App 侧优先 `image_b64`（若有），否则按 `image_url` 下载——**仅表情包允许下载**，且必须先通过 SSRF 白名单（仅腾讯系域名）、建连 4s/读 6s、≤1.2MB；下载字节经 `MediaCache.storeBytes` 魔数校验（JPEG/PNG/GIF/WEBP）后原子落盘，得到当轮 `media_path`，失败回落占位。**图片消息的 `image_url` 是 CDN key，永不下载。**
-3. **视觉描述（B2 + C1）**：若视觉模型已配置（`VisionConfig.enabled && consent && provider.isConfigured()`，**双开关**：启用 + 同意上传图片，隐私同意必须显式打开），App 读取本地图片并调用视觉 API（OpenAI 兼容 `image_url` data URL / Anthropic image block / Gemini inline_data），提示词要求"只描述确实看到的，不确定就说不确定"；返回的文字描述注入主模型系统提示词，并同时附在当前 user 消息文本里（`[图片]（图片内容：…）` / `[表情包]（图片内容：…）`）以避免主模型把历史占位误当成"图片/表情没加载出来"。**图片与表情包都走这条视觉链路。**
+3. **视觉描述（B2 + C1）**：若视觉模型已配置（`VisionConfig.enabled && consent && provider.isConfigured()`，**双开关**：启用 + 同意上传图片——App 1.7.7 起 UI 合并为单个「启用视觉」开关，内部 enabled/consent 双字段同步置位，隐私语义不变），App 读取本地图片并调用视觉 API（OpenAI 兼容 `image_url` data URL / Anthropic image block / Gemini inline_data），提示词要求"只描述确实看到的，不确定就说不确定"；返回的文字描述注入主模型系统提示词，并同时附在当前 user 消息文本里（`[图片]（图片内容：…）` / `[表情包]（图片内容：…）`）以避免主模型把历史占位误当成"图片/表情没加载出来"。**图片与表情包都走这条视觉链路。**
 4. **主模型回复**：主模型仍使用 App「模型」页配置的原 provider 与人格/记忆/工具链路，只多了"系统已经看到画面/图案"的媒体说明；模型不能直接看到图片字节。
 5. **失败降级**：视觉未配置/未同意/媒体缺失/下载失败/HTTP 错误/空描述，任何一步失败都回落 Phase A 占位提示词（"看不到画面、不要编造"文案不变），不阻塞回复、不报错。动图/GIF 表情以原始字节交视觉 API，部分 provider 可能不支持 → 按失败降级。
 6. **媒体回发（C3，新增）**：当用户明确要求"再发一遍/重发刚才那张图或表情"时，App 读取**本会话最近一次**成功缓存的图片/表情（`media_last_<talker>` 指针指向的私有缓存文件），把字节随回复 `reply.media` 交给插件，由插件写入自身缓存目录并调用 WA `sendImage` 发出；文字先发、约 300ms 后再发媒体，一次最多 1 张、源文件 ≤500KB。模型输出 `resend_last_media:true`，或用户文本命中「再发/重发/复读/再来一次/再来一张」的兜底判断，都会触发。重发的是**本机已缓存的原图字节**，不联网、不重新下载、不经过第三方视觉 API；不会重发未缓存或更早的历史媒体，缓存被 trim/清理后回落纯文字；失败只记日志，不影响文字回复。
@@ -142,7 +142,7 @@ Phase B 已实现"图片消息 + 视觉模型"两段式，Phase C1 在此基础�
 
 配置与费用：
 
-- App「模型」页 →「视觉模型（图片理解）」区：启用、同意上传图片、接口类型、Base URL、API Key、模型名、最大 Tokens（默认 900）、「复用上方配置」、「DeepSeek Flash 预设」、「测试视觉连接」（用内联 PNG 验证请求格式）。
+- App「模型」页 →「视觉模型（图片理解）」区（**1.7.7 改版**）：第一级=配置摘要行（点击进入「编辑视觉模型」二级页）+「启用视觉」合并开关+「复用语言模型配置」；二级页=接口类型、Base URL、API Key、名称备注、「获取模型列表」勾选单个模型、最大 Tokens（默认 900）、「DeepSeek Flash 预设」、「保存配置」、「测试视觉」（用内联 PNG 验证请求格式）。
 - **DeepSeek `deepseek-chat` 不支持图片**；视觉模型建议 `deepseek-flash`（支持 text+image，有 reasoning，`maxTokens` 建议 ≥900，否则 content 可能为空）/ Qwen-VL / GPT-4o-mini / Gemini Flash。
 - **隐私**：图片/表情包会上传到你填写的视觉 API，费用与第三方隐私政策由用户承担；**表情包图片本身先从腾讯 CDN 下载到本机私有缓存（仅表情包、仅白名单域名），不经过第三方**，上传只发生在视觉双开关打开时。API Key 只保存在设备 shared_prefs，不进仓库/文档/日志；本机不打印完整 `cdnurl`/Key（插件日志只打 host 与长度）；debug 接口 `/v1/debug/state` 对**四个**密钥字段做掩码：`provider.apiKey`、`vision.provider.apiKey`、`search.apiKey`、`bridge.token`（统一由 `SettingsRedaction` 处理，P1-1）。Phase C3 的重发媒体只读取本机私有的已缓存图片/表情并交给微信发送，不新增任何上传/联网路径。
 - 当前限制：图片消息只使用微信缩略图（约 120~180px），大图/文字截图识别质量受限。微信原图是 wxgf 私有 HEVC 容器，**Phase C2 经 0 号实验后暂停**（2026-11-27）：原图只在设备使用者点开大图时由微信瞬时落盘（实测点开瞬间 <0.5s），而插件收图后 <1s 就处理事件，**事件处理时原图必然不存在**；真实路径为 `image2/<缩略图 hash>/<缩略图 hash>.jpg`（不是 `<image_md5>.jpg`）。结论与 12 个离线样本见 `docs/06-testing.md` §15。表情包使用 `cdnurl` 下载的明文 PNG/JPEG/GIF（cdnurl 有时效性、失败即回落占位；GIF 是否被视觉 provider 支持取决于服务商）。图片消息的 `image_url` 是 CDN key 不是 URL，未做下载/AES 解密。详见 `docs/07-limitations.md` §4.1/§4.2。
