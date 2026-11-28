@@ -305,6 +305,28 @@ public class Harness {
         check("大响应后文本链路仍正常", waitUntil(() -> host.sent.size() >= 1, 8000));
         }
 
+        // 14e. 解码后 >700KB 的媒体（审查「测试缺口 6③」，夹具 media-too-big=解码 700,001 字节）：
+        // 与 14b 的 media-large（1.4M 字符纯占位串，触发 900,000 字符上限）是不同语义的载荷——
+        // 本夹具是「解码后超过 700KB 字节上限」的真实形状大文件。因 700,001 字节的合法 b64 必为
+        // 933,336 字符 > 900,000 上限，拒绝实际发生在 b64 长度门（见 MockHost 注释）；断言锁定
+        // 用户可见结果：媒体不发送、文字照发、worker 不崩溃。
+        if (!realMode) {
+        host.replyMode = "media-too-big";
+        host.sent.clear();
+        int bigImagesBefore = host.sentImages.size();
+        deliver(msg("wxid_friend", "wxid_friend", false, false, "重发解码超限媒体", false));
+        boolean bigTextSent = waitUntil(() -> host.sent.size() >= 1, 8000);
+        Thread.sleep(800);
+        check("解码超限媒体(>700KB)文字仍发送", bigTextSent);
+        // 不调用 sendImage 且不崩溃：随后的文本回归能正常回复 = worker 存活
+        host.sent.clear();
+        deliver(msg("wxid_friend", "wxid_friend", false, false, "解码超限后文本回归", false));
+        boolean bigWorkerAlive = waitUntil(() -> host.sent.size() >= 1, 8000);
+        check("解码超限媒体不调用 sendImage 且 worker 不崩溃",
+            host.sentImages.size() == bigImagesBefore && bigWorkerAlive);
+        host.replyMode = "reply";
+        }
+
         // 11. 去重：同一条消息重复投递只处理一次
         host.sent.clear();
         MockMsg dup = msg("wxid_friend", "wxid_friend", false, false, "重复消息", false);

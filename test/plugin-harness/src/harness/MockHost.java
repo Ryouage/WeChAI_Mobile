@@ -141,6 +141,31 @@ public class MockHost {
             reply.put("media", new JSONArray().put(media));
             resp.put("reply", reply);
             resp.put("engine", new JSONObject().put("provider", "mock").put("model", "mock").put("latency_ms", 1).put("pad", sb.toString()));
+        } else if ("media-too-big".equals(replyMode)) {
+            // 审查「测试缺口 6③」夹具：解码后 >700,000 字节的媒体（对应 Bridge.wcaiSendAppMedia 的字节上限）。
+            // 数学事实：700,001 字节经标准 base64 = 933,336 字符 > 900,000 字符上限，因此该载荷会先被
+            // b64 长度门拦截；合法 b64 在 900,000 字符上限内最多解出 675,000 字节，「解码 >700,000 字节」
+            // 分支对合法 base64 输入不可达（防御性深一层）。本夹具锁定的是用户可见结果——
+            // 「解码后 >700KB 的媒体绝不被发送、文字照发、不崩溃」；若未来字符上限放宽到 >933,336，
+            // 同一夹具会自动落到字节门分支。与 media-large（纯重复占位串）不同，本载荷是真实形状的大文件。
+            int bigLen = 700_001;
+            byte[] big = new byte[bigLen];
+            for (int i = 0; i < bigLen; i++) big[i] = MOCK_MEDIA_BYTES[i % MOCK_MEDIA_BYTES.length];
+            String bigB64 = java.util.Base64.getEncoder().encodeToString(big);
+            resp.put("ok", true).put("request_id", "mock-media-too-big").put("action", "reply");
+            JSONObject reply = new JSONObject();
+            String text = "好，再发一次～";
+            reply.put("text", text);
+            reply.put("parts", new JSONArray().put(text));
+            reply.put("delay_ms", 0);
+            JSONObject media = new JSONObject();
+            media.put("kind", "image");
+            media.put("mime", "image/jpeg");
+            media.put("md5", "mocktoobig001");
+            media.put("b64", bigB64);
+            reply.put("media", new JSONArray().put(media));
+            resp.put("reply", reply);
+            resp.put("engine", new JSONObject().put("provider", "mock").put("model", "mock").put("latency_ms", 1));
         } else if ("media".equals(replyMode) || "media-bad".equals(replyMode)) {
             resp.put("ok", true).put("request_id", "mock-media").put("action", "reply");
             JSONObject reply = new JSONObject();
