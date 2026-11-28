@@ -1130,7 +1130,7 @@ String name = "wcai_send_" + hint + "." + ext;
 - **DeepSeek 家族修正（App 1.7.1）**：provider=model=deepseek-v4.1-flash → 注入事件 → mock 请求日志 **reasoning_effort 序列 ['low', 'max']**（low/max 两档端到端 ✓；off 不发送、medium→clamp high 由单测锁定）
 - **直传简化（App 1.7.2）**：`glm-4.6`+超高 → 请求体 **`"reasoning_effort": "xhigh"`** 原样透传（1.7.1 会改写为 thinking.type，1.7.2 起不再改写）；`deepseek-v4.1-flash`+低 → `"reasoning_effort": "low"`；均无 thinking/enable_thinking 家族字段；off/空回归不变
 - **档位探测（App 1.7.3/1.7.4）→ 已撤销（1.7.5）**：探测+对照组机制（1.7.3 逐档 HTTP 探测、1.7.4 对照组假档位防「静默忽略」虚报）按用户要求于 1.7.5 整体撤销，改为思考参数自主配置（见下）
-- **思考参数自主配置（App 1.7.5；1.7.6 thinking 加 disabled）**：修改窗口 = ①`thinking` 参数三态选择（不添加/enabled/disabled，请求体 `thinking: {"type": <值>}`，对应 GLM 等）；②`reasoning_effort` 参数开关 + 取值输入（快选 off/low/medium/high/xhigh/max、可手输任意值，请求体原样直传）；两参数独立、按模型条目保存、激活同步、默认都不添加 → 请求体与无思考参数完全一致；旧字段自动迁移（thinkingLevel 非 off → reasoningEffort；thinkingEnabled=true → thinkingParam=enabled）。真机：deepseek-v4.1-flash + thinkingParam=disabled + effort=low → mock 请求体含 **`thinking: {type:disabled}` 与 `reasoning_effort: "low"`**；默认态两字段均无（回归 ✓）（对照组 200 → 不枚举）
+- **思考参数自主配置（App 1.7.5；1.7.6 thinking 加 disabled）**：修改窗口 = ①`thinking` 参数三态选择（不添加/enabled/disabled，请求体 `thinking: {"type": <值>}`，对应 GLM 等）；②`reasoning_effort` 参数开关 + 取值输入（快选 off/low/medium/high/xhigh/max、可手输任意值，请求体原样直传）；两参数独立、按模型条目保存、激活同步、默认都不添加 → 请求体与无思考参数完全一致；旧字段自动迁移（thinkingLevel 非 off → reasoningEffort；thinkingEnabled=true → thinkingParam=enabled）。真机：deepseek-v4.1-flash + thinkingParam=disabled + effort=low → mock 请求体含 **`thinking: {type:disabled}` 与 `reasoning_effort: "low"`**；默认态两字段均无（回归 ✓）
 - 设备现场已恢复（provider=MockLLM/mock-model、thinkingLevel 空、whitelist/owner/token 原样）
 
 **红线核对**：插件零改动；协议/DB schema 未变；默认档请求体字节不变（单测锁定）；档位/预算映射集中在 ReasoningTiers；无 Key/token 落仓库。
