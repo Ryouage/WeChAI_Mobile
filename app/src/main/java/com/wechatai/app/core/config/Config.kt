@@ -72,6 +72,14 @@ data class VisionConfig(
 ) {
     fun isConfigured(): Boolean = enabled && consent && provider.isConfigured()
 
+    // 视觉改版（2026-11-28）：UI 合并为单个「启用视觉」开关。
+    // 隐私红线不变：仍要求 enabled+consent 双开才会上传图片，UI 开=两字段同步置 true、关=同步置 false。
+    /** 合并开关：开 = enabled/consent 同步置 true，关 = 同步置 false */
+    fun withMergedSwitch(on: Boolean): VisionConfig = copy(enabled = on, consent = on)
+
+    /** 合并开关的显示态：enabled 与 consent 同时为 true 才视为开启（兼容旧数据两字段不一致的情况） */
+    val mergedSwitchOn: Boolean get() = enabled && consent
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("enabled", enabled); put("consent", consent); put("provider", provider.toJson())
         put("maxTokens", maxTokens)

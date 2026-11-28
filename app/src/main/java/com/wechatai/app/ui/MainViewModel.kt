@@ -266,11 +266,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showToast("当前使用: " + p.displayName() + "_" + entry.displayName())
     }
 
+    /** 视觉改版：合并后的「启用视觉」开关（开 = enabled+consent 同步置 true，隐私红线不变） */
+    fun setVisionEnabled(on: Boolean) {
+        updateSettings { it.copy(vision = it.vision.withMergedSwitch(on)) }
+        showToast(if (on) "视觉已启用（图片将上传到你配置的视觉 API）" else "视觉已关闭")
+    }
+
+    /** 视觉改版：保存视觉 provider 与 maxTokens（不改动 enabled/consent，开关在第一级页面） */
+    fun saveVisionProvider(provider: ProviderConfig, maxTokens: Int) {
+        updateSettings { it.copy(vision = it.vision.copy(provider = provider, maxTokens = maxTokens)) }
+        showToast("视觉模型配置已保存")
+    }
+
     /** 视觉连通性测试：写入 1 张内联测试 PNG，调用视觉模型要求描述 */
     fun testVisionConnection() {
         val cfg = settings.value.vision
         if (!cfg.isConfigured()) {
-            _testState.value = TestState(false, false, "请先启用视觉模型、勾选同意上传图片，并填写视觉接口/Key/模型")
+            _testState.value = TestState(false, false, "请先启用视觉，并在视觉配置中填写接口地址 / API Key / 模型名")
             return
         }
         _testState.value = TestState(true)

@@ -26,7 +26,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wechatai.app.core.config.ModelProfileEntry
 import com.wechatai.app.core.config.ModelProviderProfile
 import com.wechatai.app.core.config.ProviderConfig
-import com.wechatai.app.core.config.VisionConfig
 import com.wechatai.app.ui.components.AppTextField
 import com.wechatai.app.ui.components.LabeledSlider
 import com.wechatai.app.ui.components.LoadingRow
@@ -46,28 +45,12 @@ internal fun apiFormatLabel(format: String): String = when (format) {
 }
 
 @Composable
-fun ModelScreen(vm: MainViewModel, onOpenEdit: (String) -> Unit) {
+fun ModelScreen(vm: MainViewModel, onOpenEdit: (String) -> Unit, onOpenVisionEdit: () -> Unit) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val test by vm.testState.collectAsStateWithLifecycle()
     // 生成参数为全局卡片，作用于「当前使用中」的 settings.provider
     var temperature by remember { mutableStateOf(settings.provider.temperature.toFloat()) }
     var maxTokens by remember { mutableStateOf(settings.provider.maxTokens.toString()) }
-    var visionEnabled by remember { mutableStateOf(settings.vision.enabled) }
-    var visionConsent by remember { mutableStateOf(settings.vision.consent) }
-    var visionType by remember { mutableStateOf(settings.vision.provider.type) }
-    var visionBaseUrl by remember { mutableStateOf(settings.vision.provider.baseUrl) }
-    var visionApiKey by remember { mutableStateOf(settings.vision.provider.apiKey) }
-    var visionModel by remember { mutableStateOf(settings.vision.provider.model) }
-    var visionMaxTokens by remember { mutableStateOf(settings.vision.maxTokens.toString()) }
-    LaunchedEffect(settings.vision) {
-        visionEnabled = settings.vision.enabled
-        visionConsent = settings.vision.consent
-        visionType = settings.vision.provider.type
-        visionBaseUrl = settings.vision.provider.baseUrl
-        visionApiKey = settings.vision.provider.apiKey
-        visionModel = settings.vision.provider.model
-        visionMaxTokens = settings.vision.maxTokens.toString()
-    }
     LaunchedEffect(settings.provider) {
         temperature = settings.provider.temperature.toFloat()
         maxTokens = settings.provider.maxTokens.toString()
@@ -83,24 +66,30 @@ fun ModelScreen(vm: MainViewModel, onOpenEdit: (String) -> Unit) {
         }
         vm.showToast("生成参数已保存")
     }
-    fun saveVision() {
-        val cfg = VisionConfig(
-            enabled = visionEnabled,
-            consent = visionConsent,
-            provider = ProviderConfig(
-                type = visionType,
-                name = "视觉模型",
-                baseUrl = visionBaseUrl.trim(),
-                apiKey = visionApiKey.trim(),
-                model = visionModel.trim(),
-                temperature = 0.2,
-                maxTokens = 900,
-                timeoutMs = 60_000L,
-            ),
-            maxTokens = visionMaxTokens.toIntOrNull() ?: 900,
-        )
-        vm.updateSettings { it.copy(vision = cfg) }
-        vm.showToast("视觉模型配置已保存")
+    /** 视觉改版：把当前语言模型的接口/Key/模型拷贝为视觉配置（保留视觉侧 temperature/maxTokens/timeout 默认值） */
+    fun reuseMainProviderForVision() {
+        val p = settings.provider
+        if (!p.isConfigured()) {
+            vm.showToast("语言模型尚未配置，无法复用")
+            return
+        }
+        vm.updateSettings {
+            it.copy(
+                vision = it.vision.copy(
+                    provider = ProviderConfig(
+                        type = p.type,
+                        name = "视觉模型",
+                        baseUrl = p.baseUrl,
+                        apiKey = p.apiKey,
+                        model = p.model,
+                        temperature = 0.2,
+                        maxTokens = 900,
+                        timeoutMs = 60_000L,
+                    ),
+                ),
+            )
+        }
+        vm.showToast("已复用语言模型配置；深色 chat 模型不支持图片，请在编辑页确认模型名")
         vm.refresh()
     }
     LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -160,53 +149,43 @@ fun ModelScreen(vm: MainViewModel, onOpenEdit: (String) -> Unit) {
         item {
             SectionCard("视觉模型（图片理解）") {
                 Text(
-                    "开启并同意后，图片消息会先交给视觉模型识别画面，再把识别结果提供给主模型回复。图片会上传到你配置的视觉 API，请确认隐私与费用。深色 chat 模型（如 deepseek-chat）不支持图片，请使用 deepseek-flash / qwen-vl / gpt-4o-mini / gemini-flash 等。",
+                    "开启后图片/表情包会先交给视觉模型识别画面，再把识别结果提供给主模型回复。图片会上传到你配置的视觉 API（开启即表示同意），请确认隐私与费用。深色 chat 模型（如 deepseek-chat）不支持图片，请使用 deepseek-flash / qwen-vl / gpt-4o-mini / gemini-flash 等。",
                     style = MaterialTheme.typography.bodySmall,
                     color = WcaiMuted,
                 )
                 Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SecondaryButton((if (visionEnabled) "● " else "") + "启用视觉", { visionEnabled = !visionEnabled }, Modifier.weight(1f))
-                    SecondaryButton((if (visionConsent) "● " else "") + "同意上传图片", { visionConsent = !visionConsent }, Modifier.weight(1f))
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SecondaryButton("复用上方配置", {
-                        visionType = settings.provider.type
-                        visionBaseUrl = settings.provider.baseUrl
-                        visionApiKey = settings.provider.apiKey
-                        visionModel = settings.provider.model
-                    }, Modifier.weight(1f))
-                    SecondaryButton("DeepSeek Flash", {
-                        visionType = ProviderConfig.TYPE_OPENAI
-                        visionBaseUrl = "https://api.deepseek.com/v1"
-                        visionModel = "deepseek-flash"
-                    }, Modifier.weight(1f))
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(
-                        ProviderConfig.TYPE_OPENAI to "OpenAI 兼容",
-                        ProviderConfig.TYPE_ANTHROPIC to "Anthropic",
-                        ProviderConfig.TYPE_GEMINI to "Gemini",
-                    ).forEach { (id, label) ->
-                        SecondaryButton(
-                            (if (visionType == id) "● " else "") + label,
-                            { visionType = id },
-                            Modifier.weight(1f),
+                val vp = settings.vision.provider
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f).clickable(onClick = onOpenVisionEdit)) {
+                        Text(
+                            if (vp.name.isNotBlank()) vp.name else "视觉模型",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            if (vp.isConfigured()) apiFormatLabel(vp.type) + " · " + vp.model + " · " + settings.vision.maxTokens + " tokens"
+                            else "未配置 · 点击录入接口地址与 API Key",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = WcaiMuted,
                         )
                     }
+                    SecondaryButton(
+                        (if (settings.vision.mergedSwitchOn) "● " else "") + "启用视觉",
+                        { vm.setVisionEnabled(!settings.vision.mergedSwitchOn) },
+                    )
                 }
                 Spacer(Modifier.height(8.dp))
-                AppTextField("视觉接口地址 (Base URL)", visionBaseUrl, { visionBaseUrl = it }, placeholder = "https://api.deepseek.com/v1")
-                AppTextField("视觉 API Key", visionApiKey, { visionApiKey = it }, placeholder = "sk-…", isPassword = true)
-                AppTextField("视觉模型名称", visionModel, { visionModel = it }, placeholder = "deepseek-flash")
-                AppTextField("视觉最大 Tokens", visionMaxTokens, { visionMaxTokens = it.filter { c -> c.isDigit() } }, keyboardType = androidx.compose.ui.text.input.KeyboardType.Number)
-                Spacer(Modifier.height(8.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    PrimaryButton("保存视觉配置", { saveVision() }, Modifier.weight(1f))
-                    SecondaryButton("测试视觉", { saveVision(); vm.testVisionConnection() }, Modifier.weight(1f))
-                }
+                SecondaryButton("复用语言模型配置", { reuseMainProviderForVision() }, Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "点配置行编辑视觉模型（接口/Key/模型列表）；「复用语言模型配置」把当前使用模型的接口/Key/模型拷贝为视觉配置。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = WcaiMuted,
+                )
             }
         }
     }
