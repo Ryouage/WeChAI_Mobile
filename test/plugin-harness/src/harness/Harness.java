@@ -237,6 +237,51 @@ public class Harness {
         host.replyMode = "reply";
         }
 
+        // 14d. P3-2：wcai_send_* 清理——删旧留新、数量上限、不误删其它文件
+        if (!realMode) {
+        java.io.File cdir = new java.io.File(cacheDir);
+        // 造 3 个「很旧」的 wcai_send_*（mtime 设为 30 天前）+ 1 个无关文件
+        long oldTs = System.currentTimeMillis() - 30L * 24 * 60 * 60 * 1000;
+        String[] oldNames = { "wcai_send_old1.png", "wcai_send_old2.png", "wcai_send_old3.png" };
+        for (String n : oldNames) {
+            java.io.File f = new java.io.File(cdir, n);
+            java.nio.file.Files.write(f.toPath(), new byte[]{1, 2, 3});
+            f.setLastModified(oldTs);
+        }
+        java.io.File unrelated = new java.io.File(cdir, "wcai_trace.log");
+        java.nio.file.Files.write(unrelated.toPath(), "trace".getBytes("UTF-8"));
+
+        host.replyMode = "media";
+        host.mediaMd5 = "mockmedia001";
+        host.sent.clear();
+        int before224 = host.sentImages.size();
+        deliver(msg("wxid_friend", "wxid_friend", false, false, "清理旧媒体测试", false));
+        waitUntil(() -> host.sent.size() >= 1, 8000);
+        boolean p32sent = waitUntil(() -> host.sentImages.size() > before224, 8000);
+        Thread.sleep(600);
+        check("P3-2 清理后仍能发送媒体", p32sent);
+        int alive = 0;
+        for (String n : oldNames) {
+            if (new java.io.File(cdir, n).exists()) alive++;
+        }
+        check("P3-2 过期 wcai_send_* 已被清理", alive == 0);
+        check("P3-2 不误删其它缓存文件", unrelated.exists());
+        // 跨轮保留：刚发出的文件在「下一次发送触发清理」时必须仍在（保留窗口生效）
+        if (p32sent) {
+            String firstSent = host.sentImages.get(host.sentImages.size() - 1).text;
+            host.mediaMd5 = "mockmedia002";
+            host.sent.clear();
+            int before2nd = host.sentImages.size();
+            deliver(msg("wxid_friend", "wxid_friend", false, false, "第二次触发清理", false));
+            waitUntil(() -> host.sentImages.size() > before2nd, 8000);
+            Thread.sleep(600);
+            check("P3-2 上一轮刚发的文件在下次清理时未被删除", new java.io.File(firstSent).exists());
+            host.mediaMd5 = "mockmedia001";
+        }
+        host.replyMode = "reply";
+        }
+
+
 
         // 14b. 大响应回归（审查「测试缺口 6①」）：v1.3.2 修过「逐字符读响应卡死 worker」，
         // 这里用 >1MB 且含 1.4M 字符 base64 的响应验证分块字节读仍然完成且不超时。

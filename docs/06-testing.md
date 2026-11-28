@@ -65,7 +65,7 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 - `AgentEngineTest`（Phase C4.4 扩展）：历史媒体重识别命中缓存不调 API、未命中调用并写缓存、`force` 绕过缓存、媒体文件缺失计入 missing、talker/limit 过滤、视觉未配置时全部失败；**P1-4b 扩展**：过期 `seen_event_*` 清理与 24h 节流。
 - `PromptBuilderTest`（P2-2 扩展）、`MediaFetcherTest`（P1-2 扩展）、`SettingsRedactionTest`/`EventGateTest`/`KVRetentionTest`/`LocalHttpServerTest`/`BridgeAuthTest`（P1-1/P2-1/P1-4/P2-5/P2-6 新增）见 §17.1。
 
-## 3. 插件 JVM 仿真测试（76/76 通过）
+## 3. 插件 JVM 仿真测试（80/80 通过）
 
 命令：
 ```bash
@@ -475,7 +475,7 @@ WeChatAI 已回复 渚 · 1 段 · 1496ms
 **自动化基线（2026-11-26 全绿）**：
 
 - App：`./gradlew :app:testDebugUnitTest --no-daemon` → **97/97**（Phase C1 83 + C3 新增 14）；
-- 插件：`bash test/plugin-harness/run.sh mock` → **76/76**（Phase B 54 + C1 5 + C3 8 + §17.6 大响应回归 4 + §17.13 文件名清洗 5）。
+- 插件：`bash test/plugin-harness/run.sh mock` → **80/80**（Phase B 54 + C1 5 + C3 8 + §17.6 大响应回归 4 + §17.13 文件名清洗 5 + §17.14 过期媒体清理 4）。
 
 ### 13.1 实现要点
 
@@ -965,3 +965,46 @@ String name = "wcai_send_" + hint + "." + ext;
 **产物**：`dist/WeChatAI-Plugin-1.3.3.zip`（9 files，25,189B；1.3.2 保留为历史）。**App 无需改动**（本次只在插件侧），App 仍为 1.5.5。
 
 **红线核对**：未新增脚本线程/定时器；未调用 `downloadImg`；`Http.java` 分块字节读取未动；协议 `protocol=1` 未变、未新增字段；2MB/900KB 上限未放宽；插件仍单 worker + `poll(60s)`。
+
+### 17.14 P3-2 插件清理过期重发媒体 + 插件 1.3.4（2026-11-28，真机验收）
+
+**问题**（审查 P3-2）：C3 重发把待发媒体写成 `cacheDir/wcai_send_<md5>.<ext>`，**发送后从不删除**，长期使用无上限累积（每文件 ≤700KB）。审查当时的顾虑是「`sendImage` 是否异步引用文件未验证，立即删可能导致发送失败」，因此保守起见只记录在案。
+
+**方案（按用户确认的「延迟一段时间 / 下次发送前清理旧的」）**：不做「发完立即删」，改为**下次发送前清理 + 时间窗 + 数量上限**。
+
+| 设计点 | 说明 |
+|---|---|
+| **不立即删** | 规避 `sendImage` 异步引用未验证的风险：刚发出的文件绝不会被删 |
+| **保留窗口 24h** | 只删 `mtime` 早于 24 小时的 `wcai_send_*`；跨轮验证过「上一轮刚发的下次清理时仍在」 |
+| **数量上限 20** | 即使都很新也只保留最近 20 个（约 ≤14MB），防刷屏式重发撑爆目录 |
+| **原地清理** | 在既有 `wcaiSendAppMedia`（worker 线程）内同步执行，**不新增线程/定时器**（插件红线） |
+| **异常静默** | 清理失败只写 trace，绝不影响本条媒体发送 |
+
+实现：`Bridge.java` 新增 `wcaiPruneOldSentMedia()`（遍历 cacheDir → 过滤 `wcai_send_` 前缀 → 按 mtime 插入排序 → 删过期或超量的）；常量用脚本级变量 `WCAI_SENT_MEDIA_KEEP_MS`（24h）/ `WCAI_SENT_MEDIA_MAX_FILES`（20），规避 BeanShell 静态字段限制。
+
+**harness（76 → 80，+4 项）**：
+- P3-2 清理后仍能发送媒体；过期 `wcai_send_*` 已被清理；不误删其它缓存文件（`wcai_trace.log` 保留）；**上一轮刚发的文件在下次清理时未被删除**（跨轮验证保留窗口）。
+
+**变异验证（两次，第二次暴露了测试盲区）**：
+1. 去掉 `wcaiPruneOldSentMedia()` 调用 → 「过期 wcai_send_* 已被清理」失败；
+2. 把保留窗口改成 0 → **首版测试没抓住**。原因：清理发生在写文件**之前**，我最初断言的「刚发出的文件未被删除」恒为真（它根本不在待删列表里）。改为**跨轮断言**（发 A → 再发 B → 验 A 仍在）后，该变异被精确捕获。这条修正本身说明「保守不删新文件」的边界现在被测试锁住了。
+
+**真机验收（1.3.4）**：
+- 预置一个 mtime=2026-10-28 的 `wcai_send_expiredprobe.png`（模拟历史残留）。
+- 真实表情包 + 「再发一遍」触发清理后：
+
+| 文件 | mtime | 结果 |
+|---|---|---|
+| `wcai_send_expiredprobe.png`（构造） | 10-28 | **已删除** |
+| `wcai_send_041e65dd….png` | 11-26 23:15（超 24h） | **已删除** |
+| `wcai_send_d15bfd82….gif` | 11-27 13:17（超 24h） | **已删除** |
+| `wcai_send_724955b5….gif` | 当日 03:09（未满 24h） | 保留 |
+| `wcai_send_345e2435….gif`（本轮新发） | 12:18 | 正常发出 · 296,324B |
+
+- `Cache/` 从 4 个 `wcai_send_*` 降到 **3 个**、总大小 1.6M；重发本身正常（日志 `已重发媒体: … · 296324B`）。
+
+**插件升版本（三项全做）**：`info.prop 1.3.3 → 1.3.4`、`main.java build 20261128a → 20261128b`、`Service.java` 构建标记 `p31-sanitize → p32-prune`。重启微信后日志确认 `v1.3.4 已加载 · 构建 p32-prune`。
+
+**产物**：`dist/WeChatAI-Plugin-1.3.4.zip`（9 files，sha256 `787fb647ec6cc5346953a636ee046a674ac22054c7bf50a3c232b55b4023d493`）；1.3.2/1.3.3 保留为历史。**App 零改动**（仍 1.5.5）。
+
+**红线核对**：未新增线程/定时器（清理在既有 worker 线程内）；未调 `downloadImg`；`Http.java` 分块读未动；协议未变、未新增字段；2MB/900KB 上限未放宽。

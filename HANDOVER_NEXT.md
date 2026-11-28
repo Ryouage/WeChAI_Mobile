@@ -38,9 +38,9 @@
 2. **C4.4 历史媒体重识别**：`AgentEngine.reanalyzeMedia(talker?, limit, settings, force)` 读取 `messagesWithMedia` → 文件仍在则走视觉链路（复用 C4.1 缓存；force 时强制重识别并覆盖）→ 返回 scanned/processed/cache_hits/api_calls/failures/missing；不触发主模型回复、不写 L1/L2。debug 路由：`GET /v1/debug/media/history`、`POST /v1/debug/media/reanalyze`（仅 debug）。
 3. **C2 暂停**（同上，结论见 §5.7）。
 
-**验收**：App JVM 单测 **227/227**（C4.1 112 + C4.2/C4.4 新增 12 + P1/P2 修复新增 45 + 测试缺口补齐新增 21 + P1-3 备份加固新增 7 + P2-3 媒体边界新增 7 + P2-4 记忆开关新增 15 + P2-8 慢请求保护新增 8）、插件 harness **76/76**（67 + 大响应回归 4 + 文件名清洗 5）、C4.1/C4.3 与 C4.2/C4.4 真机验证通过（C4.2：v1 库 99 条消息迁移后 12 列不丢数据；C4.4：history/reanalyze 命中缓存、force 调 API、重启持久，证据见 §5.6/§5.8）。
+**验收**：App JVM 单测 **227/227**（C4.1 112 + C4.2/C4.4 新增 12 + P1/P2 修复新增 45 + 测试缺口补齐新增 21 + P1-3 备份加固新增 7 + P2-3 媒体边界新增 7 + P2-4 记忆开关新增 15 + P2-8 慢请求保护新增 8）、插件 harness **80/80**（67 + 大响应回归 4 + 文件名清洗 5 + 过期媒体清理 4）、C4.1/C4.3 与 C4.2/C4.4 真机验证通过（C4.2：v1 库 99 条消息迁移后 12 列不丢数据；C4.4：history/reanalyze 命中缓存、force 调 API、重启持久，证据见 §5.6/§5.8）。
 
-**版本**：App **1.5.5**（versionCode 13，debug，minSdk 26 / targetSdk 34；P1/P2 修复 + 测试加固 + P1-3 备份加固 + P2-4 记忆开关 + P2-8 慢请求保护，协议/DB schema 未变）/ 插件 **1.3.3**（构建标记 `p31-sanitize`，P3-1 文件名清洗）/ 桥接协议 **v1**（Phase B/C1/C3 新增字段全部可选，C4 系列未新增字段，向后兼容）。
+**版本**：App **1.5.5**（versionCode 13，debug，minSdk 26 / targetSdk 34；P1/P2 修复 + 测试加固 + P1-3 备份加固 + P2-4 记忆开关 + P2-8 慢请求保护，协议/DB schema 未变）/ 插件 **1.3.4**（构建标记 `p32-prune`，P3-1 文件名清洗 + P3-2 过期媒体清理）/ 桥接协议 **v1**（Phase B/C1/C3 新增字段全部可选，C4 系列未新增字段，向后兼容）。
 
 ### 0.1 交接速览（新会话先看这一节）
 
@@ -64,10 +64,10 @@
 | `app/` | Android App（Kotlin/Compose） | 必读关键文件见下 |
 | `app/src/main/java/com/wechatai/app/core/media/` | **Phase B/C1/C3/C4**：图片缓存/解析/视觉描述 + `MediaFetcher`（表情包 URL 下载/SSRF 白名单）+ `LastMedia`（最近媒体指针/重发）+ `VisionDescCache`（C4.1 描述缓存） | 改图片/表情包/重发/视觉链路时必读 |
 | `plugin/WeChatAI/` | WAuxiliary 插件（BeanShell：main.java + src/*.java） | 必读 |
-| `test/plugin-harness/` | 插件 JVM 仿真测试（BeanShell + MockHost，**76 断言**） | 改插件时读 |
+| `test/plugin-harness/` | 插件 JVM 仿真测试（BeanShell + MockHost，**80 断言**） | 改插件时读 |
 | `tools/` | 构建/部署/测试脚本、Mock LLM（含视觉模式） | 用到时读 |
 | `docs/` | 01 架构、02 桥接协议、03 安装、04 记忆人格、05 工具安全、06 测试、07 限制 | 选读（细节权威文档） |
-| `dist/` | 交付物：App 1.5.5 APK + 插件 1.3.3 zip（历史版本保留） | 发布时更新 |
+| `dist/` | 交付物：App 1.5.5 APK + 插件 1.3.4 zip（历史版本保留） | 发布时更新 |
 | `reports/` | 真机验收截图证据（gitignored） | 只看证据，不要读 |
 | `resume.sh` | 一键构建+单测+插件打包 | 必读命令 |
 
@@ -221,10 +221,10 @@ App(com.wechatai.app, FGS 常驻)
 - App 包名：`com.wechatai.app`；**App 1.5.5（versionCode 13，targetSdk 34，minSdk 26，debug；DB v2）**
 - 插件目录：`/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`；**插件 1.3.2**（C4 系列未改插件）
 - 交付物与 sha256：
-  - `dist/WeChatAI-App-1.5.5-debug.apk` = `20c81f34bbd1a88485c589a093f1d8d9b332ba83d9d41a7abc15f20609b088ce`（当前交付；1.5.4 = `35fb3718…`、1.5.3 = `dd36d15e…`、1.5.2 = `d01e2a7f…`、1.5.1 = `bb79d17f…`、1.5.0 = `23767af7…` 保留为历史）
-  - `dist/WeChatAI-Plugin-1.3.3.zip`（P3-1 文件名清洗；1.3.2 = `b82e4378…` 保留为历史）
+  - `dist/WeChatAI-App-1.5.5-debug.apk` = `7cc7f0189f41053d012ed780ea6bfda048c70a50be5b42fee4fda1a8e5d3cc0f`（当前交付；1.5.4 = `35fb3718…`、1.5.3 = `dd36d15e…`、1.5.2 = `d01e2a7f…`、1.5.1 = `bb79d17f…`、1.5.0 = `23767af7…` 保留为历史）
+  - `dist/WeChatAI-Plugin-1.3.4.zip` = `787fb647ec6cc5346953a636ee046a674ac22054c7bf50a3c232b55b4023d493`（P3-1 + P3-2；1.3.3/1.3.2 保留为历史）
   - 历史产物保留：App 1.0.1 / 1.1.0 / 1.1.1 / 1.2.0 / 1.3.0 / 1.4.0 / 1.5.0，插件 1.0.8 / 1.1.2 / 1.2.3（Phase A/B/C1/C3/C4.1/C4.3 验收见 `docs/06-testing.md` §10/§11/§12/§13/§14）
-  - 插件的 1.2.1 / 1.2.2（C1）、1.3.0 / 1.3.1（C3）为开发中间版本（未保留独立 zip）；**最终交付为 App 1.5.5 + 插件 1.3.3**，App 1.5.5 APK 的 assets 内置副本为 1.3.3（preBuild 已同步）
+  - 插件的 1.2.1 / 1.2.2（C1）、1.3.0 / 1.3.1（C3）为开发中间版本（未保留独立 zip）；**最终交付为 App 1.5.5 + 插件 1.3.4**，App 1.5.5 APK 的 assets 内置插件副本为 **1.3.4**（P3-2 后重建 APK 同步；与 `dist/WeChatAI-Plugin-1.3.4.zip` 一致）
 
 构建 + 单测 + 打包（等价 resume.sh）：
 ```bash
@@ -373,7 +373,7 @@ python tools/e2e_test.py     # 33 项检查（含插件↔App 集成；**不含�
 
 ## 5. Phase B/C1/C3/C4 真机验收证据（2026-11-25 / 11-26 / 11-27）
 
-自动化基线：Phase B 时 App **63/63**、插件 **54/54**；Phase C1 后 App **83/83**、插件 **59/59**；Phase C3 后 App **97/97**、插件 **67/67**；Phase C4.1/C4.3 后 App 112/112；**Phase C4.2/C4.4 后 App 124/124、插件 67/67**；**P1/P2 修复后 App 169/169、插件 67/67（插件零改动）**；补测试缺口第一批后 App 175/175、插件 71/71（§17.6）；第二批后 App 190/190、插件 71/71（§17.7）；P1-3 备份加固后 App 197/197、插件 71/71（§17.8）；P2-3 媒体边界后 App 204/204、插件 71/71（§17.9）；P2-4 记忆开关后 App 219/219、插件 71/71（§17.11）；P2-8 慢请求保护后 App 227/227、插件 71/71（§17.12）；**P3-1 文件名清洗后 App 227/227、插件 76/76（§17.13）**（2026-11-27 复跑，详见 `docs/06-testing.md` §2/§3/§12/§13/§14/§16/§17）。
+自动化基线：Phase B 时 App **63/63**、插件 **54/54**；Phase C1 后 App **83/83**、插件 **59/59**；Phase C3 后 App **97/97**、插件 **67/67**；Phase C4.1/C4.3 后 App 112/112；**Phase C4.2/C4.4 后 App 124/124、插件 67/67**；**P1/P2 修复后 App 169/169、插件 67/67（插件零改动）**；补测试缺口第一批后 App 175/175、插件 71/71（§17.6）；第二批后 App 190/190、插件 71/71（§17.7）；P1-3 备份加固后 App 197/197、插件 71/71（§17.8）；P2-3 媒体边界后 App 204/204、插件 71/71（§17.9）；P2-4 记忆开关后 App 219/219、插件 71/71（§17.11）；P2-8 慢请求保护后 App 227/227、插件 71/71（§17.12）；P3-1 文件名清洗后 App 227/227、插件 76/76（§17.13）；**P3-2 过期媒体清理后 App 227/227、插件 80/80（§17.14）**（2026-11-27 复跑，详见 `docs/06-testing.md` §2/§3/§12/§13/§14/§16/§17）。
 
 ### 5.1 B1 图片传输（2026-11-25 21:26 探针 + 21:44 验收）
 
@@ -684,7 +684,7 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 1. `cd D:/WeChatAI_Mobile && git log --oneline -5 && git status`（确认改动范围，不要回滚他人未提交改动）
 2. 完整读本文；按 §1.2 定点读文件，先输出「阅读文件清单 + 计划 + 风险」再动手。
 3. `adb devices`（应看到 `8d70e509`；锁屏需请用户解锁）
-4. 自动化基线：`./gradlew :app:testDebugUnitTest --rerun-tasks`（应 **227/227**）；`bash test/plugin-harness/run.sh mock`（应 **76/76**）
+4. 自动化基线：`./gradlew :app:testDebugUnitTest --rerun-tasks`（应 **227/227**）；`bash test/plugin-harness/run.sh mock`（应 **80/80**）
 5. 桥接：`adb forward tcp:18765 tcp:18765` + 取 token + `/v1/ping`（engine=ready）；需要时确认 `/v1/debug/state.media`（图片/表情包共用 `last_*`）与 **`/v1/debug/state.vision`（C4.3：requests/cache_hits/api_calls/failures/latency_ms_total/prompt_tokens/completion_tokens）**。
 6. 插件：看 `plugin.log` 是否 `v1.3.2 已加载 · 构建 c3-media2` + 配置同步；改插件后按 §3 缓存坑重升版本重推（**C4.1/C4.3 未改插件**）。
 7. Mock：需要时 `python tools/mock_llm.py 19090` + `adb reverse tcp:19090 tcp:19090`；视觉/表情包联调用其视觉模式（`/__stats.vision`），C3 重发用其重发意图模式；**C4.1 缓存验证：同 md5 媒体事件注入两次 → `/__stats.vision` 只增 1、`state.vision.cache_hits` 增 1，App 日志 `视觉描述缓存命中: …`**。
@@ -695,7 +695,7 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 
 ## 10. 完整代码审查（新对话入口）
 
-对当前交付状态（App 1.5.5 / 插件 1.3.3 / 协议 v1 / DB v2 / 227+76 测试）做一次**只读、可执行**的完整代码审查时：
+对当前交付状态（App 1.5.5 / 插件 1.3.4 / 协议 v1 / DB v2 / 227+80 测试）做一次**只读、可执行**的完整代码审查时：
 
 1. 新开一个对话，把 **`docs/prompts/code-review.md` 的全文**作为第一条用户消息发送（文件内已包含：上下文预算规则、必读文件、12 个审查维度、可运行只读命令、报告格式与红线）。
 2. 审查者会先完整读本文，再按 §1.2 定点读代码；**不会修改源码**，只写 `reports/code-review-<日期>.md`（gitignored）并在聊天里给 10 行摘要。

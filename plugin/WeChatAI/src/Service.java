@@ -22,7 +22,7 @@ void wcaiInitRuntime() {
 void wcaiOnLoad() {
     wcaiLoadConfig();
     wcaiInitRuntime();
-    log(pluginName + " v" + pluginVersion + " 已加载 · 构建 p31-sanitize · 桥接 " + wcaiBridgeAddress() + " · 登录 " + wcaiSafeLoginWxid());
+    log(pluginName + " v" + pluginVersion + " 已加载 · 构建 p32-prune · 桥接 " + wcaiBridgeAddress() + " · 登录 " + wcaiSafeLoginWxid());
     if (!wcaiEnabled) log("WeChatAI 当前为停用状态（/ai on 或在设置中开启）");
     // 所有脚本调用都集中到 worker 单线程（BeanShell 解释器锁不可重入跨线程，独立定时线程会阻塞 worker）
     wcaiWorkerThread = new Thread(new Runnable() {

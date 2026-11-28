@@ -11,6 +11,11 @@ long wcaiLastBridgeOkAt = 0L;
 HashMap wcaiGroupNameCache = new HashMap();
 HashMap wcaiGroupCountCache = new HashMap();
 long wcaiGroupCacheAt = 0L;
+// P3-2：wcai_send_* 清理策略（脚本级变量，BeanShell 兼容）
+// 保留窗口：24 小时内发出的文件一律不删（避免删掉 WA 可能仍异步引用的刚发文件）
+long WCAI_SENT_MEDIA_KEEP_MS = 24L * 60L * 60L * 1000L;
+// 数量上限：即使都很新，也只保留最近 20 个（每文件 ≤700KB，最多约 14MB）
+int WCAI_SENT_MEDIA_MAX_FILES = 20;
 
 JSONObject wcaiPingApp() {
     String body = wcaiHttpGet("/v1/ping");
@@ -473,6 +478,9 @@ void wcaiSendAppMedia(String talker, JSONObject media) {
         // 与 App 侧 MediaCache.sanitizeHint 同口径，只保留 [0-9a-zA-Z_-]，超长截断。
         String hint = wcaiSafeFileHint(md5);
         if (hint.length() == 0) hint = String.valueOf(System.currentTimeMillis());
+        // P3-2：写入前先清理历史 wcai_send_*（本方法在既有 worker 线程内调用，不新增线程/定时器）。
+        // 只删「足够旧」的文件，避免删掉 WA sendImage 可能仍异步引用的刚刚发出的文件。
+        wcaiPruneOldSentMedia();
         String name = "wcai_send_" + hint + "." + ext;
         java.io.File f = new java.io.File(cacheDir, name);
         java.io.FileOutputStream os = new java.io.FileOutputStream(f);
@@ -492,6 +500,60 @@ void wcaiSendAppMedia(String talker, JSONObject media) {
     } catch (Throwable t) {
         wcaiTrace("media send EX: " + t);
         log("WeChatAI 重发媒体失败: " + t);
+    }
+}
+
+/**
+ * P3-2：清理插件缓存目录里过期的 wcai_send_* 文件。
+ *
+ * 背景：C3 重发把待发媒体写成 cacheDir/wcai_send_<md5>.<ext>，发送后从不删除，
+ * 长期使用会无量累积（每文件 ≤700KB）。
+ *
+ * 设计（刻意保守）：
+ *  - **不做「发完立即删」**：WA sendImage 是否异步引用文件未经验证，立即删可能导致发送失败；
+ *  - 改为**下次发送前清理**：只删 mtime 早于保留窗口的文件，刚发出的不可能被删；
+ *  - 在既有 worker 线程内同步执行（不新增线程/定时器，符合插件红线）；
+ *  - 顺带设数量上限：即使文件很新，也只保留最近 N 个，避免短时间刷屏式重发把目录撑爆；
+ *  - 任何异常静默（清理失败绝不能影响本条媒体的发送）。
+ */
+void wcaiPruneOldSentMedia() {
+    try {
+        java.io.File dir = new java.io.File(cacheDir);
+        java.io.File[] list = dir.listFiles();
+        if (list == null || list.length == 0) return;
+        long now = System.currentTimeMillis();
+        java.util.ArrayList files = new java.util.ArrayList();
+        for (int i = 0; i < list.length; i++) {
+            java.io.File f = list[i];
+            if (f == null || !f.isFile()) continue;
+            String n = f.getName();
+            if (n == null || !n.startsWith("wcai_send_")) continue;
+            files.add(f);
+        }
+        int total = files.size();
+        if (total == 0) return;
+        // 按 mtime 从旧到新排序（简单插入排序，数量很小）
+        for (int i = 1; i < files.size(); i++) {
+            java.io.File cur = (java.io.File) files.get(i);
+            int j = i - 1;
+            while (j >= 0 && ((java.io.File) files.get(j)).lastModified() > cur.lastModified()) {
+                files.set(j + 1, files.get(j));
+                j--;
+            }
+            files.set(j + 1, cur);
+        }
+        int removed = 0;
+        for (int i = 0; i < total; i++) {
+            java.io.File f = (java.io.File) files.get(i);
+            boolean tooOld = (now - f.lastModified()) > WCAI_SENT_MEDIA_KEEP_MS;
+            boolean tooMany = (total - i - 1) >= WCAI_SENT_MEDIA_MAX_FILES; // 保留最新的 N 个
+            if (tooOld || tooMany) {
+                if (f.delete()) removed++;
+            }
+        }
+        if (removed > 0) wcaiTrace("prune sent media removed=" + removed);
+    } catch (Throwable t) {
+        wcaiTrace("prune sent media EX " + t);
     }
 }
 
