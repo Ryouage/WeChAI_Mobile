@@ -3,9 +3,11 @@ package com.wechatai.app.core
 import com.wechatai.app.data.DbMigrations
 import com.wechatai.app.data.DbSchema
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
 import java.sql.DriverManager
 
 /**
@@ -215,4 +217,86 @@ class DbMigrationSqliteTest {
         conn.createStatement().use { st ->
             st.executeQuery("SELECT COUNT(*) FROM " + table).use { rs -> if (rs.next()) rs.getInt(1) else -1 }
         }
+
+    /** 读生产源文件（单元测试工作目录为 app 模块目录；参考 BackupRulesTest 的同款 helper） */
+    private fun moduleFile(rel: String): File {
+        val candidates = listOf(File(rel), File("app/$rel"))
+        return candidates.firstOrNull { it.isFile }
+            ?: error("找不到 " + rel + "（已尝试 " + candidates.joinToString { it.absolutePath } + "）")
+    }
+
+    /** 插入一条含媒体元信息的 v2 行（msg_id 指定，便于降级后逐字段核对） */
+    private fun insertMediaRow(conn: java.sql.Connection, msgId: Long, type: String, md5: String) {
+        conn.prepareStatement(
+            "INSERT INTO messages (msg_id, talker, sender, sender_name, is_self, text, create_time, event_id, msg_type, media_path, media_md5) VALUES (?,?,?,?,?,?,?,?,?,?,?)"
+        ).use { ps ->
+            ps.setLong(1, msgId); ps.setString(2, "wxid_friend"); ps.setString(3, "wxid_friend")
+            ps.setString(4, "张三"); ps.setInt(5, 0); ps.setString(6, "[" + (if (type == "emoji") "表情包" else "图片") + "]")
+            ps.setLong(7, 1_700_000_200_000L + msgId); ps.setString(8, "evt-media-" + msgId)
+            ps.setString(9, type); ps.setString(10, "/data/user/0/com.wechatai.app/cache/media/img_" + md5 + ".jpg")
+            ps.setString(11, md5)
+            ps.executeUpdate()
+        }
+    }
+
+    /**
+     * 审查缺口 3（剩余部分）：`onDowngrade(2→1)` 在真实 SQLite 上模拟「v2 库被旧版（≤v1 期望）App 打开」。
+     *
+     * 生产实现是空方法（刻意保留数据、不做破坏性回退）；SQLiteOpenHelper 在其返回后把 user_version
+     * 设为新版本号。因此等价动作 = 什么都不做 + `PRAGMA user_version = 1`。
+     * 断言：数据一行不丢、12 列仍在（旧版 App 按显式列名读，多余列保留原值）、媒体元信息逐字段不变。
+     */
+    @Test
+    fun onDowngradeKeepsAllRowsAndColumnsIntact() {
+        openMemoryDb().use { conn ->
+            createV1Database(conn)
+            upgradeV1ToV2(conn)
+            // v2 期间写入的两条媒体消息（image + emoji）
+            insertMediaRow(conn, 900L, "image", "md5image900")
+            insertMediaRow(conn, 901L, "emoji", "md5emoji901")
+            assertEquals("降级前：99 条旧数据 + 2 条媒体消息", 101, count(conn, "messages"))
+            assertEquals(2, userVersion(conn))
+
+            // 模拟 SQLiteOpenHelper.onDowngrade：当前实现 = 空操作（仅框架随后把 user_version 置为 1）
+            exec(conn, "PRAGMA user_version = 1")
+
+            assertEquals("降级后 user_version = 1", 1, userVersion(conn))
+            assertEquals("降级不丢行", 101, count(conn, "messages"))
+            assertEquals("messages 12 列仍在（不做破坏性回退）", DbSchema.MESSAGES_V2_COLUMNS, tableColumns(conn, "messages"))
+            conn.createStatement().use { st ->
+                // 媒体行元信息逐字段保留（旧版回装再升回 v2 后这些历史消息仍可被 C4.4 重识别）
+                st.executeQuery("SELECT msg_type, media_path, media_md5 FROM messages WHERE msg_id IN (900, 901) ORDER BY msg_id").use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals("image", rs.getString("msg_type"))
+                    assertEquals("/data/user/0/com.wechatai.app/cache/media/img_md5image900.jpg", rs.getString("media_path"))
+                    assertEquals("md5image900", rs.getString("media_md5"))
+                    assertTrue(rs.next())
+                    assertEquals("emoji", rs.getString("msg_type"))
+                    assertEquals("/data/user/0/com.wechatai.app/cache/media/img_md5emoji901.jpg", rs.getString("media_path"))
+                    assertEquals("md5emoji901", rs.getString("media_md5"))
+                    assertFalse(rs.next())
+                }
+                // 旧版 App 按 v1 显式列名读旧行仍正常（多余列对它透明）
+                st.executeQuery("SELECT msg_id, talker, sender, sender_name, is_self, text, create_time, event_id FROM messages WHERE msg_id = 42").use { rs ->
+                    assertTrue(rs.next())
+                    assertEquals("历史消息 42", rs.getString("text"))
+                }
+            }
+        }
+    }
+
+    /** 契约断言：WeChatAiDb.onDowngrade 必须保持「无任何破坏性操作」（空实现 = 保留数据） */
+    @Test
+    fun productionOnDowngradeMustStayNonDestructive() {
+        val src = moduleFile("src/main/java/com/wechatai/app/data/WeChatAiDb.kt").readText()
+        val start = src.indexOf("override fun onDowngrade")
+        assertTrue("WeChatAiDb 必须实现 onDowngrade（空实现 = 保留数据）", start >= 0)
+        // 取 onDowngrade 到下一个成员函数之间的源码片段（含注释，一并守护）
+        val next = src.indexOf("override fun", start + 1)
+        val block = src.substring(start, if (next < 0) src.length else next)
+        val lower = block.lowercase()
+        for (bad in listOf("drop", "delete", "alter", "execsql", "rebuild")) {
+            assertFalse("onDowngrade 不得出现破坏性操作（含注释也不写这些词）：$bad", lower.contains(bad))
+        }
+    }
 }
