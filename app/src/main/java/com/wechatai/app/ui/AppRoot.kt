@@ -11,10 +11,12 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -78,7 +80,24 @@ fun AppRoot(viewModel: MainViewModel = viewModel()) {
     }
     Scaffold(
         containerColor = WcaiBg,
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = {
+            SnackbarHost(snackbar) { data ->
+                // 2026-11-28 修复（用户要求白底黑字）：默认 Snackbar 白底白字不可读——容器取 inverseSurface
+                // （浅色），且全局 Typography 把 bodyMedium 颜色固定为 WcaiText（浅色），Snackbar 内部
+                // Text 的样式色会盖过 contentColor 参数，因此必须用自定义 content 在 Text 上显式给黑字。
+                // 注：当前所有 toast 均无 actionLabel（showSnackbar 只传 message），故不复刻 action 按钮。
+                Snackbar(
+                    containerColor = Color.White,
+                    contentColor = Color.Black,
+                ) {
+                    Text(
+                        text = data.visuals.message,
+                        color = Color.Black,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+        },
         topBar = {
             TopAppBar(
                 title = { Text(title, fontWeight = FontWeight.SemiBold) },
