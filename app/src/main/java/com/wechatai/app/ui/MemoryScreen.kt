@@ -37,6 +37,7 @@ import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.ui.components.AppTextField
 import com.wechatai.app.ui.components.EmptyHint
 import com.wechatai.app.ui.components.KeyValueRow
+import com.wechatai.app.ui.components.OptionButton
 import com.wechatai.app.ui.components.SecondaryButton
 import com.wechatai.app.ui.components.SectionCard
 import com.wechatai.app.ui.theme.WcaiAmber
@@ -219,20 +220,23 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
                 )
                 Spacer(Modifier.height(6.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SecondaryButton(
-                        (if (state == MemoryPolicy.STATE_INHERIT) "● " else "") + "跟随全局",
-                        { vm.setMemoryState(talker, MemoryPolicy.STATE_INHERIT) },
-                        Modifier.weight(1f),
+                    OptionButton(
+                        "跟随全局",
+                        selected = state == MemoryPolicy.STATE_INHERIT,
+                        onClick = { vm.setMemoryState(talker, MemoryPolicy.STATE_INHERIT) },
+                        modifier = Modifier.weight(1f),
                     )
-                    SecondaryButton(
-                        (if (state == MemoryPolicy.STATE_ON) "● " else "") + "允许",
-                        { vm.setMemoryState(talker, MemoryPolicy.STATE_ON) },
-                        Modifier.weight(1f),
+                    OptionButton(
+                        "允许",
+                        selected = state == MemoryPolicy.STATE_ON,
+                        onClick = { vm.setMemoryState(talker, MemoryPolicy.STATE_ON) },
+                        modifier = Modifier.weight(1f),
                     )
-                    SecondaryButton(
-                        (if (state == MemoryPolicy.STATE_OFF) "● " else "") + "禁止",
-                        { vm.setMemoryState(talker, MemoryPolicy.STATE_OFF) },
-                        Modifier.weight(1f),
+                    OptionButton(
+                        "禁止",
+                        selected = state == MemoryPolicy.STATE_OFF,
+                        onClick = { vm.setMemoryState(talker, MemoryPolicy.STATE_OFF) },
+                        modifier = Modifier.weight(1f),
                     )
                 }
                 Spacer(Modifier.height(6.dp))

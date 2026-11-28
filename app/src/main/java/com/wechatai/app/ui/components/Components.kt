@@ -1,9 +1,11 @@
 package com.wechatai.app.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -34,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.wechatai.app.ui.theme.WcaiGreen
@@ -162,6 +165,41 @@ fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifi
 fun SecondaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     OutlinedButton(onClick = onClick, modifier = modifier, enabled = enabled) {
         Text(text, color = WcaiText)
+    }
+}
+
+/**
+ * 选项按钮（2026-11-29 排版修复）：选中态用颜色表达（绿底深字），不再用「● 」文字前缀——
+ * 前缀会让文字变长，在 weight 均分的窄按钮里放不下而换行甩字。
+ * 标签恒定不变 → 宽度稳定不换行；单行省略（maxLines=1 + ellipsis）兜底超长标签。
+ * 选中态用填充样式（非边框加粗），三态对比清晰且视觉高度不变。
+ */
+@Composable
+fun OptionButton(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val container = if (selected) WcaiGreen else Color.Transparent
+    val content = if (selected) Color(0xFF06240F) else WcaiText
+    val border = if (selected) null else BorderStroke(1.dp, Color(0xFF334155))
+    Button(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        colors = ButtonDefaults.buttonColors(containerColor = container, contentColor = content),
+        border = border,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+    ) {
+        Text(
+            text,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            softWrap = false,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        )
     }
 }
 

@@ -26,6 +26,7 @@ import com.wechatai.app.core.config.ModelProfileEntry
 import com.wechatai.app.core.config.ProviderConfig
 import com.wechatai.app.ui.components.AppTextField
 import com.wechatai.app.ui.components.LoadingRow
+import com.wechatai.app.ui.components.OptionButton
 import com.wechatai.app.ui.components.PrimaryButton
 import com.wechatai.app.ui.components.SecondaryButton
 import com.wechatai.app.ui.components.SectionCard
@@ -91,10 +92,11 @@ fun VisionEditScreen(vm: MainViewModel, onBack: () -> Unit) {
                         ProviderConfig.TYPE_ANTHROPIC to "Anthropic",
                         ProviderConfig.TYPE_GEMINI to "Gemini",
                     ).forEach { (id, label) ->
-                        SecondaryButton(
-                            (if (apiFormat == id) "● " else "") + label,
-                            { apiFormat = id },
-                            Modifier.weight(1f),
+                        OptionButton(
+                            label,
+                            selected = apiFormat == id,
+                            onClick = { apiFormat = id },
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }

@@ -2,6 +2,8 @@ package com.wechatai.app.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,6 +34,7 @@ import com.wechatai.app.core.config.ProviderConfig
 import com.wechatai.app.ui.components.AppTextField
 import com.wechatai.app.ui.components.PrimaryButton
 import com.wechatai.app.ui.components.LoadingRow
+import com.wechatai.app.ui.components.OptionButton
 import com.wechatai.app.ui.components.SecondaryButton
 import com.wechatai.app.core.config.ThinkingParams
 import com.wechatai.app.ui.components.SectionCard
@@ -52,6 +55,7 @@ object ModelEditNav {
  * 接口格式选项框 + API Key + Base URL + 供应商名称备注 + 获取模型列表；
  * 勾选模型后上下文与思考等级由 ModelPresets 预填，可在「修改窗口」调整。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ModelEditScreen(vm: MainViewModel, profileId: String, onBack: () -> Unit) {
     val settings by vm.settings.collectAsStateWithLifecycle()
@@ -124,10 +128,11 @@ fun ModelEditScreen(vm: MainViewModel, profileId: String, onBack: () -> Unit) {
                         ProviderConfig.TYPE_ANTHROPIC to "Anthropic",
                         ProviderConfig.TYPE_GEMINI to "Gemini",
                     ).forEach { (id, label) ->
-                        SecondaryButton(
-                            (if (apiFormat == id) "● " else "") + label,
-                            { apiFormat = id },
-                            Modifier.weight(1f),
+                        OptionButton(
+                            label,
+                            selected = apiFormat == id,
+                            onClick = { apiFormat = id },
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -254,10 +259,11 @@ fun ModelEditScreen(vm: MainViewModel, profileId: String, onBack: () -> Unit) {
                             "enabled" to "enabled",
                             "disabled" to "disabled",
                         ).forEach { (v, label) ->
-                            SecondaryButton(
-                                (if (thinkingParam == v) "● " else "") + label,
-                                { thinkingParam = v },
-                                Modifier.weight(1f),
+                            OptionButton(
+                                label,
+                                selected = thinkingParam == v,
+                                onClick = { thinkingParam = v },
+                                modifier = Modifier.weight(1f),
                             )
                         }
                     }
@@ -272,12 +278,13 @@ fun ModelEditScreen(vm: MainViewModel, profileId: String, onBack: () -> Unit) {
                     )
                     if (addEffort) {
                         AppTextField("reasoning_effort 取值", effortValue, { effortValue = it.trim() }, placeholder = "high")
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // 6 个快选项按内容宽度自然排列、放不下时整按钮换行（FlowRow），不再硬塞一行导致文字截断
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             ThinkingParams.EFFORT_CHOICES.forEach { v ->
-                                SecondaryButton(
-                                    (if (effortValue == v) "● " else "") + v,
-                                    { effortValue = v },
-                                    Modifier.weight(1f),
+                                OptionButton(
+                                    v,
+                                    selected = effortValue == v,
+                                    onClick = { effortValue = v },
                                 )
                             }
                         }

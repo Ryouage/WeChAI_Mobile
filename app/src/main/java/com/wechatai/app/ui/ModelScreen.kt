@@ -29,6 +29,7 @@ import com.wechatai.app.core.config.ProviderConfig
 import com.wechatai.app.ui.components.AppTextField
 import com.wechatai.app.ui.components.LabeledSlider
 import com.wechatai.app.ui.components.LoadingRow
+import com.wechatai.app.ui.components.OptionButton
 import com.wechatai.app.ui.components.PrimaryButton
 import com.wechatai.app.ui.components.SecondaryButton
 import com.wechatai.app.ui.components.SectionCard
@@ -173,9 +174,10 @@ fun ModelScreen(vm: MainViewModel, onOpenEdit: (String) -> Unit, onOpenVisionEdi
                             color = WcaiMuted,
                         )
                     }
-                    SecondaryButton(
-                        (if (settings.vision.mergedSwitchOn) "● " else "") + "启用视觉",
-                        { vm.setVisionEnabled(!settings.vision.mergedSwitchOn) },
+                    OptionButton(
+                        "启用视觉",
+                        selected = settings.vision.mergedSwitchOn,
+                        onClick = { vm.setVisionEnabled(!settings.vision.mergedSwitchOn) },
                     )
                 }
                 Spacer(Modifier.height(8.dp))
@@ -209,6 +211,10 @@ private fun ProfileRow(title: String, subtitle: String, active: Boolean, onEdit:
             Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
         }
-        SecondaryButton(if (active) "● 使用中" else "设为使用", onActivate)
+        OptionButton(
+            if (active) "使用中" else "设为使用",
+            selected = active,
+            onClick = onActivate,
+        )
     }
 }
