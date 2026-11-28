@@ -1,6 +1,6 @@
 # 测试报告
 
-> 检查点时间：2026-11-29（交付 **App 1.7.13（versionCode 30）+ 插件 1.3.4**；Phase C4 系列完成并真机验证，C2「wxgf 原图解码」经 0 号实验后暂停见 §15；2026-11-27 代码审查的 P1/P2/P3 修复与测试加固见 §17.1~§17.14；2026-11-28 审查遗留补齐完成见 §17.15；模型页改版/视觉改版/思考参数自主配置见 §18~§18.3；**2026-11-29 选项按钮排版修复（OptionButton 选中态颜色化 + effort FlowRow）见 §18.4；「启用视觉」改标准开关见 §18.5；「设为使用/使用中」按钮宽度对齐见 §18.6；首页「重启微信」按钮见 §18.7**）。本文件记录**已实际执行**的验证结果与**待复跑**项，避免把未验证内容写成已通过。
+> 检查点时间：2026-11-29（交付 **App 1.7.12（versionCode 29）+ 插件 1.3.4**；Phase C4 系列完成并真机验证，C2「wxgf 原图解码」经 0 号实验后暂停见 §15；2026-11-27 代码审查的 P1/P2/P3 修复与测试加固见 §17.1~§17.14；2026-11-28 审查遗留补齐完成见 §17.15；模型页改版/视觉改版/思考参数自主配置见 §18~§18.3；**2026-11-29 选项按钮排版修复（OptionButton 选中态颜色化 + effort FlowRow）见 §18.4；「启用视觉」改标准开关见 §18.5；「设为使用/使用中」按钮宽度对齐见 §18.6**）。本文件记录**已实际执行**的验证结果与**待复跑**项，避免把未验证内容写成已通过。
 > 历史记录（Phase A、目标设备部署等）保留在 §5~§10；Phase B 验收见 §11；Phase C1 验收见 §12；Phase C3 验收见 §13；Phase C4.1/C4.3 验收见 §14；C2 0 号实验结论见 §15；C4.2/C4.4 验收见 §16；**审查修复与补齐记录见 §17（§17.1~§17.15）**。
 
 ## 1. 测试环境
@@ -1211,20 +1211,3 @@ String name = "wcai_send_" + hint + "." + ext;
 **验证**：单测 **289/289**；真机 1.7.12 覆盖安装后 uiautomator 实测：两条配置行按钮容器宽度完全一致（均 242px）、右缘对齐（right_edge=1006px）；「使用中」3 字在统一宽度内居中自然。截图 `reports/ui-fix/profile_buttons_aligned.png`。
 
 **红线核对**：插件零改动；协议/DB 未变；纯 UI 一行改动；无新增密钥字段。
-
-### 18.7 首页「重启微信」按钮（2026-11-29，App 1.7.13）
-
-**需求（用户指定）**：首页自动回复开关下方添加「重启微信」按钮（微信偶发异常时一键重启；插件随微信进程重新加载）。
-
-**技术方案（关键调研）**：普通 App 无权 force-stop 其他应用。设备已 root（KernelSU + SuSFS），通过 `ksud profile set` 给 `com.wechatai.app` 写入 **allow_su=true 的 root profile**（root 段：uid=0/gid=0/groups=[0]/capabilities=[]/selinux_domain=u:r:su:s0/namespace=inherited/flags=[]/umount_modules=false/use_default=false；allow_su=true 时只提供 root 段），App 进程内即可执行 `su -c <cmd>`（run-as 环境实测 `su -c id` 返回 `uid=0 context=u:r:su:s0`）。**该授权保存在 KernelSU 内核 profile 存储，同签名覆盖安装不失效（已实测 1.7.12→1.7.13 重装后 su 仍可用）。**
-
-**实现（App-only）**：
-| 文件 | 内容 |
-|---|---|
-| `core/util/WeChatRestarter.kt`（新增） | 纯逻辑：① `su -c id` 可用性检查（非 root uid → 明确报错）；② `su -c am force-stop com.tencent.mm`；③ 等进程退出（3×1s，残留不阻断）；④ 延时 1.5s（避开 ROM 拉起竞态）；⑤ `su -c am start -n com.tencent.mm/.ui.LauncherUI`；⑥ 等 pidof 确认存活（3×2s）。`CommandRunner` 接口注入（默认 Runtime.exec sh -c），仅重启固定包名 com.tencent.mm、失败只返回原因不抛异常 |
-| `MainViewModel.kt` | `restartWeChat()`（IO 协程 + `wechatRestarting` StateFlow 防重入 + toast 结果 + 刷日志） |
-| `HomeScreens.kt` | 自动回复开关的按钮行下方：进行中显示 `LoadingRow("正在重启微信…")`，否则 `SecondaryButton("重启微信")` 全宽 |
-
-**验证**：单测 **289→296**（`WeChatRestarterTest` 7 项：su 不可用失败/非 root uid 失败/强停失败/启动失败/pidof 有 pid 成功/pidof 恒空超时失败/进程残留继续拉起——测试辅助修复「id 子串误匹配 pidof」按片段长度排序匹配）；真机：1.7.13 覆盖安装后 su 授权仍有效（run-as 内 `su -c id` = uid=0）；设备当前锁屏，完整点击链路（按钮→微信强停→拉起→插件 `v1.3.4 已加载`→桥接存活）待用户解锁后补录证据。
-
-**红线核对**：插件零改动（重启微信由用户显式点击触发，等效手动重启微信）；协议/DB 未变；su 仅用于固定包名 com.tencent.mm 的重启序列，不接受任意命令/包名；无新增密钥字段；KernelSU 授权为设备侧配置（非仓库内容）。
