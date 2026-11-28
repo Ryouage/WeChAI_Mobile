@@ -1118,7 +1118,7 @@ String name = "wcai_send_" + hint + "." + ext;
 |---|---|
 | `ThinkingLevel` | 枚举扩展：off/low/medium/high/**xhigh/max**（中文 关/低/中/高/超高/最大）+ rank 序 |
 | ~~`ReasoningTiers`~~（**1.7.2 移除**） | 1.7.0/1.7.1 的家族档位表与参数映射（EFFORT_OPENAI/DEEPSEEK_EFFORT/BUDGET_ANTHROPIC/BUDGET_GEMINI/GLM_SWITCH/QWEN_BUDGET/NONE + clamp）**按用户要求整体移除**，改为直传语义 |
-| 请求链路 | `ProviderConfig.thinkingLevel`（激活时从勾选条目同步，旧数据 ""）→ `AgentEngine` 两处主链路 `LlmRequest.reasoningLevel` → **OpenAI 兼容客户端原样 `reasoning_effort`（off/空不发送；1.7.2 移除家族改写）**；**Anthropic/Gemini 原生端点不注入**（档位仅对 OpenAI 兼容端点生效）；「测试连接」同样携带档位。视觉描述/巩固/反思请求不携带（保持现状） |
+| 请求链路 | `ProviderConfig.thinkingParam/reasoningEffort`（1.7.5 起激活时从勾选条目同步；thinkingParam 取值 ""/enabled/disabled，reasoningEffort "" = 不添加）→ `AgentEngine` 两处主链路 `LlmRequest.thinkingParam/reasoningEffort` → **OpenAI 兼容客户端原样注入 `thinking` 与 `reasoning_effort`（无家族改写/无探测）**；**Anthropic/Gemini 原生端点不注入**（思考参数仅对 OpenAI 兼容端点生效）；「测试连接」同样携带两参数。视觉描述/巩固/反思请求不携带（保持现状） |
 | UI | 修改窗口对**全部模型统一渲染六档**（关/低/中/高/超高/最大，1.7.2 直传语义）；列表副标题中文档位 |
 | 回归红线 | **两参数都未启用（默认/旧数据）时请求体与无思考参数完全一致**——`LlmReasoningTest` 逐字段锁定（无 reasoning_effort/thinking/enable_thinking/thinkingConfig，字段集合逐一断言）；档位探测机制已随 1.7.5 撤销 |
 
