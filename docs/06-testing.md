@@ -1,6 +1,6 @@
 # 测试报告
 
-> 检查点时间：2026-11-28（交付 **App 1.5.6（versionCode 14）+ 插件 1.3.4**；Phase C4 系列完成并真机验证，C2「wxgf 原图解码」经 0 号实验后暂停见 §15；2026-11-27 代码审查的 P1/P2/P3 修复与测试加固见 §17.1~§17.14；**2026-11-28 审查遗留补齐完成——测试缺口 5 项 + 文档不一致 2 项 + P3-8，App 单测 233 / 插件 harness 82 / 真机 e2e 36 全绿，见 §17.15**）。本文件记录**已实际执行**的验证结果与**待复跑**项，避免把未验证内容写成已通过。
+> 检查点时间：2026-11-29（交付 **App 1.7.10（versionCode 27）+ 插件 1.3.4**；Phase C4 系列完成并真机验证，C2「wxgf 原图解码」经 0 号实验后暂停见 §15；2026-11-27 代码审查的 P1/P2/P3 修复与测试加固见 §17.1~§17.14；2026-11-28 审查遗留补齐完成见 §17.15；模型页改版/视觉改版/思考参数自主配置见 §18~§18.3；**2026-11-29 选项按钮排版修复（OptionButton 选中态颜色化 + effort FlowRow），见 §18.4**）。本文件记录**已实际执行**的验证结果与**待复跑**项，避免把未验证内容写成已通过。
 > 历史记录（Phase A、目标设备部署等）保留在 §5~§10；Phase B 验收见 §11；Phase C1 验收见 §12；Phase C3 验收见 §13；Phase C4.1/C4.3 验收见 §14；C2 0 号实验结论见 §15；C4.2/C4.4 验收见 §16；**审查修复与补齐记录见 §17（§17.1~§17.15）**。
 
 ## 1. 测试环境
@@ -1163,3 +1163,31 @@ String name = "wcai_send_" + hint + "." + ext;
 **追加修复（App 1.7.8）**：用户反馈保存配置时底部白色横幅（Snackbar）文字为白色、可读性极差。根因：默认 Snackbar 容器取 `inverseSurface`（浅色），且全局 `Typography` 把 `bodyMedium` 颜色固定为浅色 `WcaiText`，Snackbar 内部 `Text` 的样式色会盖过 `contentColor` 参数（`style.color.takeOrElse`）——单传 `containerColor/contentColor` 只能改背景。修复：AppRoot 唯一 `SnackbarHost` 改为自定义 content 的 Snackbar（容器显式白色 + 消息 Text 显式黑色，App 全部 toast 走此一处）。真机复验：触发「视觉已启用」toast 截图确认白底黑字清晰可读（`reports/ui-177/snackbar_toast_fixed.png`）；无功能/协议/DB 变更，单测不变 289/82。
 
 **红线核对**：插件零改动；协议/DB schema 未变；`isConfigured()` 双开语义不变（单测锁定）；`SettingsRedaction` 掩码面不变（未新增密钥字段）；模型页语言模型部分未触碰（ModelProfilesTest/ModelListClientTest/ModelMetaTest/LlmReasoningTest/SettingsRedactionTest 随全量基线通过）；无 Key/token 落仓库（文档一律 `sk-…` 占位）。
+
+### 18.4 选项按钮排版修复（2026-11-29，App 1.7.10）
+
+**需求（用户反馈）**：① 模型参数对话框中 thinking 三个选项（不添加/enabled/disabled）单行宽度不够、字符甩到按钮内第二行；② 表示选中/未选中两态的按钮在选中时因「● 」前缀使文字变长产生换行。
+
+**根因**：选中态用 `"(if (选中) "● " else "") + label` 文字前缀实现——选中时文字变长，在 `weight(1f)` 均分的窄按钮里放不下而换行甩字；effort 六选项（off/low/medium/high/xhigh/max）硬塞一行同样溢出。
+
+**修复（App-only，插件/协议/DB/引擎零改动）**：
+
+| 文件 | 改动 |
+|---|---|
+| `Components.kt` | 新增 `OptionButton(text, selected, onClick, modifier, enabled)`：选中态用**颜色**表达（绿底 `WcaiGreen` + 深色字 + SemiBold），未选中=透明底+边框+浅色字；`maxLines=1 + ellipsis + softWrap=false` 兜底超长标签；`contentPadding` 收窄（水平 8dp/垂直 6dp）适配窄按钮 |
+| `ModelEditScreen.kt` | 格式三选（OpenAI 兼容/Anthropic/Gemini）、thinking 三选改 `OptionButton`；effort 六快选项由 `Row` 改 **`FlowRow`**（按内容宽度自然排列、放不下时整按钮换行，不再硬塞一行） |
+| `VisionEditScreen.kt` | 格式三选改 `OptionButton` |
+| `MemoryScreen.kt` | 记忆权限三选（跟随全局/允许/禁止）改 `OptionButton` |
+| `ModelScreen.kt` | 「● 启用视觉」改 `OptionButton("启用视觉", selected=mergedSwitchOn)`；ProfileRow「● 使用中/设为使用」改 `OptionButton("使用中"/"设为使用", selected=active)` |
+
+共替换 8 处「● 前缀」选中态（grep 复核 UI 目录仅剩注释一处）。选中态语义不变：开关仍走 `setVisionEnabled`（合并开关唯一写入口）、`isConfigured()` 双开红线不动。
+
+**自动化**：App 单测 **289/289**；harness **82/82**（插件零改动）。
+
+**真机验证（设备 8d70e509，App 1.7.10 覆盖安装 versionCode 27，数据保留）**：
+1. 覆盖安装后 `/v1/ping` version=1.7.10、engine=ready；vision.enabled/consent=true、modelProfiles 2 条、provider=deepseek-flash 全部保留。
+2. uiautomator 结构核验：模型页第一级按钮文本=`设为使用`/`使用中`（无●前缀）；编辑页格式三选文本干净；参数对话框 thinking 三选 + effort 六选项（FlowRow 两行布局：off/low/medium/high 一行、xhigh/max 换行）、点击 enabled/medium 切换选中正常；视觉编辑页格式三选、记忆人详情记忆权限三选（跟随全局/允许/禁止）文本全部单行完整。
+3. 截图证据 `reports/ui-fix/`（model_page/model_edit/params_dialog_selected/vision_edit/memory_permission_selected 等 9 张）；视觉模型子代理（GLM-5.3-Flash）逐图审查确认：全部按钮文字单行完整无换行甩字、选中态绿底清晰、无截断省略号 → **排版修复验收 PASS**。
+4. 探索过程改动的 `memory_policy_wxid_e2e_friend` 已恢复（删 kv 键回到「跟随全局」），DB 属主修正回 u0_a181、user_version=2、74 条消息完整。
+
+**红线核对**：插件零改动（harness 82/82 不变）；协议/DB schema 未变；引擎/数据模型零改动（纯 Compose UI 层）；`VisionConfig` 数据模型与 `withMergedSwitch` 语义不变；无新增密钥字段；无 Key/token 落仓库/文档（截图仅含界面结构，Key 均掩码显示）。
