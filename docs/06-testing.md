@@ -1,6 +1,6 @@
 # 测试报告
 
-> 检查点时间：2026-11-29（交付 **App 1.7.10（versionCode 27）+ 插件 1.3.4**；Phase C4 系列完成并真机验证，C2「wxgf 原图解码」经 0 号实验后暂停见 §15；2026-11-27 代码审查的 P1/P2/P3 修复与测试加固见 §17.1~§17.14；2026-11-28 审查遗留补齐完成见 §17.15；模型页改版/视觉改版/思考参数自主配置见 §18~§18.3；**2026-11-29 选项按钮排版修复（OptionButton 选中态颜色化 + effort FlowRow），见 §18.4**）。本文件记录**已实际执行**的验证结果与**待复跑**项，避免把未验证内容写成已通过。
+> 检查点时间：2026-11-29（交付 **App 1.7.11（versionCode 28）+ 插件 1.3.4**；Phase C4 系列完成并真机验证，C2「wxgf 原图解码」经 0 号实验后暂停见 §15；2026-11-27 代码审查的 P1/P2/P3 修复与测试加固见 §17.1~§17.14；2026-11-28 审查遗留补齐完成见 §17.15；模型页改版/视觉改版/思考参数自主配置见 §18~§18.3；**2026-11-29 选项按钮排版修复（OptionButton 选中态颜色化 + effort FlowRow）见 §18.4；「启用视觉」改标准开关见 §18.5**）。本文件记录**已实际执行**的验证结果与**待复跑**项，避免把未验证内容写成已通过。
 > 历史记录（Phase A、目标设备部署等）保留在 §5~§10；Phase B 验收见 §11；Phase C1 验收见 §12；Phase C3 验收见 §13；Phase C4.1/C4.3 验收见 §14；C2 0 号实验结论见 §15；C4.2/C4.4 验收见 §16；**审查修复与补齐记录见 §17（§17.1~§17.15）**。
 
 ## 1. 测试环境
@@ -1191,3 +1191,13 @@ String name = "wcai_send_" + hint + "." + ext;
 4. 探索过程改动的 `memory_policy_wxid_e2e_friend` 已恢复（删 kv 键回到「跟随全局」），DB 属主修正回 u0_a181、user_version=2、74 条消息完整。
 
 **红线核对**：插件零改动（harness 82/82 不变）；协议/DB schema 未变；引擎/数据模型零改动（纯 Compose UI 层）；`VisionConfig` 数据模型与 `withMergedSwitch` 语义不变；无新增密钥字段；无 Key/token 落仓库/文档（截图仅含界面结构，Key 均掩码显示）。
+
+### 18.5 「启用视觉」改标准开关（2026-11-29，App 1.7.11）
+
+**需求（用户指定）**：视觉卡片第一级的「启用视觉」由胶囊按钮（OptionButton 颜色化选中态）改为标准**开关（Switch）**。
+
+**改动（App-only，单文件）**：`ModelScreen.kt` 视觉卡片——配置摘要行（provider 名称/副标题，点击进二级页）与「启用视觉」改为上下堆叠，启用项用既有 `SwitchRow`（左标签 + 右 Material Switch，绿轨道+深色滑块为开）；`onCheckedChange` 直调 `vm.setVisionEnabled(on)`（合并开关唯一写入口不变，`withMergedSwitch` 同步 enabled/consent 的语义与隐私红线零改动）。
+
+**验证**：单测 **289/289**；真机 1.7.11 覆盖安装后——① uiautomator 结构：开关节点 `checked=true clickable=true`，与「启用视觉」标签同行右侧；② **开关联动红线复验**：切关 → `/v1/debug/state` vision.enabled=**false 且 consent=false**（双字段同步），切开 → 双 **true**（用户原配置已恢复开启）；③ 截图 `reports/ui-fix/vision_switch_off.png` / `vision_switch_on.png`（灰轨道/绿轨道两态）交视觉模型子代理审查确认布局正常。
+
+**红线核对**：插件零改动；协议/DB 未变；`SwitchRow` 复用现有组件（记忆页/模型参数页同款）；`setVisionEnabled` 仍是唯一写入口；无新增密钥字段。

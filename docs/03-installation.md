@@ -34,26 +34,27 @@
 ```bash
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 # 或使用交付物：
-adb install -r dist/WeChatAI-App-1.7.10-debug.apk
+adb install -r dist/WeChatAI-App-1.7.11-debug.apk
 ```
 
 ### 2.1 交付物与 sha256 校验
 
 | 交付物 | sha256 |
 |---|---|
-| `dist/WeChatAI-App-1.7.10-debug.apk` | `332af6db0c65e1e7660471d826914d8289805cf0dc594c5fc12cbaccd3eab269` |
+| `dist/WeChatAI-App-1.7.11-debug.apk` | `a4a3d21f8fccf05f0c221565061c45215f7029361225b9b2fdd44a00d294e2a0` |
 | `dist/WeChatAI-Plugin-1.3.4.zip` | `787fb647ec6cc5346953a636ee046a674ac22054c7bf50a3c232b55b4023d493` |
 
 ```bash
 # Git Bash / Linux / macOS
-sha256sum dist/WeChatAI-App-1.7.10-debug.apk dist/WeChatAI-Plugin-1.3.4.zip
+sha256sum dist/WeChatAI-App-1.7.11-debug.apk dist/WeChatAI-Plugin-1.3.4.zip
 # Windows PowerShell
-Get-FileHash dist\WeChatAI-App-1.7.10-debug.apk -Algorithm SHA256
+Get-FileHash dist\WeChatAI-App-1.7.11-debug.apk -Algorithm SHA256
 ```
 
-> 校验值不一致时不要安装/部署。**`dist/` 仅保留 App 1.7.10（当前）、1.7.9（上一交付）与插件 1.3.4**；其余历史产物（App 1.0.1~1.5.6、1.7.7/1.7.8，插件 1.0.8/1.1.2/1.2.3/1.3.2/1.3.3；1.6.0~1.7.5 更早清理未保留）已按用户要求于 2026-11-28 删除，文件内容与 sha256 见 git 历史。版本变更说明见下方版本块；各阶段验收 sha256 见 git 历史和 `docs/06-testing.md` §10/§11/§12/§17/§18。
+> 校验值不一致时不要安装/部署。**`dist/` 仅保留 App 1.7.11（当前）、1.7.10（上一交付）与插件 1.3.4**；其余历史产物（App 1.0.1~1.5.6、1.7.7/1.7.8，插件 1.0.8/1.1.2/1.2.3/1.3.2/1.3.3；1.6.0~1.7.5 更早清理未保留）已按用户要求于 2026-11-28 删除，文件内容与 sha256 见 git 历史。版本变更说明见下方版本块；各阶段验收 sha256 见 git 历史和 `docs/06-testing.md` §10/§11/§12/§17/§18。
 >
-> **App 1.7.10（2026-11-29，当前）**：**选项按钮排版修复**——选中态按钮原用「● 」文字前缀表示，选中时文字变长在窄按钮里换行甩字（如 thinking 三选项 disabled 尾字符甩到第二行）；新增 `OptionButton` 组件，选中态改用颜色表达（绿底深字 SemiBold、未选中=透明底边框），文字恒定单行（`maxLines=1+ellipsis` 兜底）；effort 六快选项由硬塞一行改 `FlowRow` 按内容宽度自然排列、放不下整按钮换行。共替换 8 处「● 前缀」（两编辑页格式三选、thinking 三选、记忆权限三选、视觉启用开关、配置列表使用中）。纯 Compose UI 层，引擎/协议/DB 零改动；单测不变 289。详见 `docs/06-testing.md` §18.4。
+> **App 1.7.11（2026-11-29，当前）**：**「启用视觉」改标准开关**——视觉卡片第一级的启用项由胶囊按钮改为 SwitchRow 标准开关（左标签+右 Material Switch，绿轨道=开），onCheckedChange 直调 setVisionEnabled（合并开关唯一写入口/双开红线零改动）；单文件 UI 改动；单测不变 289。详见 docs/06 §18.5。
+> **App 1.7.10（2026-11-29，上一交付）**：**选项按钮排版修复**——选中态按钮原用「● 」文字前缀表示，选中时文字变长在窄按钮里换行甩字（如 thinking 三选项 disabled 尾字符甩到第二行）；新增 `OptionButton` 组件，选中态改用颜色表达（绿底深字 SemiBold、未选中=透明底边框），文字恒定单行（`maxLines=1+ellipsis` 兜底）；effort 六快选项由硬塞一行改 `FlowRow` 按内容宽度自然排列、放不下整按钮换行。共替换 8 处「● 前缀」（两编辑页格式三选、thinking 三选、记忆权限三选、视觉启用开关、配置列表使用中）。纯 Compose UI 层，引擎/协议/DB 零改动；单测不变 289。详见 `docs/06-testing.md` §18.4。
 >
 > **App 1.7.9（2026-11-28，上一交付）**：**Typography 固定颜色清理**——`AppTypography` 各文本样式不再固定 `color`（headlineSmall/titleLarge/titleMedium/bodyMedium 固定 WcaiText、bodySmall/labelSmall 固定 WcaiMuted 是 Snackbar 白字白底事故根因）；颜色改为调用处显式给色或经 LocalContentColor 继承（onBackground/onSurface=WcaiText）。33 处灰色提示文本（bodySmall/labelSmall 无显式色）显式补 `WcaiMuted`、对话框 1 处 bodyMedium 补 `WcaiText`，真机核对首页/模型页/视觉编辑页/人格页/设置页外观与 1.7.8 一致、Snackbar 白底黑字不变；组件颜色链路（PrimaryButton labelLarge/TextField label/NavigationBarItem）不受影响。无功能/协议/DB 变更；单测不变 289。
 > **App 1.7.8（2026-11-28）**：**Snackbar 提示可读性修复**——保存配置等操作弹出的底部白色横幅上文字为白色不可读（默认容器 inverseSurface 为浅色 + 全局 Typography 把 bodyMedium 颜色固定为浅色 WcaiText，Snackbar 内部 Text 的样式色盖过 contentColor）；改为自定义 content 的 Snackbar，显式白底黑字（AppRoot 唯一 SnackbarHost 处修复，全 App toast 生效）。无功能/协议/DB 变更；单测不变 289。
@@ -148,7 +149,7 @@ bash tools/check_target.sh
 目标设备连接 adb 后，可运行：
 
 ```bash
-bash tools/install_on_target.sh   # 安装 App 1.7.10 并推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.7.10-debug.apk）
+bash tools/install_on_target.sh   # 安装 App 1.7.11 并推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.7.11-debug.apk）
 # 若脚本内置默认 APK 变量仍指向旧版本，用 APK=... 覆盖即可
 ```
 
