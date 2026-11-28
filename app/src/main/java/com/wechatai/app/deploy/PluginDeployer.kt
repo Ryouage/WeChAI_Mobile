@@ -13,7 +13,6 @@ object PluginDeployer {
 
     const val PLUGIN_NAME = "WeChatAI"
     const val ASSET_ROOT = "waplugin/WeChatAI"
-    private const val VERSION = "1.0.0"
 
     data class Result(val ok: Boolean, val message: String, val path: String = "")
 
@@ -38,6 +37,32 @@ object PluginDeployer {
         }.getOrNull()
     }
 
+    /**
+     * P3-8：解析 info.prop 文本里的 `version = x.y.z` 行（key 按首个 `=` 前的精确匹配，trim 后比较）。
+     * 找不到或为空返回 null——调用方回退 "unknown"，绝不回退到任何硬编码旧版本号。
+     */
+    fun parseVersion(infoPropText: String): String? {
+        for (rawLine in infoPropText.lineSequence()) {
+            val line = rawLine.trim()
+            if (!line.contains("=")) continue
+            val key = line.substringBefore("=").trim()
+            if (key == "version") {
+                val value = line.substringAfter("=").trim()
+                if (value.isNotEmpty()) return value
+            }
+        }
+        return null
+    }
+
+    /** 内置插件副本（preBuild 从 plugin/WeChatAI 同步进 assets）的实际版本；读不到时回退 "unknown" */
+    fun bundledVersion(context: Context): String {
+        return runCatching {
+            context.assets.open("$ASSET_ROOT/info.prop").bufferedReader(Charsets.UTF_8).use { reader ->
+                parseVersion(reader.readText())
+            }
+        }.getOrNull() ?: "unknown"
+    }
+
     fun needsStoragePermission(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             return !Environment.isExternalStorageManager()
@@ -53,7 +78,8 @@ object PluginDeployer {
             if (target.exists()) target.deleteRecursively()
             target.mkdirs()
             copyAssetDir(context, ASSET_ROOT, target)
-            File(target, "VERSION").writeText(VERSION)
+            // P3-8：VERSION 文件记录实际内置插件版本（读 assets info.prop），不再硬编码
+            File(target, "VERSION").writeText(bundledVersion(context))
             Result(true, "插件已部署到 " + target.absolutePath, target.absolutePath)
         } catch (e: Exception) {
             Result(false, "部署失败: " + (e.message ?: e.javaClass.simpleName))
@@ -63,7 +89,8 @@ object PluginDeployer {
     fun exportZip(context: Context): Result {
         val outDir = File(Environment.getExternalStorageDirectory(), "Download")
         if (!outDir.exists()) outDir.mkdirs()
-        val out = File(outDir, "WeChatAI-Plugin-" + VERSION + ".zip")
+        // P3-8：导出文件名带实际内置插件版本（读 assets info.prop），不再硬编码
+        val out = File(outDir, "WeChatAI-Plugin-" + bundledVersion(context) + ".zip")
         return try {
             ZipOutputStream(FileOutputStream(out)).use { zos ->
                 writeAssetDirToZip(context, ASSET_ROOT, PLUGIN_NAME, zos)
