@@ -69,7 +69,7 @@
 {
   "protocol": 1,
   "event_id": "evt-1763900000123-8891",
-  "plugin_version": "1.3.2",
+  "plugin_version": "1.3.4",
   "host": {
     "ver_name": "8.0.71",
     "ver_code": 3080,
@@ -263,7 +263,7 @@ C3 由模型输出标记 + App 意图兜底共同触发：
 1. **提示词与模型标记**：当该会话存在最近已缓存媒体（`PromptContext.hasCachedMedia=true`）时，App 系统提示词新增「## 重发媒体（可选；用户明确要求时必须执行）」段，要求模型在用户明确要求「再发一遍/重发刚才那张图或表情」时，于 reply JSON 输出 `"resend_last_media": true`，并明确「只在文字里答应而不加该字段，系统不会发图」。该标记只是 App 内部协议，**不传给插件**。
 2. **App 附加媒体**：`ToolProtocol` 解析 reply 的 `resend_last_media`；命中且缓存文件有效（`isFile`、`0 < size ≤ 500KB`）时，App 重新读取该文件并 Base64 编码为 `reply.media`（最多 1 项）。文件缺失/为空/超限/读取异常时**不带 media、文字照发**，App 日志记 `重发媒体失败或缺失（忽略）`。
 3. **意图兜底**：模型未输出标记、但用户文本含「再发 / 重发 / 复读 / 再来一次 / 再来一张」时，App 也自动附加最近媒体，日志 `命中重发意图（模型未加标记，兜底附加媒体）`，避免「只说不做」。该兜底是关键词匹配，属可接受取舍（见 `docs/07-limitations.md` §4.3）。
-4. **插件发送**：插件（**v1.3.2**）解析 `reply.media`，先按 `parts`/`text` 发送文字，再间隔 **300ms** 将第 1 项 media 的 `b64` 解码写入插件 `cacheDir/wcai_send_<md5>.<ext>`，调用 WA `sendImage(talker, path)` 发出；日志 `已重发媒体: wcai_send_….png · N B · kind=emoji`。b64/字节超限、解码失败、写文件失败、`sendImage` 异常都**只记日志，不重试、不影响已发送文字**。
+4. **插件发送**：插件（v1.3.2 引入，当前 1.3.4）解析 `reply.media`，先按 `parts`/`text` 发送文字，再间隔 **300ms** 将第 1 项 media 的 `b64` 解码写入插件 `cacheDir/wcai_send_<md5>.<ext>`，调用 WA `sendImage(talker, path)` 发出；日志 `已重发媒体: wcai_send_….png · N B · kind=emoji`。b64/字节超限、解码失败、写文件失败、`sendImage` 异常都**只记日志，不重试、不影响已发送文字**。1.3.3 起对 md5 文件名做清洗（P3-1）、1.3.4 起发送前清理过期 `wcai_send_*`（P3-2，保留 24h/至多 20 个）。
 5. **大响应读取修复**：插件 v1.3.2 同时修复 `Http.java` 的 HTTP 响应读取——原实现逐字符解释执行，遇到约 188KB 的含媒体响应会卡死 worker（真实微信侧表现为完全不回复）；改为**分块字节读取（局部 `byte[16KB]`）+ 一次性 UTF-8 解码**后，188,439 字节响应约 90ms 读完，4MB 上限不变。该修复对今后所有大响应生效。
 
 带重发媒体的成功响应示例（与上面成功响应同结构，仅 `reply` 多一个 `media`）：
@@ -299,7 +299,7 @@ C3 由模型输出标记 + App 意图兜底共同触发：
 
 ## 4. POST /v1/heartbeat（可选）
 
-插件每 10 分钟上报一次：`{"login_wxid":"...","plugin_version":"1.3.2","host_ver":"8.0.65","last_event_at":...}`，用于 App 展示"插件在线"。
+插件每 10 分钟上报一次：`{"login_wxid":"...","plugin_version":"1.3.4","host_ver":"8.0.65","last_event_at":...}`，用于 App 展示"插件在线"。
 
 ## 5. 错误码
 
