@@ -42,6 +42,10 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 | `VisionDescCacheTest` | 8 | Phase C4.1 新增：缓存 JSON 往返/损坏/空描述/空 key/provider/model/BaseURL 失效/存储异常/覆盖写 |
 | `MediaPersistenceTest` | 6 | Phase C4.2 新增：StoredMessage 媒体字段默认/内存 store 往返/带媒体历史过滤与排序/limit/迁移 SQL 契约（仅 ADD COLUMN）/版本幂等 |
 | `SettingsRedactionTest` | 4 | P1-1 新增：debug state 四个密钥字段掩码（无明文/格式/短 Key/非密钥字段保留） |
+| `ModelProfilesTest` | 14 | 模型页改版新增（§18，1.7.5 调整）：预置上下文按家族/未知回落/格式化；条目与配置 JSON 往返；**旧 thinkingLevel 档位字段自动迁移（非 off → reasoningEffort）**；思考参数摘要；旧 settings JSON 兼容/坏 JSON |
+| `ModelListClientTest` | 11 | 模型页改版新增（§18，1.7.5 调整）：三接口格式 URL/鉴权头/解析、Gemini inputTokenLimit、非对话模型过滤、7 类错误语义 |
+| `ModelMetaTest` | 19 | 聚合元数据新增（§18.1，1.7.5 调整）：OpenRouter 目录解析/变体过滤/软失败/缓存；匹配精确>前缀（剩余段须 `.-_`/数字）>后缀、确定性 tie-break；合并降级链（供应商真值>聚合>预置表）；思考档位断言已随参数自主配置移除 |
+| `LlmReasoningTest` | 8 | 思考参数自主配置新增（§18.2）：thinking enabled/disabled 原样注入、reasoning_effort 任意取值透传、双参数独立、默认字段集回归、Anthropic+Gemini 原生端点不注入 |
 | `EventGateTest` | 5 | P2-1 新增：去重预检在限频与媒体解析之前（重复事件 fetcher 0 次、指针不变、文本路径不变） |
 | `KVRetentionTest` | 7 | P1-4 新增：清空联系人删 kv 指针/seen_event 7 天过期清理/vision_desc 500 上限/默认实现空操作 |
 | `LocalHttpServerTest` | 10 | P2-5 新增（§17.15 扩至 10）：真实 socket 级 413/200/超长 header 行/畸形请求行/连接关闭/query 拆分 + **并发 4 连接不串包/慢客户端不阻塞** |
@@ -1086,8 +1090,8 @@ String name = "wcai_send_" + hint + "." + ext;
 |---|---|
 | `ModelMetaClient` | OpenRouter 公开目录 `GET https://openrouter.ai/api/v1/models`（免 Key）；解析 `context_length` + `supported_parameters`（`reasoning`/`include_reasoning`/`thinking` → 支持推理）；跳过 `~` 限速变体、剥离 `:batch` 变体后去重；内存缓存 6h（失败保留旧缓存）；连接 5s/读 8s；**任何失败静默降级（空目录），不阻塞获取列表主流程；不出站任何 Key/用户数据** |
 | `ModelMetaResolver` | 纯 JVM 匹配合并：目录 id 末段精确(100)>前缀(80，剩余段须 `.` `-` `_`/数字开头，防 `gpt-4`→`gpt-4o` 误配)>后缀(70)；同分取 id 字典序最小；上下文降级链=**供应商真值(Gemini `inputTokenLimit`)>聚合 `context_length`>预置表**；思考=名字启发式（高/中保持）→目录标记推理且启发式关闭→中 |
-| `ModelListClient` | `Result` 携带 `FetchedModel(id, contextTokens, thinkingLevel)`；Gemini 读 `inputTokenLimit` |
-| ViewModel/UI | 「获取模型列表」并行拉取供应商列表+聚合目录后合并（async/await）；勾选预填用合并结果，回落 `ModelPresets`；`AppContainer` 持有 `modelMetaClient` 单例 |
+| `ModelListClient` | `Result` 携带 `FetchedModel(id, contextTokens)`；Gemini 读 `inputTokenLimit`（1.7.5 起 FetchedModel 不再携带思考档位——思考参数由用户自主配置） |
+| ViewModel/UI | 「获取模型列表」并行拉取供应商列表+聚合目录后合并（async/await）；勾选预填上下文回落 `ModelPresets`；`AppContainer` 持有 `modelMetaClient` 单例 |
 | 预置表校正 | deepseek 64K→128K、gpt-4.1 128K→1M（作为聚合不可达时的兜底） |
 
 **自动化**：App 单测 **257→277**（`ModelMetaTest` +20：目录解析/变体过滤/软失败/缓存、匹配精确/版本前缀/松前缀拒绝/后缀/确定性 tie-break、合并降级链/思考提升/顺序保持；`ModelListClientTest` 改断言 +Gemini inputTokenLimit）；harness 82/82（插件零改动）；e2e 36/36（1.6.1 覆盖安装后复跑）。
@@ -1116,9 +1120,9 @@ String name = "wcai_send_" + hint + "." + ext;
 | ~~`ReasoningTiers`~~（**1.7.2 移除**） | 1.7.0/1.7.1 的家族档位表与参数映射（EFFORT_OPENAI/DEEPSEEK_EFFORT/BUDGET_ANTHROPIC/BUDGET_GEMINI/GLM_SWITCH/QWEN_BUDGET/NONE + clamp）**按用户要求整体移除**，改为直传语义 |
 | 请求链路 | `ProviderConfig.thinkingLevel`（激活时从勾选条目同步，旧数据 ""）→ `AgentEngine` 两处主链路 `LlmRequest.reasoningLevel` → **OpenAI 兼容客户端原样 `reasoning_effort`（off/空不发送；1.7.2 移除家族改写）**；**Anthropic/Gemini 原生端点不注入**（档位仅对 OpenAI 兼容端点生效）；「测试连接」同样携带档位。视觉描述/巩固/反思请求不携带（保持现状） |
 | UI | 修改窗口对**全部模型统一渲染六档**（关/低/中/高/超高/最大，1.7.2 直传语义）；列表副标题中文档位 |
-| 回归红线 | **reasoningLevel 为空（旧数据）或 off 时请求体与改造前完全一致**——`LlmReasoningTest` 逐字段锁定（无 reasoning_effort/thinking/enable_thinking/thinkingConfig） |
+| 回归红线 | **两参数都未启用（默认/旧数据）时请求体与无思考参数完全一致**——`LlmReasoningTest` 逐字段锁定（无 reasoning_effort/thinking/enable_thinking/thinkingConfig，字段集合逐一断言）；档位探测机制已随 1.7.5 撤销 |
 
-**自动化**：App 单测 **277→300→301→284→291→292→282→283**（1.7.2 直传简化：删除家族档位表 `ReasoningTiersTest`，`LlmReasoningTest` 重写为直传断言 6 项（五模型×五档原样透传/off 不发送/旧数据字段集回归/无家族改写/Anthropic+Gemini 原生端点不注入），`ModelMetaTest` 改为不收敛断言；`ModelMetaTest` 修正 clamp 语义断言并补按接口格式收敛 1 项）；harness 82/82（插件零改动）。
+**自动化**：App 单测 **277→300→301→284→291→292→282→283**（1.7.2 删除家族档位表；1.7.5 撤销探测后 `LlmReasoningTest` 重写为参数直传断言 8 项：thinking enabled/disabled 原样注入、effort 任意取值透传、双参数独立、默认字段集回归、Anthropic+Gemini 原生端点不注入；`ModelProfilesTest` +旧字段迁移与参数摘要；`ModelMetaTest` 移除思考档位断言）；harness 82/82（插件零改动）。
 
 **真机验证（设备 8d70e509，App 1.7.0，Mock 1.7.0 含 gemini `:generateContent` 端点与多家族模型名）**：
 - provider=model=gpt-5、thinkingLevel=high → 注入真实事件 → mock 请求日志请求体含 **`"reasoning_effort": "high"`**，无 GLM/Qwen 字段（端到端：配置→激活→引擎→客户端→HTTP）
