@@ -25,6 +25,9 @@ APK = os.path.join(ROOT, "app", "build", "outputs", "apk", "debug", "app-debug.a
 BRIDGE = "http://127.0.0.1:18765"
 LLM_PORT = 19090
 BRIDGE_PORT = 18765
+# 与 plugin/WeChatAI/info.prop 的 version 保持一致（审查文档不一致 #9：e2e 曾上报失真的 1.0.0）。
+# 协议向后兼容、字段可选，此值仅用于心跳/事件上报展示。
+PLUGIN_VERSION = "1.3.4"
 TOKEN = ""
 passed = 0
 failed = []
@@ -170,7 +173,7 @@ def event_payload(event_id, text, talker="wxid_e2e_friend", name="测试好友",
     return {
         "protocol": 1,
         "event_id": event_id,
-        "plugin_version": "1.0.0",
+        "plugin_version": PLUGIN_VERSION,
         "host": {"ver_name": "8.0.71", "ver_code": "3080", "login_wxid": "wxid_e2e_self", "device": "e2e"},
         "message": {
             "msg_id": now,
@@ -304,7 +307,7 @@ def main():
         time.sleep(0.8)
 
         # 13. 心跳
-        code, body = http("POST", "/v1/heartbeat", {"login_wxid": "wxid_e2e_self", "plugin_version": "1.0.0", "host_ver": "8.0.71"}, token=TOKEN)
+        code, body = http("POST", "/v1/heartbeat", {"login_wxid": "wxid_e2e_self", "plugin_version": PLUGIN_VERSION, "host_ver": "8.0.71"}, token=TOKEN)
         check("插件心跳上报", code == 200 and body.get("ok"), "")
         code, state = http("GET", "/v1/debug/state", token=TOKEN)
         check("状态显示插件在线", state.get("state", {}).get("plugin_last_seen", 0) > 0)
