@@ -25,7 +25,7 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 ./gradlew :app:testDebugUnitTest --no-daemon
 ```
 
-结果：**BUILD SUCCESSFUL**。Phase A 基线 33 项 → Phase B 63 项 → Phase C1 后 83 项 → Phase C3 后 97 项 → Phase C4.1/C4.3 后 112 项 → Phase C4.2/C4.4 后 124 项 → P1/P2 修复后 169 项 → 补测试缺口（第一批）175 项 → 第二批 190 项 → P1-3 备份加固 197 项 → P2-3 媒体边界 204 项 → P2-4 记忆开关 219 项 → **P2-8 慢请求保护后共 227 项（2026-11-28 全绿；本次条目以 §17 为准）**：
+结果：**BUILD SUCCESSFUL**。Phase A 基线 33 项 → Phase B 63 项 → Phase C1 后 83 项 → Phase C3 后 97 项 → Phase C4.1/C4.3 后 112 项 → Phase C4.2/C4.4 后 124 项 → P1/P2 修复后 169 项 → 补测试缺口（第一批）175 项 → 第二批 190 项 → P1-3 备份加固 197 项 → P2-3 媒体边界 204 项 → P2-4 记忆开关 219 项 → P2-8 慢请求保护 227 项 → **审查遗留补齐后共 233 项（2026-11-28 全绿；本次条目以 §17 为准）**：
 
 | 测试类 | 项数 | 说明 |
 |---|---|---|
@@ -44,9 +44,10 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 | `SettingsRedactionTest` | 4 | P1-1 新增：debug state 四个密钥字段掩码（无明文/格式/短 Key/非密钥字段保留） |
 | `EventGateTest` | 5 | P2-1 新增：去重预检在限频与媒体解析之前（重复事件 fetcher 0 次、指针不变、文本路径不变） |
 | `KVRetentionTest` | 7 | P1-4 新增：清空联系人删 kv 指针/seen_event 7 天过期清理/vision_desc 500 上限/默认实现空操作 |
-| `LocalHttpServerTest` | 8 | P2-5 新增：真实 socket 级 413/200/超长 header 行/畸形请求行/连接关闭/query 拆分 |
+| `LocalHttpServerTest` | 10 | P2-5 新增（§17.15 扩至 10）：真实 socket 级 413/200/超长 header 行/畸形请求行/连接关闭/query 拆分 + **并发 4 连接不串包/慢客户端不阻塞** |
 | `BridgeAuthTest` | 8 | P2-6 新增：401/200 鉴权路径、定长比较语义、allowRemote 删除后的 JSON 兼容 |
-| `DbMigrationSqliteTest` | 6 | 缺口 3 新增（§17.6）：**真实 SQLite** 执行 v1→v2 迁移——旧库 99 条不丢、12 列、旧行默认值、逐列不变、重复执行被拒、新建库与迁移库 schema 一致 |
+| `DbMigrationSqliteTest` | 8 | 缺口 3 新增（§17.6，§17.15 扩至 8）：**真实 SQLite** 执行 v1→v2 迁移——旧库 99 条不丢、12 列、旧行默认值、逐列不变、重复执行被拒、新建库与迁移库 schema 一致 + **onDowngrade(2→1) 数据保留仿真 / onDowngrade 源码无破坏性操作契约** |
+| `PluginDeployerVersionTest` | 2 | P3-8 新增（§17.15）：assets 内置插件版本与仓库插件目录一致性防漂移 + `parseVersion` 边界（精确 key/空值/无 version/version_x 不误匹配） |
 | `RateLimiterTest` | 7 | 缺口 8 新增（§17.7）：限频窗口翻转/逐时间戳滑窗/会话隔离/并发不超发/空闲队列清理 |
 | `BackupRulesTest` | 7 | P1-3 新增（§17.8）：备份排除规则守护——两套规则齐备、settings/db 排除、cloud+transfer 双段、仅 exclude、domain 合法、cache 用 root 域 |
 
@@ -65,7 +66,7 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 - `AgentEngineTest`（Phase C4.4 扩展）：历史媒体重识别命中缓存不调 API、未命中调用并写缓存、`force` 绕过缓存、媒体文件缺失计入 missing、talker/limit 过滤、视觉未配置时全部失败；**P1-4b 扩展**：过期 `seen_event_*` 清理与 24h 节流。
 - `PromptBuilderTest`（P2-2 扩展）、`MediaFetcherTest`（P1-2 扩展）、`SettingsRedactionTest`/`EventGateTest`/`KVRetentionTest`/`LocalHttpServerTest`/`BridgeAuthTest`（P1-1/P2-1/P1-4/P2-5/P2-6 新增）见 §17.1。
 
-## 3. 插件 JVM 仿真测试（80/80 通过）
+## 3. 插件 JVM 仿真测试（82/82 通过）
 
 命令：
 ```bash
@@ -75,7 +76,7 @@ bash test/plugin-harness/run.sh real 18765 <token>   # 真实 App 桥接
 
 实现方式：BeanShell 2.0b5 + MockHost（模拟 WA 全局函数：sendText/queryHistoryMsg/getFriendList/getGroupList/配置读写/日志/通知等），加载真实插件脚本 `plugin/WeChatAI/main.java` 与 `src/*.java`，驱动 `onHandleMsg` 并断言发出的消息。
 
-mock 模式结果（2026-11-26 Phase C3 复跑）：**通过 67 / 失败 0，全部通过 ✓**（Phase A 基线 37 + Phase B 新增 17 + Phase C1 新增 5 + Phase C3 新增 8）。
+mock 模式结果（2026-11-26 Phase C3 复跑）：**通过 67 / 失败 0，全部通过 ✓**（Phase A 基线 37 + Phase B 新增 17 + Phase C1 新增 5 + Phase C3 新增 8）。此后经 P3-1（76）、P3-2（80）、**审查遗留补齐（82，2026-11-28，§17.15：+2 解码 >700KB 媒体拒绝）**。
 real 模式（插件连接真实 App 桥接）已纳入 §4 的 E2E 第 14 步，**通过**。
 
 > 基线修复：插件 v1.0.4 的回复唤醒锁在脚本方法签名中用到 `android.os.PowerManager.WakeLock`，而 harness 缺该 stub 导致 `loadJava` 失败、harness 曾一度不可用。Phase A 已新增 `test/plugin-harness/src/android/os/PowerManager.java`（含 `newWakeLock` 与 `WakeLock`），基线恢复 22/22 后才扩展媒体用例。
@@ -1008,3 +1009,32 @@ String name = "wcai_send_" + hint + "." + ext;
 **产物**：`dist/WeChatAI-Plugin-1.3.4.zip`（9 files，sha256 `787fb647ec6cc5346953a636ee046a674ac22054c7bf50a3c232b55b4023d493`）；1.3.2/1.3.3 保留为历史。**App 零改动**（仍 1.5.5）。
 
 **红线核对**：未新增线程/定时器（清理在既有 worker 线程内）；未调 `downloadImg`；`Http.java` 分块读未动；协议未变、未新增字段；2MB/900KB 上限未放宽。
+
+### 17.15 审查遗留补齐记录（2026-11-28，测试缺口 5 项 + 文档不一致 2 项，App 1.5.6）
+
+**来源**：`reports/code-review-20261127.md` §4「测试缺口清单」与 §5「文档不一致清单」的**残留项**（P1/P2/P3 主体修复见 §17.1~§17.14）。本轮共 6 项（G1~G6），逐项独立 commit；除 G6（P3-8，改 App 生产代码并升版 1.5.6，**已获用户确认**）外均为纯测试/脚本改动，无行为变更。
+
+| 项 | 审查编号 | 改动 | 测试证据 |
+|---|---|---|---|
+| G1 | 缺口 7 | `tools/e2e_test.py`：#13 心跳后新增 3 个 check——`GET /v1/debug/media/history?limit=5`（200+ok+`media` 数组）、`POST /v1/debug/media/reanalyze`（e2e 下发的 settings **不含 vision 配置** → 断言 400 + `code=vision_not_configured`，即 C4.4「未配置视觉 400」边界；200+六字段分支由 AgentEngineTest C4.4 单测覆盖）、`GET /v1/debug/media/history?talker=wxid_e2e_friend&limit=1`（参数容错）。check() 调用点 34→37、有效断言 33→36，§4 口径说明同步 | Python 语法校验通过；**未真机复跑**（目标设备 8d70e509 当日离线、无 emulator 可用），最近一次**实际执行**仍为 33/33（2026-11-27，§17.5）——待设备在线后复跑补证 |
+| G2 | 文档不一致 #9 | e2e `plugin_version` 抽为脚本顶部常量 `PLUGIN_VERSION = "1.3.4"`，事件载荷与心跳两处引用（原失真为 1.0.0，与 `plugin/WeChatAI/info.prop` 一致） | 协议字段可选、向后兼容；语法校验通过 |
+| G3 | 缺口 6③ | harness：`MockHost` 新增 `replyMode="media-too-big"`（解码后 700,001 字节的真实形状载荷）+ `Harness` 2 个 check（文字仍发送 / 不调 `sendImage` 且 worker 存活）；与 `media-large`（1.4M 字符占位串触发字符上限）是不同语义载荷，未合并 | **harness 80→82**；变异验证：把 `Bridge.java` 的 900,000 字符门与 700,000 字节门同时关掉 → 新 check FAIL（sendImage 被调用）→ 还原全绿 |
+| G4 | 缺口 1 剩余 | `LocalHttpServerTest` 新增 2 项：①并发 4 连接（与服务端 `newFixedThreadPool(4)` 等规模，4 个不同长度 body 并发，各自响应回显自己的长度=不串包，router 恰收 4 个请求）；②慢客户端（只发半个请求行挂起）不阻塞其它连接（完整请求 <5s 拿到 200，远小于 soTimeout 15s） | **App 227→229**；变异验证：服务端池临时改 1 → 慢客户端用例 FAIL（请求排在 15s 挂起连接之后、客户端 10s 超时）→ 还原 |
+| G5 | 缺口 3 剩余 | `DbMigrationSqliteTest` 新增 2 项：①真实 SQLite 模拟「v2 库被旧版 App 打开」——onDowngrade 等价动作（空实现 + 框架置 `user_version=1`）后断言 101 行（99 旧+2 媒体）不丢、12 列仍在、媒体元信息逐字段保留、旧版按显式列名读旧行正常；②`WeChatAiDb.onDowngrade` 源码契约——片段内不得出现 drop/delete/alter/execSQL/rebuild（含注释） | **App 229→231**；变异验证：onDowngrade 里加 `DROP TABLE messages` 注释 → 契约用例 FAIL → 还原 |
+| G6 | P3-8 / 文档不一致 #10 | `PluginDeployer` 删硬编码 `VERSION="1.0.0"`；新增纯函数 `parseVersion(infoPropText)`（按首个 `=` 精确匹配 `version` 键，空值→null）与 `bundledVersion(context)`（读 `assets/waplugin/WeChatAI/info.prop`，preBuild 从真插件目录同步；读不到回退 `"unknown"`，不回退旧版本号）；`deploy()` 写出的 VERSION 文件与 `exportZip()` 的 zip 名都改用它 | **App 231→233**（+2：assets 副本与仓库 `plugin/WeChatAI/info.prop` 版本一致性防漂移契约 + `parseVersion` 边界；比任务预估的 +1 多 1 项，因防漂移契约单独成测） |
+
+**G3 附带发现（数学事实，已写入夹具注释）**：`Bridge.java:467` 的「解码 >700,000 字节」分支对**合法 base64 输入不可达**——900,000 字符上限内最多解出 675,000 字节；而 700,001 字节必然编码为 933,336 字符（>900,000，先被字符门拦截）。该分支属防御性深一层；夹具锁定的是用户可见结果（>700KB 媒体绝不被发送、文字照发、worker 不崩），若未来字符上限放宽超过 933,336，同一夹具自动落到字节门。本轮**未改插件源码**（插件保持 1.3.4）。
+
+**计数变化**：App 单测 **227 → 233**（G4 +2、G5 +2、G6 +2）；harness **80 → 82**（G3 +2）；e2e check() 调用点 **34 → 37**（有效断言 33 → 36，未真机复跑，见 G1 行）。
+
+**行为变更（仅 G6）**：App 内「一键部署」写出的 VERSION 文件内容、「导出插件包」的 zip 文件名从 `1.0.0` 修正为内置插件实际版本（当前 1.3.4）。WAuxiliary 按 `info.prop` 的 version 缓存编译产物，VERSION 文件仅记录用途，无兼容性影响。随本项升版 **App 1.5.6（versionCode 14）**，APK `dist/WeChatAI-App-1.5.6-debug.apk` sha256 `ccf3cffb59d26bfaae156aadad22d1598e34b19081cf4825949b8aba3dad55b0`（AAPT 校验 versionCode=14/versionName=1.5.6），`docs/03` §2.1 表与 `tools/install_on_target.sh` 默认 APK 已同步。
+
+**红线核对**：插件零改动（G3 只改 harness 夹具，未触发升版本流程）；协议/DB schema 未变；2MB/900KB/700KB 上限未放宽；`onDowngrade` 空实现语义未动（仅测试）；触发白名单未动；无 Key/token 落仓库；`reports/` 保持未跟踪未提交。
+
+**审查报告条目 → 状态登记**（原报告在 `reports/`，未修改；登记于此）：
+- 缺口 1（LocalHttpServer 并发/soTimeout）→ **已解决**（G4；解析/413/超长 header 等已在 §17.6 前 P2-5 覆盖）
+- 缺口 3（onDowngrade 2→1）→ **已解决**（G5；onUpgrade 真实 SQLite 已在 §17.6）
+- 缺口 6③（解码 >700,000 字节拒绝）→ **已解决**（G3；并确认该分支为防御性深一层、对合法 base64 不可达）
+- 缺口 7（e2e 未覆盖 C3/C4 debug 路由）→ **脚本已补**（G1，33→36 口径）；真机复跑待设备在线
+- 文档不一致 #9（e2e plugin_version 失真）→ **已解决**（G2）
+- 文档不一致 #10 = P3-8（导出 zip/VERSION 版本失真）→ **已解决**（G6，App 1.5.6）
