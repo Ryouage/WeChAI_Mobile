@@ -102,12 +102,14 @@
 
 | 字段 | 类型 / 上限 | 说明 |
 |---|---|---|
-| `msg_type` | string | `text`（默认，缺省视为文本）/ `image` / `emoji`；未知值 App 一律按 `text` 处理 |
+| `msg_type` | string | `text`（默认，缺省视为文本）/ `image` / `emoji` / `voice`（语音 ASR，2026-11-29）；未知值 App 一律按 `text` 处理 |
 | `image_md5` | string ≤128 | **随 `msg_type` 含义不同**：图片消息 = 微信图片文件 MD5；表情包消息 = 表情资源 md5（32 位 hex）。取不到则为空 |
 | `image_url` | string ≤4096 | **随 `msg_type` 含义不同，务必区分**：<br>① 图片消息（image）：微信 CDN **key**（`getBigImgUrl()` 优先、`getMidImgUrl()` 兜底，形如 `305f0201...`），**不是 http URL，App 永不下载**，仅解析保存备用；<br>② 表情包消息（emoji）：从原始 XML 提取并清洗后的 `cdnurl`——**http 明文直链**（形如 `http://vweixinf.tc.qq.com/...&m=<md5>&filekey=...`），免鉴权可直接下载，返回明文 PNG/JPEG/GIF，App 按 SSRF 白名单下载 |
 | `image_key` | string ≤128 | 微信图片 AES key（`ImageMsg.getKey()`，32 位 hex），仅图片消息有；本阶段 App 只解析保存，未用于解密 |
 | `image_b64` | string ≤1,600,000 字符 | 微信本地**已解密的缩略图**字节的 Base64（无换行），仅图片消息（B1）；插件在 worker 线程内直接读微信进程私有目录，**不联网、不调用 WA `downloadImg`**。表情包消息当前不从本地加密 emoji 缓存取字节，一般**不带**该字段。找不到/读取失败/文件 >900KB/魔数不合法时不带 |
 | `image_mime` | string | `image_b64` 的 MIME 提示（插件当前固定上报 `image/jpeg`；App 落盘扩展名以解码后的字节魔数为准） |
+| `voice_b64` | string ≤2,000,000 字符 | 语音 mp3 的 Base64（无换行），仅语音消息（插件 1.4.0+）：插件在 worker 线程内读微信 `voice2/<bufid前2>/<bufid[2:4]>/msg_<bufid>.amr`（SILK）→ WA 宿主 `silkToMp3` 转 mp3 → base64 上报。源文件 >2MB、转码产物 >1.5MB、转码失败时不带（回落占位 `[语音]`） |
+| `voice_ms` | long | 语音时长毫秒（`voicemsg` XML 的 `voicelength`，1..600,000；非法/超上限 App 侧归零） |
 | `media_path` | string | **App 侧产物，插件不上报**：App 解析/下载并写入自身私有缓存后，在内部 `ChatEvent.mediaPath` 中记录的本地绝对路径。协议保留该字段仅为兼容旧版本解析 |
 
 图片事件示例（插件侧，不含 `media_path`）：

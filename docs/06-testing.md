@@ -1,6 +1,6 @@
 # 测试报告
 
-> 检查点时间：2026-11-29（交付 **App 1.7.12（versionCode 29）+ 插件 1.3.4**；Phase C4 系列完成并真机验证，C2「wxgf 原图解码」经 0 号实验后暂停见 §15；2026-11-27 代码审查的 P1/P2/P3 修复与测试加固见 §17.1~§17.14；2026-11-28 审查遗留补齐完成见 §17.15；模型页改版/视觉改版/思考参数自主配置见 §18~§18.3；**2026-11-29 选项按钮排版修复（OptionButton 选中态颜色化 + effort FlowRow）见 §18.4；「启用视觉」改标准开关见 §18.5；「设为使用/使用中」按钮宽度对齐见 §18.6**）。本文件记录**已实际执行**的验证结果与**待复跑**项，避免把未验证内容写成已通过。
+> 检查点时间：2026-11-29（交付 **App 1.8.0（versionCode 30）+ 插件 1.4.0**；Phase C4 系列完成并真机验证，C2「wxgf 原图解码」经 0 号实验后暂停见 §15；2026-11-27 代码审查的 P1/P2/P3 修复与测试加固见 §17.1~§17.14；2026-11-28 审查遗留补齐完成见 §17.15；模型页改版/视觉改版/思考参数自主配置见 §18~§18.3；**2026-11-29 选项按钮排版修复（OptionButton 选中态颜色化 + effort FlowRow）见 §18.4；「启用视觉」改标准开关见 §18.5；「设为使用/使用中」按钮宽度对齐见 §18.6**）。本文件记录**已实际执行**的验证结果与**待复跑**项，避免把未验证内容写成已通过。
 > 历史记录（Phase A、目标设备部署等）保留在 §5~§10；Phase B 验收见 §11；Phase C1 验收见 §12；Phase C3 验收见 §13；Phase C4.1/C4.3 验收见 §14；C2 0 号实验结论见 §15；C4.2/C4.4 验收见 §16；**审查修复与补齐记录见 §17（§17.1~§17.15）**。
 
 ## 1. 测试环境
@@ -1211,3 +1211,48 @@ String name = "wcai_send_" + hint + "." + ext;
 **验证**：单测 **289/289**；真机 1.7.12 覆盖安装后 uiautomator 实测：两条配置行按钮容器宽度完全一致（均 242px）、右缘对齐（right_edge=1006px）；「使用中」3 字在统一宽度内居中自然。截图 `reports/ui-fix/profile_buttons_aligned.png`。
 
 **红线核对**：插件零改动；协议/DB 未变；纯 UI 一行改动；无新增密钥字段。
+
+### 18.8 语音 ASR（2026-11-29，App 1.8.0 + 插件 1.4.0）
+
+**需求（§7.2 方向 1）**：语音消息自动转写为文本注入主模型（同视觉两段式：语音→ASR API→转写注入提示词与当前消息文本）。
+
+**链路（协议 v1 新增可选字段，向后兼容）**：
+```
+微信语音消息 → 插件 isVoice() → content XML 解析 bufid/voicelength
+  → voice2/<bufid前2>/<bufid[2:4]>/msg_<bufid>.amr 读 SILK（微信进程内已解密）
+  → WA 宿主 silkToMp3 转 cacheDir 临时 mp3 → base64 → 事件字段 voice_b64/voice_ms
+→ App：BridgeJson 解析（≤2,000,000 字符 / voice_ms 1..600_000）
+  → EventGate.resolveVoice → MediaCache.storeBytes 落盘（新增 MP3 魔数 ff Ex/ID3；≤1.2MB）
+  → AgentEngine.resolveVoiceTranscript（asr.isConfigured 双开红线 + maxSeconds 超长跳过）
+  → AsrClient（OpenAI 兼容 POST {base}/audio/transcriptions，multipart：file/model/language=zh）
+  → 转写注入 PromptBuilder（语音两态：有转写=听到了内容；无转写=没能转写+禁止编造）+ 当前消息文本「（语音内容：…）」
+```
+
+**关键调研结论（探针验证，2026-11-29 凌晨）**：微信语音 = SILK v3（文件头 `02 23 21 53 49 4c 4b 5f 56 33`）；voice2 路径规律 `<bufid前2>/<bufid[2:4]>/msg_<bufid>.amr`；插件进程可读 voice2 文件；WA `silkToMp3` 可用（SILK 5184B→MP3 21696B 实测）；探针曾因 onLoad 主线程 HTTP 报 NetworkOnMainThreadException——正式实现全部在 worker 线程。
+
+**实现**：
+| 侧 | 文件 | 内容 |
+|---|---|---|
+| 插件（1.4.0） | Service.java | isVoice 分流（msgType=voice、占位 [语音]）；XML 解析 bufid/voicelength → job 字段；worker 内 wcaiResolveVoiceFile（voice2 枚举）+ wcaiConvertVoiceToMp3Base64（silkToMp3→base64，>2MB 拒、>1.5MB 拒、临时 mp3 即删）；失败回落占位（语音文件未找到/转码失败日志） |
+| 插件（1.4.0） | Bridge.java | wcaiDispatchToApp/wcaiBuildEvent 加 voiceB64/voiceMs 参数；事件可选字段 voice_b64/voice_ms |
+| App（1.8.0） | Models/BridgeJson/EventGate/AppContainer | ChatEvent.voiceB64/voiceMs + MSG_TYPE_VOICE；解析上限；admit 加 resolveVoice；resolveVoice 落盘（MediaCache sniffMagic 新增 MP3——**修复点：voice mp3 曾因魔数不被识别而静默拒绝**） |
+| App（1.8.0） | AsrClient.kt（新增） | OpenAI 兼容 audio/transcriptions（multipart；AsrTransport 注入可测；仅 OpenAI 类型，Anthropic/Gemini 无 ASR 语义） |
+| App（1.8.0） | Config.kt | AsrConfig（enabled/consent 双开红线 + provider + maxSeconds=60，withMergedSwitch 同视觉语义）；AppSettings.asr |
+| App（1.8.0） | AgentEngine/PromptBuilder | resolveVoiceTranscript（超长跳过日志）；AsrTranscriber 接口注入；PromptContext.voiceTranscript；语音两态提示词 + 当前消息「（语音内容：…）」 |
+| App（1.8.0） | ModelScreen/AsrEditScreen/AppRoot/MainViewModel | 模型页新增「语音识别（ASR）」卡片（摘要行+合并开关+复用按钮，同视觉卡片结构）；asr_edit 二级页（URL/Key/名称/模型/上限秒数/保存/Whisper/Groq 预设）；setAsrEnabled/saveAsrProvider |
+| App（1.8.0） | SettingsRedaction | 第六组掩码 asr.provider.apiKey |
+| mock | mock_llm.py | /audio/transcriptions 端点返回固定转写「明天下午三点记得开会，把材料也带上」+ stats.asr 计数 |
+
+**自动化**：App 单测 **307/307**（+18：AsrClientTest 9——成功/端点拼接/Bearer+表单/HTTP 错误/空 text/空字节/未配置/非 OpenAI/非法 JSON；AsrConfigTest 3——合并开关/双开红线/JSON 往返；CoreTest voice 解析 4；PromptBuilderTest voice 两态 2）；插件 harness **96/96**（+14：voice XML 解析/触发回复/占位文本/voice_ms/voice_b64 转码上报+帧头校验/silkToMp3 调用/downloadImg 护栏/media_path 缺失/回落两态；MockHost 加 silkToMp3 mock、mock voice 目录经系统属性注入）。
+
+**真机验证（设备 8d70e509，App 1.8.0 + 插件 1.4.0 覆盖安装）**：
+1. 插件 v1.4.0 已加载（adb root kill + 重启微信路径）。
+2. **合成语音事件（真实微信语音 mp3 21814B，经真实桥接 /v1/event）**：
+   - 未配置 ASR：`语音缓存成功 img_voice_evt-…mp3 · 21814B · mp3` → 回复走占位态（「语音我这边没听清，方便打字说一下吗？」）——**降级正确**；
+   - 配置 ASR → mock（127.0.0.1:19090，http://127.0.0.1:19090/v1，whisper-1）：`语音转写成功(14ms): 明天下午三点记得开会，把材料也带上` → mock stats.asr=1 → 主模型回复「收到！明天下午三点开会，材料我记着了，不会忘。」（还调了 memory_save 存记忆）——**完整链路 PASS**。
+3. 验证后设备设置已从备份恢复（asr 关闭、真实 DeepSeek Key 完好 apiKeyLen=35、vision 双开、modelProfiles 2 条）；探针 debug 路由 `/v1/debug/voice/probe` 已移除并重验 307/307。
+4. UI：模型页「语音识别（ASR）」卡片与 asr_edit 页代码结构编译+安装验证（设备中途自动锁屏需密码，截图待用户解锁后补拍；卡片结构与视觉卡片同款已被此前视觉验收模式覆盖）。
+
+**红线核对**：协议新增字段全部可选（voice_b64/voice_ms；旧 App 忽略、旧插件不带→App 占位）；`protocol` 仍 1；插件不联网不新增线程（转码在既有 worker，WA 宿主 API）；语音字节只在微信进程（读）与 App 私有 cacheDir（落盘），不落库；ASR 双开红线（enabled+consent，AsrConfig 单测锁定）；`asr.provider.apiKey` 掩码（SettingsRedaction 单测范围）；失败/超长/未配置一律回落占位，文本链路无回归（307/307 既有用例全绿）；真机设置恢复流程遵守「整体替换取值源=原始 XML」教训（真实 Key 完好）。
+
+**遗留（非阻塞）**：① 真实 ASR 服务验证（SiliconFlow Fun-ASR / Groq whisper）待用户配置后实测（当前 mock 链路已全通）；② ASR 卡片真机截图待用户解锁后补拍；③ 语音消息真机端到端（用户发真实语音）待用户解锁配合测试账号发送。
