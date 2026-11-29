@@ -272,6 +272,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showToast(if (on) "视觉已启用（图片将上传到你配置的视觉 API）" else "视觉已关闭")
     }
 
+
+    /** 语音 ASR（2026-11-29）：合并开关（开 = enabled+consent 同步置 true，同视觉红线） */
+    fun setAsrEnabled(on: Boolean) {
+        updateSettings { it.copy(asr = it.asr.withMergedSwitch(on)) }
+        showToast(if (on) "语音识别已启用（语音将上传到你配置的 ASR API）" else "语音识别已关闭")
+    }
+
+    /** 语音 ASR：保存 provider 与 maxSeconds（不改动 enabled/consent） */
+    fun saveAsrProvider(provider: ProviderConfig, maxSeconds: Int) {
+        updateSettings { it.copy(asr = it.asr.copy(provider = provider, maxSeconds = maxSeconds)) }
+        showToast("语音识别配置已保存")
+    }
+
     /** 视觉改版：保存视觉 provider 与 maxTokens（不改动 enabled/consent，开关在第一级页面） */
     fun saveVisionProvider(provider: ProviderConfig, maxTokens: Int) {
         updateSettings { it.copy(vision = it.vision.copy(provider = provider, maxTokens = maxTokens)) }

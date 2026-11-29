@@ -79,6 +79,38 @@ class PromptBuilderTest {
         maxToolRounds = 2,
     )
 
+    // ---------- 语音 ASR（2026-11-29 V1）：voice 两态 ----------
+
+    private fun systemWithVoice(transcript: String?): String = PromptBuilder.buildSystem(
+        config = AgentConfig(agentName = "小满"),
+        agentName = "小满",
+        persona = PersonaState(),
+        attitude = null,
+        summary = null,
+        memories = emptyList(),
+        toolDocs = "（无可用工具）",
+        now = 1_700_000_000_000L,
+        ctx = PromptContext(contactName = "张三", isGroup = false, msgType = "voice", voiceTranscript = transcript),
+        maxToolRounds = 2,
+    )
+
+    @Test
+    fun voiceWithTranscriptUsesAsrBranch() {
+        val prompt = systemWithVoice("明天下午三点开会")
+        assertTrue("应有语音的媒体说明", prompt.contains("语音"))
+        assertTrue("应说明 ASR 已转写", prompt.contains("语音识别") || prompt.contains("ASR"))
+        assertTrue("应注入转写结果", prompt.contains("明天下午三点开会"))
+        assertFalse("有转写时不应说听不到", prompt.contains("听不到语音内容"))
+    }
+
+    @Test
+    fun voiceWithoutTranscriptKeepsPlaceholderRules() {
+        val prompt = systemWithVoice(null)
+        assertTrue("无转写时应说明没能转写", prompt.contains("没能转写"))
+        assertTrue("无转写时禁止编造", prompt.contains("不要编造语音内容"))
+        assertFalse("无转写时不应出现 ASR 转写结果说明", prompt.contains("转写出了内容"))
+    }
+
     @Test
     fun emojiWithVisionDescriptionUsesDedicatedBranch() {
         val prompt = systemWithDesc("emoji", "一只柴犬咧着嘴笑")

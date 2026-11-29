@@ -48,7 +48,7 @@ internal fun apiFormatLabel(format: String): String = when (format) {
 }
 
 @Composable
-fun ModelScreen(vm: MainViewModel, onOpenEdit: (String) -> Unit, onOpenVisionEdit: () -> Unit) {
+fun ModelScreen(vm: MainViewModel, onOpenEdit: (String) -> Unit, onOpenVisionEdit: () -> Unit, onOpenAsrEdit: () -> Unit) {
     val settings by vm.settings.collectAsStateWithLifecycle()
     val test by vm.testState.collectAsStateWithLifecycle()
     // 生成参数为全局卡片，作用于「当前使用中」的 settings.provider
@@ -69,6 +69,30 @@ fun ModelScreen(vm: MainViewModel, onOpenEdit: (String) -> Unit, onOpenVisionEdi
         }
         vm.showToast("生成参数已保存")
     }
+    /** 语音 ASR（2026-11-29）：把当前语言模型的接口/Key 拷贝为 ASR 配置（模型需 ASR 端，如 whisper-1；provider 侧仅 baseUrl/apiKey 有效） */
+    fun reuseMainProviderForAsr() {
+        val p = settings.provider
+        if (p.baseUrl.isBlank() || p.apiKey.isBlank()) {
+            vm.showToast("语言模型尚未配置，无法复用")
+            return
+        }
+        vm.updateSettings {
+            it.copy(
+                asr = it.asr.copy(
+                    provider = ProviderConfig(
+                        type = ProviderConfig.TYPE_OPENAI,
+                        name = "语音识别模型",
+                        baseUrl = p.baseUrl,
+                        apiKey = p.apiKey,
+                        model = "whisper-1",
+                    ),
+                ),
+            )
+        }
+        vm.showToast("已复用语言模型接口与 Key；模型名已预置 whisper-1，请在编辑页确认")
+        vm.refresh()
+    }
+
     /** 视觉改版：把当前语言模型的接口/Key/模型拷贝为视觉配置（保留视觉侧 temperature/maxTokens/timeout 默认值） */
     fun reuseMainProviderForVision() {
         val p = settings.provider
@@ -183,6 +207,45 @@ fun ModelScreen(vm: MainViewModel, onOpenEdit: (String) -> Unit, onOpenVisionEdi
                 Spacer(Modifier.height(6.dp))
                 Text(
                     "点配置行编辑视觉模型（接口/Key/模型列表）；「复用语言模型配置」把当前使用模型的接口/Key/模型拷贝为视觉配置。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = WcaiMuted,
+                )
+            }
+        }
+        item {
+            SectionCard("语音识别（ASR）") {
+                Text(
+                    "开启后语音消息会先经 ASR API 转写成文字，再提供给主模型回复。语音会以 mp3 上传到你配置的 ASR API（开启即表示同意），请确认隐私与费用。需 OpenAI 兼容 audio/transcriptions 端点（如 OpenAI Whisper / Groq whisper-large-v3 / SiliconFlow Fun-ASR）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = WcaiMuted,
+                )
+                Spacer(Modifier.height(8.dp))
+                val ap = settings.asr.provider
+                Column(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                    Column(Modifier.fillMaxWidth().clickable(onClick = onOpenAsrEdit)) {
+                        Text(
+                            if (ap.name.isNotBlank()) ap.name else "语音识别模型",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            if (ap.isConfigured()) "OpenAI 兼容 · " + ap.model + " · 单条上限 " + settings.asr.maxSeconds + " 秒"
+                            else "未配置 · 点击录入接口地址与 API Key",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = WcaiMuted,
+                        )
+                    }
+                    SwitchRow(
+                        title = "启用语音识别",
+                        checked = settings.asr.mergedSwitchOn,
+                        onCheckedChange = { on -> vm.setAsrEnabled(on) },
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                SecondaryButton("复用语言模型配置", { reuseMainProviderForAsr() }, Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "点配置行编辑语音识别模型（接口/Key/模型）；「复用语言模型配置」把当前使用模型的接口/Key 拷贝为 ASR 配置（模型名需换成 ASR 模型，如 whisper-1）。",
                     style = MaterialTheme.typography.bodySmall,
                     color = WcaiMuted,
                 )

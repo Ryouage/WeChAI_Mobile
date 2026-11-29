@@ -20,6 +20,8 @@ data class PromptContext(
     val mediaPath: String? = null,
     /** 视觉模型对本条图片的识别结果（非空表示模型「看得到」画面） */
     val imageDescription: String? = null,
+    /** 语音 ASR 转写文本（非空表示已听到语音内容） */
+    val voiceTranscript: String? = null,
     /** Phase C3：本会话里存在可供重发的最近媒体（仅此时提示模型可以用 resend_last_media） */
     val hasCachedMedia: Boolean = false,
 )
@@ -116,6 +118,19 @@ object PromptBuilder {
         if (ctx.msgType != "text") {
             sb.append("## 本条消息的媒体说明\n")
             val desc = ctx.imageDescription?.trim()?.take(MAX_IMAGE_DESC)?.ifEmpty { null }
+            val transcript = ctx.voiceTranscript?.trim()?.take(MAX_IMAGE_DESC)?.ifEmpty { null }
+            if (ctx.msgType == "voice") {
+                if (transcript != null) {
+                    sb.append("对方刚发来一条语音消息，系统已通过语音识别（ASR）转写出了内容（转写结果如下，本条消息文本里也附带了同一份结果）：\n")
+                    sb.append(transcript).append('\n')
+                    sb.append("- 你确实已经听到了这条语音的内容，可以自然回应用户说的话；但只能依据上面的转写结果，不要编造转写之外的细节。\n")
+                    sb.append("- 转写可能有个别字词不准（同音字/口语）；拿不准时按上下文理解，不要反复纠正对方。\n")
+                    sb.append("- 绝对不要说「听不到」「语音无法播放」之类的话。\n\n")
+                } else {
+                    sb.append("对方刚发来的是一条语音消息。系统没能转写出这条语音的内容（可能是转写服务未配置或失败了），你听不到语音内容。\n")
+                    sb.append("- 不要编造语音内容；可以自然回应（例如表示收到、请对方打字说明关键内容），保持你平时的语气。\n\n")
+                }
+            }
             val hasVisionDesc = (ctx.msgType == "image" || ctx.msgType == "emoji") && desc != null
             when {
                 ctx.msgType == "emoji" && desc != null -> {

@@ -6,13 +6,14 @@ import org.json.JSONObject
 /**
  * P1-1：debug 状态输出的密钥掩码（纯 JVM，便于单测）。
  *
- * `AppSettings.toJson()` 会原样输出全部密钥字段；[maskedSettings] 对其中**五组**密钥类字段做掩码，
+ * `AppSettings.toJson()` 会原样输出全部密钥字段；[maskedSettings] 对其中**六组**密钥类字段做掩码，
  * 供 `GET /v1/debug/state` 使用，确保任何本机调用方（持有 token 即可）读不到明文：
  * 1. `provider.apiKey`（主模型）
  * 2. `vision.provider.apiKey`（视觉模型）
  * 3. `search.apiKey`（联网搜索）
  * 4. `bridge.token`（桥接鉴权令牌）
  * 5. `modelProfiles[].apiKey`（模型配置库，2026-11-28 模型页改版新增）
+ * 6. `asr.provider.apiKey`（语音 ASR，2026-11-29 语音 ASR V1 新增）
  */
 object SettingsRedaction {
 
@@ -20,7 +21,7 @@ object SettingsRedaction {
     fun maskKey(key: String): String =
         if (key.length <= 8) "***" else key.substring(0, 4) + "****" + key.substring(key.length - 4)
 
-    /** 返回一份可直接放进 debug state 的设置 JSON（五组密钥字段均已掩码） */
+    /** 返回一份可直接放进 debug state 的设置 JSON（六组密钥字段均已掩码） */
     fun maskedSettings(cfg: AppSettings): JSONObject {
         val json = cfg.toJson()
         json.put(
@@ -33,6 +34,15 @@ object SettingsRedaction {
                 v.put(
                     "provider",
                     cfg.vision.provider.toJson().also { it.put("apiKey", maskKey(cfg.vision.provider.apiKey)) },
+                )
+            },
+        )
+        json.put(
+            "asr",
+            cfg.asr.toJson().also { a ->
+                a.put(
+                    "provider",
+                    cfg.asr.provider.toJson().also { it.put("apiKey", maskKey(cfg.asr.provider.apiKey)) },
                 )
             },
         )

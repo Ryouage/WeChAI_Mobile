@@ -19,6 +19,7 @@ void wcaiInitRuntime() {
     wcaiWorkerStop = false;
 }
 
+
 void wcaiOnLoad() {
     wcaiLoadConfig();
     wcaiInitRuntime();
@@ -179,21 +180,21 @@ void wcaiOnHandleMsg(Object m) {
         // Phase A：非文本消息分流。图片/表情包打标并触发；语音/文件等本阶段只识别不触发（保持原过滤行为）
         boolean isImage = false;
         boolean isEmoji = false;
+        boolean isVoiceMsg = false;
         String msgType = "text";
         if (!isText) {
             try { isImage = m.isImage(); } catch (Throwable t) { isImage = false; }
             try { isEmoji = m.isEmoji(); } catch (Throwable t) { isEmoji = false; }
-            if (!isImage && !isEmoji) {
+            try { isVoiceMsg = m.isVoice(); } catch (Throwable t) { isVoiceMsg = false; }
+            if (!isImage && !isEmoji && !isVoiceMsg) {
                 try {
-                    boolean isVoice = false;
                     boolean isFile = false;
-                    try { isVoice = m.isVoice(); } catch (Throwable t) {}
                     try { isFile = m.isFile(); } catch (Throwable t) {}
-                    if (isVoice || isFile) wcaiTrace("非文本消息不触发 voice=" + isVoice + " file=" + isFile);
+                    if (isFile) wcaiTrace("非文本消息不触发 file=true");
                 } catch (Throwable t) {}
                 return;
             }
-            msgType = isImage ? "image" : "emoji";
+            msgType = isImage ? "image" : (isEmoji ? "emoji" : "voice");
         }
         String content = null;
         if (isText) {
@@ -203,7 +204,7 @@ void wcaiOnHandleMsg(Object m) {
             if (content.length() == 0) return;
             if (content.length() > 2000) content = content.substring(0, 2000) + "...";
         } else {
-            content = isImage ? "[图片]" : "[表情包]";
+            content = isImage ? "[图片]" : (isEmoji ? "[表情包]" : "[语音]");
         }
         String talker = null;
         try { talker = m.getTalker(); } catch (Throwable t) { return; }
@@ -275,6 +276,19 @@ void wcaiOnHandleMsg(Object m) {
             log("[EMOJI] rawLen=" + emojiRaw.length() + " md5=" + imageMd5
                 + " urlLen=" + imageUrl.length() + " urlHost=" + wcaiUrlHost(imageUrl));
         }
+        // 语音 ASR（2026-11-29）：从原始 XML 提取 bufid（定位 voice2 文件）与 voicelength（时长 ms）；
+        // worker 内读 SILK → silkToMp3 → base64 上报（事件可选字段 voice_b64/voice_ms/voice_bufid）。
+        String voiceBufid = "";
+        long voiceMs = 0L;
+        if (isVoiceMsg) {
+            String voiceRaw = "";
+            try { voiceRaw = m.getContent(); } catch (Throwable t) {}
+            if (voiceRaw == null) voiceRaw = "";
+            voiceBufid = wcaiExtractXmlAttr(voiceRaw, "bufid");
+            String vl = wcaiExtractXmlAttr(voiceRaw, "voicelength");
+            try { if (vl != null && vl.length() > 0) voiceMs = Long.parseLong(vl); } catch (Throwable t) {}
+            log("[VOICE] rawLen=" + voiceRaw.length() + " bufid=" + voiceBufid + " voicelength=" + voiceMs);
+        }
         JSONObject job = new JSONObject();
         job.put("kind", "event");
         job.put("talker", talker);
@@ -286,6 +300,8 @@ void wcaiOnHandleMsg(Object m) {
         if (imageUrl.length() > 0) job.put("image_url", imageUrl);
         if (imageKey.length() > 0) job.put("image_key", imageKey);
         if (imageLocalPath.length() > 0) job.put("image_local_path", imageLocalPath);
+        if (voiceBufid.length() > 0) job.put("voice_bufid", voiceBufid);
+        if (voiceMs > 0) job.put("voice_ms", voiceMs);
         job.put("is_group", isGroup);
         job.put("is_at_me", isGroup && wcaiSafeIsAtMe(m));
         job.put("msg_id", msgId);
@@ -293,7 +309,7 @@ void wcaiOnHandleMsg(Object m) {
         if (wcaiTypingHint && isGroup) {
             try { insertSystemMsg(talker, "AI 正在思考…", System.currentTimeMillis()); } catch (Throwable t) {}
         }
-        if (!isText) log("WeChatAI 收到" + (isImage ? "图片" : "表情包") + "消息，已入队: " + talker + " · msgId=" + msgId);
+        if (!isText) log("WeChatAI 收到" + (isImage ? "图片" : (isEmoji ? "表情包" : "语音")) + "消息，已入队: " + talker + " · msgId=" + msgId);
         if (wcaiQueue != null) wcaiQueue.offer(job);
     } catch (Throwable t) {
         log("WeChatAI 处理消息异常: " + t);
@@ -331,6 +347,26 @@ void wcaiWorker(JSONObject job) {
                 wcaiTrace("图片本地文件未找到: imgPath=" + localPath + " md5=" + imageMd5);
             }
         }
+        // 语音 ASR（2026-11-29）：worker 内读 voice2 SILK → silkToMp3 → base64（同 B1 模式：文件字节仅在微信进程内处理）
+        String voiceB64 = "";
+        long voiceMs = job.optLong("voice_ms", 0L);
+        if ("voice".equals(msgType)) {
+            String bufid = job.optString("voice_bufid", "");
+            if (bufid.length() >= 4) {
+                String silkPath = wcaiResolveVoiceFile(bufid);
+                if (silkPath.length() > 0) {
+                    String mp3B64 = wcaiConvertVoiceToMp3Base64(silkPath);
+                    if (mp3B64.length() > 0) {
+                        voiceB64 = mp3B64;
+                        log("WeChatAI 语音本地命中转码: " + silkPath + " · b64Len=" + mp3B64.length());
+                    } else {
+                        log("WeChatAI 语音转码失败（回落占位）: bufid=" + bufid);
+                    }
+                } else {
+                    log("WeChatAI 语音文件未找到（回落占位）: bufid=" + bufid);
+                }
+            }
+        }
         wcaiDispatchToApp(
             job.optString("talker", ""),
             job.optString("sender", ""),
@@ -346,7 +382,9 @@ void wcaiWorker(JSONObject job) {
             job.optString("image_url", ""),
             job.optString("image_key", ""),
             imageB64,
-            imageMime
+            imageMime,
+            voiceB64,
+            voiceMs
         );
         wcaiReplyCount++;
     } catch (Throwable t) {
@@ -377,7 +415,16 @@ String wcaiResolveOriginalByMd5(String md5) {
     try {
         java.io.File mm = new java.io.File("/data/data/com.tencent.mm/MicroMsg");
         java.io.File[] dirs = mm.listFiles();
-        if (dirs == null) return "";
+        if (dirs != null) {
+            for (int i = 0; i < dirs.length; i++) {
+                java.io.File voice2 = new java.io.File(dirs[i], "voice2");
+                if (!voice2.isDirectory()) continue;
+                java.io.File d1 = new java.io.File(voice2, bufid.substring(0, 2));
+                java.io.File d2 = new java.io.File(d1, bufid.substring(2, 4));
+                java.io.File f = new java.io.File(d2, "msg_" + bufid + ".amr");
+                if (f.isFile() && f.length() > 0) return f.getAbsolutePath();
+            }
+        }
         for (int i = 0; i < dirs.length; i++) {
             java.io.File image2 = new java.io.File(dirs[i], "image2");
             if (!image2.isDirectory()) continue;
@@ -388,6 +435,67 @@ String wcaiResolveOriginalByMd5(String md5) {
         }
     } catch (Throwable t) {}
     return "";
+}
+
+// ===== 语音 ASR（2026-11-29）：voice2 SILK 定位 + silkToMp3 转码（探针已验证可用） =====
+/** 按 bufid 定位 voice2/<bufid前2>/<bufid[2:4]>/msg_<bufid>.amr（微信进程内已解密 SILK），找不到返回空串 */
+String wcaiResolveVoiceFile(String bufid) {
+    try {
+        if (bufid == null || bufid.length() < 4) return "";
+        java.io.File mm = new java.io.File("/data/data/com.tencent.mm/MicroMsg");
+        java.io.File[] dirs = mm.listFiles();
+        if (dirs != null) {
+            for (int i = 0; i < dirs.length; i++) {
+                java.io.File voice2 = new java.io.File(dirs[i], "voice2");
+                if (!voice2.isDirectory()) continue;
+                java.io.File d1 = new java.io.File(voice2, bufid.substring(0, 2));
+                java.io.File d2 = new java.io.File(d1, bufid.substring(2, 4));
+                java.io.File f = new java.io.File(d2, "msg_" + bufid + ".amr");
+                if (f.isFile() && f.length() > 0) return f.getAbsolutePath();
+            }
+        }
+        // JVM 仿真（harness）路径：经系统属性 wcai.mock.voice.dir 注入的 mock voice 目录（真机无此属性）
+        try {
+            String mockDir = System.getProperty("wcai.mock.voice.dir", "");
+            if (mockDir.length() > 0) {
+                java.io.File mock = new java.io.File(new java.io.File(new java.io.File(mockDir, bufid.substring(0, 2)), bufid.substring(2, 4)), "msg_" + bufid + ".amr");
+                if (mock.isFile() && mock.length() > 0) return mock.getAbsolutePath();
+            }
+        } catch (Throwable t) {}
+    } catch (Throwable t) {
+        wcaiTrace("resolve voice failed: " + t);
+    }
+    return "";
+}
+
+/** SILK → MP3（WA 宿主 API）→ base64；任一步失败返回空串（回落占位）。临时 mp3 用后即删。 */
+String wcaiConvertVoiceToMp3Base64(String silkPath) {
+    try {
+        java.io.File sf = new java.io.File(silkPath);
+        if (!sf.isFile() || sf.length() == 0 || sf.length() > 2000000L) return "";
+        String mp3Path = cacheDir + "/wcai_voice_" + System.currentTimeMillis() + ".mp3";
+        int code = -1;
+        try { code = silkToMp3(silkPath, mp3Path); } catch (Throwable t) {
+            log("WeChatAI silkToMp3 异常: " + t);
+            return "";
+        }
+        if (code != 0) { wcaiTrace("silkToMp3 code=" + code); return ""; }
+        java.io.File mf = new java.io.File(mp3Path);
+        if (!mf.isFile() || mf.length() == 0) return "";
+        java.io.FileInputStream fis = new java.io.FileInputStream(mf);
+        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        int n = 0;
+        while ((n = fis.read(buf)) > 0) baos.write(buf, 0, n);
+        fis.close();
+        try { mf.delete(); } catch (Throwable t2) {}
+        byte[] mp3Bytes = baos.toByteArray();
+        if (mp3Bytes.length > 1500000L) return ""; // 上限 1.5MB，防超长语音撑爆事件
+        return android.util.Base64.encodeToString(mp3Bytes, android.util.Base64.NO_WRAP);
+    } catch (Throwable t) {
+        log("WeChatAI 语音转码异常: " + t);
+        return "";
+    }
 }
 
 String wcaiResolveImageFileOnce(String localPath) {
@@ -411,7 +519,16 @@ String wcaiResolveImageFileOnce(String localPath) {
         }
         java.io.File mm = new java.io.File("/data/data/com.tencent.mm/MicroMsg");
         java.io.File[] dirs = mm.listFiles();
-        if (dirs == null) return "";
+        if (dirs != null) {
+            for (int i = 0; i < dirs.length; i++) {
+                java.io.File voice2 = new java.io.File(dirs[i], "voice2");
+                if (!voice2.isDirectory()) continue;
+                java.io.File d1 = new java.io.File(voice2, bufid.substring(0, 2));
+                java.io.File d2 = new java.io.File(d1, bufid.substring(2, 4));
+                java.io.File f = new java.io.File(d2, "msg_" + bufid + ".amr");
+                if (f.isFile() && f.length() > 0) return f.getAbsolutePath();
+            }
+        }
         for (int i = 0; i < dirs.length; i++) {
             java.io.File image2 = new java.io.File(dirs[i], "image2");
             if (!image2.isDirectory()) continue;

@@ -38,6 +38,10 @@ data class ChatEvent(
     val imageB64: String? = null,
     /** 图片 MIME 类型，如 image/jpeg */
     val imageMime: String? = null,
+    /** 语音 mp3 base64（插件 silkToMp3 转码后上报；App 侧解码校验后写入私有缓存） */
+    val voiceB64: String? = null,
+    /** 语音时长 ms（插件从 voicemsg XML 的 voicelength 解析） */
+    val voiceMs: Long = 0L,
 ) {
     /** 参与对话的对象（私聊=对方，群聊=群） */
     val conversationId: String get() = talker
@@ -49,6 +53,7 @@ data class ChatEvent(
         const val MSG_TYPE_TEXT = "text"
         const val MSG_TYPE_IMAGE = "image"
         const val MSG_TYPE_EMOJI = "emoji"
+        const val MSG_TYPE_VOICE = "voice"
     }
 }
 

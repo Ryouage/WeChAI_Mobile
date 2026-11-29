@@ -123,6 +123,13 @@ class MediaCache(private val dir: File) {
                 bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() &&
                 bytes[10] == 'B'.code.toByte() && bytes[11] == 'P'.code.toByte()
             ) return "webp"
+            // 语音 ASR（2026-11-29）：MP3 帧同步 0xFF Ex（ff f3/fb/fa/f2…）或 ID3 头
+            if (bytes.size >= 3 &&
+                (bytes[0].toInt() and 0xFF) == 0xFF && (bytes[1].toInt() and 0xE0) == 0xE0
+            ) return "mp3"
+            if (bytes.size >= 3 &&
+                bytes[0] == 'I'.code.toByte() && bytes[1] == 'D'.code.toByte() && bytes[2] == '3'.code.toByte()
+            ) return "mp3"
             return null
         }
     }

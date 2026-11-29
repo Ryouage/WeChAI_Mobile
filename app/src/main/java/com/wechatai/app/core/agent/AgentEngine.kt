@@ -1,6 +1,7 @@
 package com.wechatai.app.core.agent
 
 import com.wechatai.app.core.config.AppSettings
+import com.wechatai.app.core.llm.AsrClient
 import com.wechatai.app.core.llm.LlmClient
 import com.wechatai.app.core.llm.LlmClientFactory
 import com.wechatai.app.core.llm.LlmException
@@ -92,6 +93,11 @@ data class MediaReanalysisReport(
     val items: List<MediaReanalysisItem> = emptyList(),
 )
 
+/** 语音 ASR 转写器接口（2026-11-29）：读 mp3 文件 → 返回转写文本；实现见 AppContainer 注入 AsrClient 适配 */
+fun interface AsrTranscriber {
+    fun transcribe(mp3Path: String, provider: com.wechatai.app.core.config.ProviderConfig): String?
+}
+
 class AgentEngine(
     private val store: AgentStore,
     private val clock: Clock = Clock.SYSTEM,
@@ -106,6 +112,8 @@ class AgentEngine(
     private val visionCache: VisionDescCache? = null,
     /** C4.3：视觉调用统计回调（命中/API 调用/失败、耗时与 token 用量；未注入时忽略） */
     private val visionStats: ((VisionOutcome) -> Unit)? = null,
+    /** 语音 ASR 转写器（未注入/未配置时语音消息走占位提示词） */
+    private val asrTranscriber: AsrTranscriber? = null,
 ) {
     private val toolRegistry = ToolRegistry(store)
     val consolidator: Consolidator = Consolidator(store, clock, transport)
@@ -179,6 +187,7 @@ class AgentEngine(
         val memories = MemoryRetrieval.retrieve(store, contactId, memQuery, settings.agent.memoryTopK, now)
         val toolDocs = toolRegistry.toolDocs(settings.tools, false)
         val imageDescription = resolveImageDescription(event, settings)
+        val voiceTranscript = resolveVoiceTranscript(event, settings)
         // Phase C3：本会话最近一张已缓存媒体（仅在模型明确要求重发时使用）
         val lastMedia = lastMediaProvider?.invoke(event.talker)
         val systemPrompt = PromptBuilder.buildSystem(
@@ -199,6 +208,7 @@ class AgentEngine(
                 msgType = event.msgType,
                 mediaPath = event.mediaPath,
                 imageDescription = imageDescription,
+                voiceTranscript = voiceTranscript,
                 hasCachedMedia = lastMedia != null,
             ),
             maxToolRounds = settings.agent.maxToolRounds,
@@ -210,10 +220,10 @@ class AgentEngine(
             messages.add(LlmMessage(if (h.isSelf) LlmMessage.ASSISTANT else LlmMessage.USER, content))
         }
         // 当前消息文本附带视觉识别结果，避免主模型把历史里的 [图片] 占位误当成「图没加载出来」
-        val currentText = if (!imageDescription.isNullOrBlank()) {
-            event.text + "（图片内容：" + imageDescription.trim().take(800) + "）"
-        } else {
-            event.text
+        val currentText = when {
+            !imageDescription.isNullOrBlank() -> event.text + "（图片内容：" + imageDescription.trim().take(800) + "）"
+            !voiceTranscript.isNullOrBlank() -> event.text + "（语音内容：" + voiceTranscript.trim().take(800) + "）"
+            else -> event.text
         }
         val currentLabel = if (event.isGroup) displayName + "：" + currentText else currentText
         messages.add(LlmMessage(LlmMessage.USER, currentLabel))
@@ -531,6 +541,32 @@ class AgentEngine(
      * - 失败不写缓存；任何失败（未配置/无路径/识别失败/异常）返回 null（回落占位）。
      * @param ignoreCache C4.4：true 时跳过缓存查询、强制重新识别（成功后仍会覆盖缓存）
      */
+    /** 语音 ASR（2026-11-29）：voice 事件 → 落盘 mp3 → ASR 转写；未配置/失败/超时长返回 null（占位两段式） */
+    private fun resolveVoiceTranscript(event: ChatEvent, settings: AppSettings): String? {
+        if (event.msgType != ChatEvent.MSG_TYPE_VOICE) return null
+        if (!settings.asr.isConfigured()) return null
+        val transcriber = asrTranscriber ?: return null
+        val path = event.mediaPath ?: return null
+        val maxSec = settings.asr.maxSeconds.coerceIn(1, 600)
+        if (event.voiceMs > maxSec * 1000L) {
+            logger?.invoke("语音超长跳过转写（回落占位）: " + event.voiceMs + "ms > " + maxSec + "s")
+            return null
+        }
+        val t0 = System.currentTimeMillis()
+        val transcript = try {
+            transcriber.transcribe(path, settings.asr.provider)
+        } catch (t: Throwable) {
+            null
+        }
+        return if (!transcript.isNullOrBlank()) {
+            logger?.invoke("语音转写成功(" + (System.currentTimeMillis() - t0) + "ms): " + transcript.take(80))
+            transcript
+        } else {
+            logger?.invoke("语音转写失败（回落占位）")
+            null
+        }
+    }
+
     private fun resolveImageDescription(event: ChatEvent, settings: AppSettings, ignoreCache: Boolean = false): String? {
         if (event.msgType != ChatEvent.MSG_TYPE_IMAGE && event.msgType != ChatEvent.MSG_TYPE_EMOJI) return null
         if (!settings.vision.isConfigured()) return null

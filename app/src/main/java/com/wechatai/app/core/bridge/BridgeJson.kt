@@ -17,6 +17,7 @@ object BridgeJson {
         ChatEvent.MSG_TYPE_TEXT,
         ChatEvent.MSG_TYPE_IMAGE,
         ChatEvent.MSG_TYPE_EMOJI,
+        ChatEvent.MSG_TYPE_VOICE,
     )
 
     /** Phase A 兼容：未知/缺失 msg_type 一律按 text 处理 */
@@ -38,7 +39,11 @@ object BridgeJson {
         var text = message.optString("text", "")
         if (text.isBlank() && msgType != ChatEvent.MSG_TYPE_TEXT) {
             // 新插件总带占位文本；这里兜底旧/异常插件只带类型不带文本的情况
-            text = if (msgType == ChatEvent.MSG_TYPE_EMOJI) "[表情包]" else "[图片]"
+            text = when (msgType) {
+                ChatEvent.MSG_TYPE_EMOJI -> "[表情包]"
+                ChatEvent.MSG_TYPE_VOICE -> "[语音]"
+                else -> "[图片]"
+            }
         }
         if (text.isBlank()) throw BadRequest("text required")
         val mediaPath = message.optString("media_path", "").trim().ifEmpty { null }
@@ -48,6 +53,9 @@ object BridgeJson {
         val imageKey = message.optString("image_key", "").trim().ifEmpty { null }?.takeIf { it.length <= 128 }
         val imageB64 = message.optString("image_b64", "").trim().ifEmpty { null }?.takeIf { it.length <= 1_600_000 }
         val imageMime = message.optString("image_mime", "").trim().ifEmpty { null }
+        // 语音 ASR（2026-11-29）：可选 voice_b64（mp3 base64，上限 2,000,000 字符）/ voice_ms
+        val voiceB64 = message.optString("voice_b64", "").trim().ifEmpty { null }?.takeIf { it.length <= 2_000_000 }
+        val voiceMs = message.optLong("voice_ms", 0L).takeIf { it in 1..600_000 } ?: 0L
         val historyArr = root.optJSONArray("history")
         val history = ArrayList<HistoryItem>()
         if (historyArr != null) {
@@ -89,6 +97,8 @@ object BridgeJson {
             imageKey = imageKey,
             imageB64 = imageB64,
             imageMime = imageMime,
+            voiceB64 = voiceB64,
+            voiceMs = voiceMs,
         )
     }
 

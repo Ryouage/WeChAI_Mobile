@@ -103,6 +103,10 @@ class AppContainer(val context: Context) {
         }
     }
     val visionCache = VisionDescCache(visionDescStore)
+    /** 语音 ASR 客户端按当前 provider 构造（设置变化即时生效；仅 OpenAI 兼容端点生效） */
+    private fun asrClient(provider: com.wechatai.app.core.config.ProviderConfig): com.wechatai.app.core.llm.AsrClient =
+        com.wechatai.app.core.llm.AsrClient(provider)
+
     val engine = AgentEngine(
         store = db,
         clock = Clock.SYSTEM,
@@ -114,6 +118,8 @@ class AppContainer(val context: Context) {
         // C4.1 描述缓存 + C4.3 调用统计
         visionCache = visionCache,
         visionStats = { outcome -> onVisionOutcome(outcome) },
+        // 语音 ASR（2026-11-29）：AsrClient 适配（读落盘 mp3 → OpenAI 兼容 audio/transcriptions）
+        asrTranscriber = { mp3Path, provider -> asrClient(provider).transcribe(File(mp3Path).readBytes())?.text },
     )
     // Phase B1：图片接收缓存（App 私有 cacheDir，失败不阻塞主流程）
     // Phase C1：表情包可回落 http image_url 下载，下载器负责 SSRF 白名单与超时
@@ -229,6 +235,31 @@ class AppContainer(val context: Context) {
             log("WARN", "图片缓存失败（回落占位）")
         }
         return null
+    }
+
+
+    /** 语音 ASR（2026-11-29）：voice 事件 mp3 base64 → 校验落盘私有缓存（魔数 ff f3 / 大小上限）；
+     *  失败返回 null（回落占位）。与图片通道同构：字节只在 App 私有 cacheDir，不落库。 */
+    fun resolveVoice(event: ChatEvent): String? {
+        if (event.msgType != ChatEvent.MSG_TYPE_VOICE) return null
+        val b64 = event.voiceB64 ?: return null
+        val bytes = try {
+            java.util.Base64.getDecoder().decode(b64)
+        } catch (t: Throwable) {
+            null
+        } ?: return null
+        if (bytes.isEmpty() || bytes.size > MediaCache.MAX_BYTES) return null
+        // MP3 魔数：帧同步 0xFF Ex（ff f3/fb/fa...）或 ID3 头
+        val isMp3 = (bytes[0].toInt() and 0xFF) == 0xFF || (bytes[0].toInt() == 'I'.toInt() && bytes.size > 3 && bytes[1].toInt() == 'D'.toInt() && bytes[2].toInt() == '3'.toInt())
+        if (!isMp3) return null
+        return try {
+            val stored = mediaCache.storeBytes(bytes, "voice_" + event.eventId) ?: return null
+            log("INFO", "语音缓存成功: " + stored.path + " · " + stored.bytes + "B · " + stored.ext)
+            stored.path
+        } catch (e: Exception) {
+            log("WARN", "语音缓存失败（回落占位）")
+            null
+        }
     }
 
     /** Phase C3：把最近一次成功缓存的媒体写入 DB kv（key = media_last_<talker>；失败忽略） */

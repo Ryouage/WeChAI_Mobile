@@ -99,6 +99,39 @@ data class VisionConfig(
     }
 }
 
+/** 语音 ASR 配置（2026-11-29 语音 ASR Phase V1）：与 VisionConfig 同款双开关（启用+同意上传语音） */
+data class AsrConfig(
+    val enabled: Boolean = false,
+    val consent: Boolean = false, // 用户明确同意把语音上传到第三方 ASR API
+    val provider: ProviderConfig = ProviderConfig(name = "", baseUrl = "", apiKey = "", model = "", type = ProviderConfig.TYPE_OPENAI),
+    val maxSeconds: Int = 60, // 单条语音上限（超限跳过转写回落占位）
+) {
+    fun isConfigured(): Boolean = enabled && consent && provider.isConfigured()
+
+    /** 合并开关：开 = enabled/consent 同步置 true，关 = 同步置 false（同视觉合并开关语义） */
+    fun withMergedSwitch(on: Boolean): AsrConfig = copy(enabled = on, consent = on)
+
+    /** 合并开关显示态 */
+    val mergedSwitchOn: Boolean get() = enabled && consent
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("enabled", enabled); put("consent", consent); put("provider", provider.toJson())
+        put("maxSeconds", maxSeconds)
+    }
+
+    companion object {
+        private fun defaultProvider(): ProviderConfig =
+            ProviderConfig(name = "", baseUrl = "", apiKey = "", model = "", type = ProviderConfig.TYPE_OPENAI)
+
+        fun fromJson(o: JSONObject): AsrConfig = AsrConfig(
+            enabled = o.optBoolean("enabled", false),
+            consent = o.optBoolean("consent", false),
+            provider = o.optJSONObject("provider")?.let { ProviderConfig.fromJson(it) } ?: defaultProvider(),
+            maxSeconds = o.optInt("maxSeconds", 60),
+        )
+    }
+}
+
 /** 智能体行为配置 */
 data class AgentConfig(
     val agentName: String = "小满",
@@ -232,6 +265,7 @@ data class BridgeConfig(
 data class AppSettings(
     val provider: ProviderConfig = ProviderConfig(),
     val vision: VisionConfig = VisionConfig(),
+    val asr: AsrConfig = AsrConfig(),
     val agent: AgentConfig = AgentConfig(),
     val tools: ToolPermissions = ToolPermissions(),
     val search: SearchConfig = SearchConfig(),
@@ -244,7 +278,7 @@ data class AppSettings(
     val autoStart: Boolean = true,
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
-        put("provider", provider.toJson()); put("vision", vision.toJson())
+        put("provider", provider.toJson()); put("vision", vision.toJson()); put("asr", asr.toJson())
         put("agent", agent.toJson()); put("tools", tools.toJson())
         put("search", search.toJson()); put("bridge", bridge.toJson()); put("triggers", triggers.toJson())
         put("modelProfiles", JSONArray().apply { modelProfiles.forEach { put(it.toJson()) } })
@@ -255,6 +289,7 @@ data class AppSettings(
         fun fromJson(o: JSONObject): AppSettings = AppSettings(
             provider = ProviderConfig.fromJson(o.optJSONObject("provider") ?: JSONObject()),
             vision = VisionConfig.fromJson(o.optJSONObject("vision") ?: JSONObject()),
+            asr = AsrConfig.fromJson(o.optJSONObject("asr") ?: JSONObject()),
             agent = AgentConfig.fromJson(o.optJSONObject("agent") ?: JSONObject()),
             tools = ToolPermissions.fromJson(o.optJSONObject("tools") ?: JSONObject()),
             search = SearchConfig.fromJson(o.optJSONObject("search") ?: JSONObject()),

@@ -22,6 +22,11 @@ void sendImage(String talker, String sendPath) { __host.sendImage(talker, sendPa
 void downloadImg(Object imageMsg, String savePath) { __host.downloadImgCalled(); }
 void downloadImg(String md5, String cdnUrl, String aesKey, String savePath) { __host.downloadImgCalled(); }
 
+// 语音 ASR（2026-11-29）mock：silkToMp3 生成假 mp3（带 ff f3 帧头），记录调用供断言
+int silkToMp3(String silkPath, String mp3Path) { return __host.silkToMp3(silkPath, mp3Path); }
+int silkToMp3(String silkPath, String mp3Path, int hz) { return __host.silkToMp3(silkPath, mp3Path); }
+
+
 
 List queryHistoryMsg(String talker, long startTime, boolean isAsc, int count) {
     return __host.queryHistory(talker, startTime, isAsc, count);

@@ -48,11 +48,18 @@ object EventGate {
         isDuplicate: Boolean,
         allowRate: () -> Boolean,
         resolveMedia: (ChatEvent) -> String?,
+        resolveVoice: ((ChatEvent) -> String?)? = null,
     ): Admission {
         if (muted) return Admission.Skip(SKIP_CONTACT_MUTED)
         if (isDuplicate) return Admission.Skip(SKIP_DUPLICATE)
         if (!allowRate()) return Admission.Skip(SKIP_RATE_LIMITED)
         val path = resolveMedia(event)
-        return Admission.Proceed(if (path != null) event.copy(mediaPath = path) else event)
+        var next = if (path != null) event.copy(mediaPath = path) else event
+        // 语音 ASR（2026-11-29）：voice 事件的 mp3 落盘（失败/缺失保持 null 走占位）
+        if (resolveVoice != null && next.msgType == ChatEvent.MSG_TYPE_VOICE) {
+            val voicePath = resolveVoice(next)
+            if (voicePath != null) next = next.copy(mediaPath = voicePath)
+        }
+        return Admission.Proceed(next)
     }
 }

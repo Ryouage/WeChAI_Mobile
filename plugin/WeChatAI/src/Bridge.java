@@ -281,7 +281,8 @@ String wcaiBuildEvent(String talker, String sender, String senderName, String co
                       boolean isGroup, boolean isAtMe, long msgId, long createTime,
                       String msgType, String mediaPath,
                       String imageMd5, String imageUrl, String imageKey,
-                      String imageB64, String imageMime) {
+                      String imageB64, String imageMime,
+                      String voiceB64, long voiceMs) {
     try {
         JSONObject root = new JSONObject();
         root.put("protocol", 1);
@@ -309,6 +310,10 @@ String wcaiBuildEvent(String talker, String sender, String senderName, String co
         if (imageB64 != null && imageB64.length() > 0) message.put("image_b64", imageB64);
         if (imageMime != null && imageMime.length() > 0) message.put("image_mime", imageMime);
         if (mediaPath != null && mediaPath.length() > 0) message.put("media_path", mediaPath);
+        // 语音 ASR（2026-11-29）可选字段：voice_b64（mp3 base64 ≤1.5MB）/ voice_ms（时长）；
+        // 旧 App 忽略未知字段；不带时 App 按占位处理（与图片/表情包同一降级语义）。
+        if (voiceB64 != null && voiceB64.length() > 0) message.put("voice_b64", voiceB64);
+        if (voiceMs > 0) message.put("voice_ms", voiceMs);
         message.put("create_time", createTime);
         root.put("message", message);
         root.put("history", wcaiHistoryArray(talker, msgId));
@@ -346,7 +351,8 @@ void wcaiDispatchToApp(String talker, String sender, String senderName, String c
                        boolean isGroup, boolean isAtMe, long msgId, long createTime,
                        String msgType, String mediaPath,
                        String imageMd5, String imageUrl, String imageKey,
-                       String imageB64, String imageMime) {
+                       String imageB64, String imageMime,
+                       String voiceB64, long voiceMs) {
     // 等 App 回复期间持有 PARTIAL_WAKE_LOCK，避免 ROM 在等待窗口把微信进程冻结导致回复延迟
     android.os.PowerManager.WakeLock wcaiReplyLock = wcaiAcquireReplyWakeLock();
     try {
@@ -355,7 +361,7 @@ void wcaiDispatchToApp(String talker, String sender, String senderName, String c
             wcaiNotifyErrorThrottled("WeChatAI App 未运行或被系统冻结，暂时无法回复");
             return;
         }
-        String eventJson = wcaiBuildEvent(talker, sender, senderName, content, isGroup, isAtMe, msgId, createTime, msgType, mediaPath, imageMd5, imageUrl, imageKey, imageB64, imageMime);
+        String eventJson = wcaiBuildEvent(talker, sender, senderName, content, isGroup, isAtMe, msgId, createTime, msgType, mediaPath, imageMd5, imageUrl, imageKey, imageB64, imageMime, voiceB64, voiceMs);
         if (eventJson == null) return;
         long t0 = System.currentTimeMillis();
         String resp = wcaiHttpPost("/v1/event", eventJson, 180000);

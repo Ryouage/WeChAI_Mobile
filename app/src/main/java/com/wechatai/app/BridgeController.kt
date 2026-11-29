@@ -118,6 +118,7 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
                 isDuplicate = EventGate.isDuplicate(container.db, event.eventId),
                 allowRate = { container.allowRate(talker, trigger.rateLimitPerMin) },
                 resolveMedia = { container.resolveMedia(it) },
+                resolveVoice = { container.resolveVoice(it) },
             )
             if (admission is EventGate.Admission.Skip) return skip(admission.reason)
             val inbound = (admission as EventGate.Admission.Proceed).event
@@ -413,4 +414,5 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
                 else -> "就绪"
             }
         }
+
 }

@@ -8,6 +8,7 @@ import org.json.JSONObject;
 import java.io.*;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -37,6 +38,8 @@ public class MockHost {
     public volatile int bridgePort = 18777;
     public volatile int eventCount = 0;
     public volatile int downloadImgCalls = 0;
+    /** 语音 ASR（2026-11-29）：silkToMp3 mock 调用计数 */
+    public volatile int silkToMp3Calls = 0;
     public volatile String lastEventBody = "";
     public volatile String loginWxid = "wxid_self";
     public volatile String hostVer = "8.0.71";
@@ -258,6 +261,25 @@ public class MockHost {
     public void downloadImgCalled() {
         downloadImgCalls++;
         logs.add("DOWNLOAD_IMG_CALLED");
+    }
+
+    /** 语音 ASR mock（2026-11-29）：源文件存在时生成假 mp3（ff f3 帧头 + 源字节），返回 0=成功 */
+    public int silkToMp3(String silkPath, String mp3Path) {
+        silkToMp3Calls++;
+        try {
+            File sf = new File(silkPath);
+            if (!sf.isFile() || sf.length() == 0) return -1;
+            byte[] src = Files.readAllBytes(sf.toPath());
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            bos.write(0xFF); bos.write(0xF3); // MP3 帧头 mock
+            for (int i = 0; i < src.length; i++) bos.write(src[i]);
+            try (FileOutputStream fos = new FileOutputStream(mp3Path)) {
+                fos.write(bos.toByteArray());
+            }
+            return 0;
+        } catch (Exception e) {
+            return -2;
+        }
     }
 
     public List<MockMsg> queryHistory(String talker, long start, boolean asc, int count) {

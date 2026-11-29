@@ -1,4 +1,4 @@
-// build 20261128b (P3-2: prune old wcai_send_* media before sending)
+// build 20261129c (ASR: voice extract & upload)
 // WeChatAI - WAuxiliary 插件入口
 // 只保留模块加载与宿主回调；业务逻辑在 src/ 下的模块中。
 

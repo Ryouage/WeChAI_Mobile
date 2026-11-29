@@ -477,6 +477,58 @@ public class Harness {
             check("表情包 XML 不调用 downloadImg", host.downloadImgCalls == 0);
         }
 
+
+        // ===== 语音 ASR（2026-11-29，插件 1.4.0）：voice XML → bufid 解析 → 转码上报 voice_b64 =====
+        // mock 语音目录：系统属性 wcai.mock.voice.dir 指向（插件 JVM 兜底路径读取）
+        java.io.File mockVoiceDir = new java.io.File(new java.io.File(cacheDir).getParentFile(), "wcai_mock_voice/ab/cd");
+        mockVoiceDir.mkdirs();
+        java.io.File mockSilk = new java.io.File(mockVoiceDir, "msg_" + "abcdef1234567890abcdef1234567890" + ".amr");
+        byte[] silkBytes = new byte[64];
+        silkBytes[0] = 0x02; silkBytes[1] = 0x23; // SILK 头 mock
+        java.io.FileOutputStream silkOut = new java.io.FileOutputStream(mockSilk);
+        silkOut.write(silkBytes);
+        silkOut.close();
+        System.setProperty("wcai.mock.voice.dir", new java.io.File(new java.io.File(cacheDir).getParentFile(), "wcai_mock_voice").getAbsolutePath());
+
+        host.sent.clear();
+        String voiceXml = "<msg><voicemsg endflag=\"1\" length=\"1024\" voicelength=\"3200\" bufid=\"abcdef1234567890abcdef1234567890\" fromusername=\"wxid_friend\" /></msg>";
+        MockMsg voiceMsg = new MockMsg(++msgIdSeq, "wxid_friend", "wxid_friend", false, voiceXml, System.currentTimeMillis());
+        voiceMsg.msgType = "voice";
+        deliver(voiceMsg);
+        boolean voiceReplied = waitUntil(() -> host.sent.size() >= 1, 8000);
+        check("语音消息触发回复", voiceReplied);
+        if (voiceReplied && !realMode) {
+            JSONObject vm = new JSONObject(host.lastEventBody).getJSONObject("message");
+            check("语音事件 msg_type=voice", "voice".equals(vm.optString("msg_type")));
+            check("语音事件占位文本", "[语音]".equals(vm.optString("text")));
+            check("语音事件带 voice_ms", vm.optLong("voice_ms", 0L) == 3200L);
+            String vB64 = vm.optString("voice_b64", "");
+            check("语音事件带 voice_b64（转码上报）", vB64.length() > 0);
+            if (vB64.length() > 0) {
+                byte[] decoded = java.util.Base64.getDecoder().decode(vB64);
+                check("voice_b64 解码后以 MP3 帧头开头", (decoded[0] & 0xFF) == 0xFF && (decoded[1] & 0xFF) == 0xF3);
+                check("voice_b64 含 SILK 源字节", decoded.length > silkBytes.length);
+            }
+            check("语音转码调用 silkToMp3 mock", host.silkToMp3Calls >= 1);
+            check("语音不调用 downloadImg", host.downloadImgCalls == 0);
+            check("语音事件不带 media_path", vm.optString("media_path", "").length() == 0);
+        }
+
+        // 语音文件缺失 → 回落占位（不带 voice_b64，仍回复）
+        host.sent.clear();
+        String voiceXml2 = "<msg><voicemsg endflag=\"1\" voicelength=\"1600\" bufid=\"ffffffffffffffffffffffffffffffff\" /></msg>";
+        MockMsg voiceMsg2 = new MockMsg(++msgIdSeq, "wxid_friend", "wxid_friend", false, voiceXml2, System.currentTimeMillis());
+        voiceMsg2.msgType = "voice";
+        deliver(voiceMsg2);
+        boolean voiceFallback = waitUntil(() -> host.sent.size() >= 1, 8000);
+        check("语音文件缺失仍触发回复（回落）", voiceFallback);
+        if (voiceFallback && !realMode) {
+            JSONObject vm2 = new JSONObject(host.lastEventBody).getJSONObject("message");
+            check("语音回落不带 voice_b64", vm2.optString("voice_b64", "").length() == 0);
+            check("语音回落仍带 voice_ms", vm2.optLong("voice_ms", 0L) == 1600L);
+            check("语音回落 msg_type=voice", "voice".equals(vm2.optString("msg_type")));
+        }
+
         // 群聊图片：未 @ 不触发，@ 才触发
         host.sent.clear();
         deliver(mediaMsg("123@chatroom", "wxid_friend", false, true, "image", false));

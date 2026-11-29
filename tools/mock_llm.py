@@ -12,7 +12,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 19090
 LOG_FILE = "tools/mock_llm_requests.log"
 lock = threading.Lock()
-stats = {"requests": 0, "tool_calls": 0, "consolidations": 0, "reflections": 0, "vision": 0}
+ASR_MOCK_TEXT = "明天下午三点记得开会，把材料也带上"
+stats = {"requests": 0, "tool_calls": 0, "consolidations": 0, "reflections": 0, "vision": 0, "asr": 0}
 req_log = []
 
 
@@ -188,6 +189,17 @@ class Handler(BaseHTTPRequestHandler):
                 del req_log[:100]
             with open(LOG_FILE, "a", encoding="utf-8") as f:
                 f.write(json.dumps({"path": self.path, "req": shrink(body), "resp_content": content, "vision": has_image_request(body)}, ensure_ascii=False) + "\n")
+        if "/audio/transcriptions" in self.path:
+            # 语音 ASR mock（2026-11-29）：忽略 multipart 细节，返回固定转写文本；统计 asr 调用
+            with lock:
+                stats["asr"] += 1
+            data = json.dumps({"text": ASR_MOCK_TEXT}, ensure_ascii=False).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if self.path.endswith("/chat/completions") or "/chat/completions" in self.path:
             # 思考档位探测联调（1.7.3）：xhigh/max 返回 400，其余档位正常——
             # 验证 App「检测后只渲染有效档位」（有效 = 关/低/中/高）

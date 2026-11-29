@@ -231,6 +231,63 @@ class CoreTest {
         assertNull(blank.imageMime)
     }
 
+    // ---------- 语音 ASR（2026-11-29 V1）：voice 载荷字段（voice_b64 / voice_ms，全部可选） ----------
+
+    @Test
+    fun parseVoiceEventCapturesVoicePayloadFields() {
+        val b64 = java.util.Base64.getEncoder()
+            .encodeToString(byteArrayOf(0xFF.toByte(), 0xF3.toByte(), 0x01))
+        val ev = mediaEvent {
+            put("text", "[语音]")
+            put("msg_type", "voice")
+            put("voice_b64", b64)
+            put("voice_ms", 3200L)
+        }
+        assertEquals("voice", ev.msgType)
+        assertEquals("[语音]", ev.text)
+        assertEquals(b64, ev.voiceB64)
+        assertEquals(3200L, ev.voiceMs)
+        assertEquals(null, ev.mediaPath)
+    }
+
+    @Test
+    fun parseVoiceEventMissingPayloadFieldsAreNull() {
+        val ev = mediaEvent {
+            put("text", "[语音]")
+            put("msg_type", "voice")
+        }
+        assertNull(ev.voiceB64)
+        assertEquals(0L, ev.voiceMs)
+
+        // 空白 voice_b64 视为缺失；非法 voice_ms（<=0 或超大）归零
+        val blank = mediaEvent {
+            put("text", "[语音]")
+            put("msg_type", "voice")
+            put("voice_b64", "   ")
+            put("voice_ms", -5L)
+        }
+        assertNull(blank.voiceB64)
+        assertEquals(0L, blank.voiceMs)
+    }
+
+    @Test
+    fun parseVoiceEventBlankTextFallsBackToPlaceholder() {
+        val ev = mediaEvent {
+            put("text", "")
+            put("msg_type", "voice")
+        }
+        assertEquals("[语音]", ev.text)
+    }
+
+    @Test
+    fun parseUnknownMsgTypeStillNormalizesToText() {
+        val ev = mediaEvent {
+            put("text", "hi")
+            put("msg_type", "sticker")
+        }
+        assertEquals("text", ev.msgType)
+    }
+
     @Test
     fun parseLegacyEventWithoutImagePayloadStillParses() {
         val root = JSONObject()
