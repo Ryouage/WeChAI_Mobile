@@ -1,4 +1,4 @@
-// build 20261129f (ASR: final)
+// build 20261129h (ASR: fallback newest final)
 // WeChatAI - WAuxiliary 插件入口
 // 只保留模块加载与宿主回调；业务逻辑在 src/ 下的模块中。
 

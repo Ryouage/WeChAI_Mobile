@@ -60,7 +60,7 @@
 
 ### 0.1 交接速览（新会话先看这一节）
 
-- **交付状态**：Phase A / B（图片传输+视觉）/ C1（表情包语义）/ C3（AI 主动重发媒体）/ C4.1（视觉描述缓存）/ C4.3（成本/延迟统计）/ **C4.2（媒体落库 DB v2）/ C4.4（历史媒体重识别）** 全部完成并真机验证；**模型页改版（语言模型配置库 UI）已交付并真机验证（App 1.7.6，docs/06 §18/§18.1/§18.2）**；**视觉模型配置 UI 改版（合并开关 + 复用语言模型二级编辑页，任务 2）已交付并真机验证（App 1.7.7，docs/06 §18.3）**；**C2（wxgf 原图解码）经 0 号实验后暂停**；**2026-11-27 代码审查 P1/P2 修复已完成（§17.1~§17.5）+ P3-1/P3-2 插件加固（1.3.3/1.3.4，§17.13/§17.14）+ 审查遗留补齐（测试缺口 5 项 + 文档不一致 2 项 + P3-8，App 1.5.6，§17.15）**；**选项按钮排版修复（OptionButton 颜色化选中态 + effort FlowRow）已交付并真机验证（App 1.7.10，docs/06 §18.4）**；**「启用视觉」改标准开关（SwitchRow，docs/06 §18.5）已交付并真机验证（App 1.7.11）**；App 1.7.11 + 插件 1.3.4，sha256 见 §3；自动化基线 **289/82**（§5）；**dist 已清理：仅保留 App 1.8.0（当前）/1.7.12（上一交付）/插件 1.4.0**（其余历史版本与旧插件 zip、历史提示词文档已删，git 历史可回溯）。
+- **交付状态**：Phase A / B（图片传输+视觉）/ C1（表情包语义）/ C3（AI 主动重发媒体）/ C4.1（视觉描述缓存）/ C4.3（成本/延迟统计）/ **C4.2（媒体落库 DB v2）/ C4.4（历史媒体重识别）** 全部完成并真机验证；**模型页改版（语言模型配置库 UI）已交付并真机验证（App 1.7.6，docs/06 §18/§18.1/§18.2）**；**视觉模型配置 UI 改版（合并开关 + 复用语言模型二级编辑页，任务 2）已交付并真机验证（App 1.7.7，docs/06 §18.3）**；**C2（wxgf 原图解码）经 0 号实验后暂停**；**2026-11-27 代码审查 P1/P2 修复已完成（§17.1~§17.5）+ P3-1/P3-2 插件加固（1.3.3/1.3.4，§17.13/§17.14）+ 审查遗留补齐（测试缺口 5 项 + 文档不一致 2 项 + P3-8，App 1.5.6，§17.15）**；**选项按钮排版修复（OptionButton 颜色化选中态 + effort FlowRow）已交付并真机验证（App 1.7.10，docs/06 §18.4）**；**「启用视觉」改标准开关（SwitchRow，docs/06 §18.5）已交付并真机验证（App 1.7.11）**；App 1.7.11 + 插件 1.3.4，sha256 见 §3；自动化基线 **289/82**（§5）；**dist 已清理：仅保留 App 1.8.0（当前）/1.7.12（上一交付）/插件 1.4.1**（其余历史版本与旧插件 zip、历史提示词文档已删，git 历史可回溯）。
 - **下一阶段任务**：UI 与操作逻辑的修改与完善（进行中：任务 1 模型页改版已交付；任务 2 视觉模型配置 UI 改版已交付）；剩余方向 = 语音 ASR、文件文本提取（§7.2 第 3/4 条）；C2 若要做需先设计「原图回补」机制（插件后续事件/idle tick 发现原图→可选补充事件→App 静默升级缓存），否则保持暂停；**release 打包暂缓（用户明确）**。
 - **设备与环境现状**：设备 8d70e509 在线（锁屏状态新会话仍需确认解锁）；App 已为 **1.8.0**（2026-11-29 语音 ASR + 覆盖安装，`/v1/ping` 返回 version=1.8.0，覆盖安装配置全保留：vision 双开、modelProfiles 2 条）；App 配置 = **真实 DeepSeek API（provider=deepseek-flash @ api.deepseek.com，Key 用户已重填）+ 视觉已启用（enabled=consent=true，deepseek-flash @ api.deepseek.com，同 Key）+ modelProfiles 2 条（千帆 deepseek-v4.1-flash / DeepSeek deepseek-flash，均 OpenAI 兼容 + thinkingParam=enabled + effort=low）**；白名单 `wxid_lj6mn43zqmhi29`（trigger_mode=all）、owner_wxid 空；**⚠️ 事故教训（不可重犯）：`/v1/debug/settings` 是整体替换语义（`AppSettings.fromJson(body)` 全量保存），回写取值源必须用 `run-as` 读 shared_prefs 原始 XML，绝不能用 `/v1/debug/state` 的掩码输出（掩码字面量会覆盖真实 Key/token——2026-11-28 曾致 5 个密钥字段被覆盖）；Python 处理设备 XML 用 `sys.stdin.buffer` 显式 UTF-8 解码（`python -I` 忽略 `PYTHONIOENCODING`，GBK 默认会写花中文）；root 直改 App 私有 DB 后必须把文件属主改回 App uid（`u0_a181`，本次探索恢复 memory_policy 时踩过，已修）**；插件 trace 默认关闭；PC 上的 Mock LLM 服务随会话结束已停止，`adb forward/reverse` 已清理，新会话需自行启动 mock 并重建端口映射。
 - **红线**：① 已交付的 B1/B2/C1/C3/C4.1/C4.3/C4.2/C4.4 不重做；② 插件禁止调 WA `downloadImg`、禁止新增线程/定时器，改插件必须升 version+改 main.java+重推+重启微信（C4 系列与审查遗留补齐均**未改插件**，插件仍 1.3.4）；③ `Http.java` 大响应分块读取不得回退逐字符读；④ 协议新增字段必须可选、protocol 保持 1、文本链路不回归（C4 系列未新增协议字段）；⑤ 任何 Key/token 不落仓库/文档/日志/截图/提交；⑥ C4 缓存/DB 约束：只缓存成功且非空描述、失败不缓存、换 provider/model/BaseURL 必须失效、统计只放内存；DB 当前为 **v2**（v1→v2 只 ADD COLUMN，禁止破坏性回退；`onDowngrade` 保留数据）；媒体**字节不落库**（messages 只存 msg_type/media_path/media_md5）。
@@ -244,7 +244,7 @@ App(com.wechatai.app, FGS 常驻)
 - adb 已加入 PATH；目标设备序列号 `8d70e509`（USB；**设备有锁屏密码，真机操作前确认已解锁**）
 - 目标机：OnePlus PJZ110 / Android 17 (SDK 37) / KernelSU + Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7.r1499.4dcd678
 - App 包名：`com.wechatai.app`；**App 1.8.0（versionCode 30，targetSdk 34，minSdk 26，debug；DB v2）**
-- 插件目录：`/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`；**插件 1.4.0**（语音 ASR：voice 分流/转码上报；**注意：整目录重推后 config.prop 会丢——需从备份恢复或等 App 同步写入**，本轮已踩坑）
+- 插件目录：`/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`；**插件 1.4.1**（语音 ASR：voice 分流/转码上报/回退定位；**注意：整目录重推后 config.prop 会丢——重推后必须恢复 config.prop（含 bridge token），本轮已踩坑**）
 - 交付物与 sha256：
   - `dist/WeChatAI-App-1.8.0-debug.apk` = `aa25f58b25ee11a32987e96d9610c5c9980c8bdd1d66fa2770ceb13d14fef960`（当前交付，2026-11-29 语音 ASR）
   - `dist/WeChatAI-App-1.7.12-debug.apk` = `8ad1ab951b7169995b6c4e3278e59ddf2b7961a4a1143ccf056ac0a191ab665b`（上一交付，保留）
@@ -741,7 +741,7 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 
 ## 10. 完整代码审查（新对话入口）
 
-对当前交付状态（App 1.8.0 / 插件 1.4.0 / 协议 v1 / DB v2 / 289+82 测试）做一次**只读、可执行**的完整代码审查时：
+对当前交付状态（App 1.8.0 / 插件 1.4.1 / 协议 v1 / DB v2 / 289+82 测试）做一次**只读、可执行**的完整代码审查时：
 
 1. 新开一个对话，把 **`docs/prompts/code-review.md` 的全文**作为第一条用户消息发送（文件内已包含：上下文预算规则、必读文件、12 个审查维度、可运行只读命令、报告格式与红线）。
 2. 审查者会先完整读本文，再按 §1.2 定点读代码；**不会修改源码**，只写 `reports/code-review-<日期>.md`（gitignored）并在聊天里给 10 行摘要。

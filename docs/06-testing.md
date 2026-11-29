@@ -1254,7 +1254,8 @@ String name = "wcai_send_" + hint + "." + ext;
 4. **真实 SiliconFlow ASR 实测（2026-11-29，用户提供 Key，只存设备）**：`curl` 直接验证——标准 WAV 200（纯音乐转写空文本）、截短 WAV 200、**WA silkToMp3 产物 mp3 全部 500（24k/16k/长语音三种变体一致）**；Android c2.android.mp3.decoder 同样判该流 CORRUPTED（work failed: 14）→ 结论：**WA silkToMp3 产物为坏流，与服务无关**。
    **修复（App 侧）**：新增 `VoiceWav`（MediaCodec async callback + extractor.readSampleData 帧对齐喂入 + HandlerThread 隔离 + 哨兵值队列——手工切块喂入判 CORRUPTED、同步模式触发 Android 14 "Pending dequeue" 已知 bug、`LinkedBlockingQueue.offer(null)` NPE，三个坑逐一踩过并修复）；`AsrClient.transcribe` 支持 fileName/fileMime；适配器 mp3→WAV→上传。
    **修复后真机验证**：合成语音事件（真实微信语音 mp3）→ `ASR wav 转换成功: 24236B` → SiliconFlow 真实转写成功（探针历史语音转写「别管了。」9.6s；mock 14ms）→ 主模型自然回应转写内容。最终清理版（探针路由已移除）复验通过。
-5. UI：模型页「语音识别（ASR）」卡片与 asr_edit 页真机 uiautomator 结构核验齐全（截图 `reports/ui-fix/asr_card_real.png`、`asr_edit_real.png`）。
+5. **真实语音消息端到端（2026-11-29 13:14，用户用「渚」账号发真实语音）**：插件 `[VOICE] rawLen=4 bufid= voicelength=0`——**真机语音 content 不含 voicemsg XML**（bufid 拿不到）→ **修复（插件 1.4.1）**：① voice2 目录哈希实测修正为 `md5(bufid)` 前 4 位（`md5("34130011...")=3ca5... → voice2/3c/a5/msg_<bufid>.amr`；此前按 bufid 字符直取目录是错的）；② bufid 拿不到时**回退扫描 voice2 取 60 秒窗口内最新 .amr**（递归扫描，worker 线程内）。真机重发验证：`语音回退定位（最新文件）→ 语音本地命中转码 b64Len=63488 → App 语音缓存 47616B → ASR wav 转换成功 285740B → SiliconFlow 真实转写 3402ms：「你要的是这个金斧头还是这个银木头？」→ 主模型自然回应`——**完整端到端 PASS**。
+6. UI：模型页「语音识别（ASR）」卡片与 asr_edit 页真机 uiautomator 结构核验齐全（截图 `reports/ui-fix/asr_card_real.png`、`asr_edit_real.png`）
 
 **红线核对**：协议新增字段全部可选（voice_b64/voice_ms；旧 App 忽略、旧插件不带→App 占位）；`protocol` 仍 1；插件不联网不新增线程（转码在既有 worker，WA 宿主 API）；语音字节只在微信进程（读）与 App 私有 cacheDir（落盘），不落库；ASR 双开红线（enabled+consent，AsrConfig 单测锁定）；`asr.provider.apiKey` 掩码（SettingsRedaction 单测范围）；失败/超长/未配置一律回落占位，文本链路无回归（307/307 既有用例全绿）；真机设置恢复流程遵守「整体替换取值源=原始 XML」教训（真实 Key 完好）。
 

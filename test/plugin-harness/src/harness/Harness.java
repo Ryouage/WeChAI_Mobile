@@ -514,7 +514,10 @@ public class Harness {
             check("语音事件不带 media_path", vm.optString("media_path", "").length() == 0);
         }
 
-        // 语音文件缺失 → 回落占位（不带 voice_b64，仍回复）
+        // 语音文件缺失 → 回退定位扫描空目录无结果 → 占位（不带 voice_b64，仍回复）。
+        // 注意：真机上回退扫 voice2 会命中 60 秒窗口内的最新语音（预期行为），这里用空 mock 目录模拟「无近期语音」。
+        String prevMockDir = System.getProperty("wcai.mock.voice.dir", "");
+        System.setProperty("wcai.mock.voice.dir", new java.io.File(new java.io.File(cacheDir).getParentFile(), "wcai_mock_voice_empty").getAbsolutePath());
         host.sent.clear();
         String voiceXml2 = "<msg><voicemsg endflag=\"1\" voicelength=\"1600\" bufid=\"ffffffffffffffffffffffffffffffff\" /></msg>";
         MockMsg voiceMsg2 = new MockMsg(++msgIdSeq, "wxid_friend", "wxid_friend", false, voiceXml2, System.currentTimeMillis());
@@ -522,6 +525,7 @@ public class Harness {
         deliver(voiceMsg2);
         boolean voiceFallback = waitUntil(() -> host.sent.size() >= 1, 8000);
         check("语音文件缺失仍触发回复（回落）", voiceFallback);
+        System.setProperty("wcai.mock.voice.dir", prevMockDir);
         if (voiceFallback && !realMode) {
             JSONObject vm2 = new JSONObject(host.lastEventBody).getJSONObject("message");
             check("语音回落不带 voice_b64", vm2.optString("voice_b64", "").length() == 0);

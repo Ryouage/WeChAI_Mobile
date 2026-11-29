@@ -352,8 +352,21 @@ void wcaiWorker(JSONObject job) {
         long voiceMs = job.optLong("voice_ms", 0L);
         if ("voice".equals(msgType)) {
             String bufid = job.optString("voice_bufid", "");
+            java.io.File silkFile = null;
             if (bufid.length() >= 4) {
-                String silkPath = wcaiResolveVoiceFile(bufid);
+                String p = wcaiResolveVoiceFile(bufid);
+                if (p.length() > 0) silkFile = new java.io.File(p);
+            }
+            if (silkFile == null) {
+                // 真机语音 content 不含 XML（实测 rawLen=4），bufid 拿不到 → 回退扫 voice2 最新 .amr
+                String p = wcaiResolveVoiceFileNewest();
+                if (p.length() > 0) {
+                    silkFile = new java.io.File(p);
+                    log("WeChatAI 语音回退定位（最新文件）: " + p);
+                }
+            }
+            if (silkFile != null) {
+                String silkPath = silkFile.getAbsolutePath();
                 if (silkPath.length() > 0) {
                     String mp3B64 = wcaiConvertVoiceToMp3Base64(silkPath);
                     if (mp3B64.length() > 0) {
@@ -438,19 +451,34 @@ String wcaiResolveOriginalByMd5(String md5) {
 }
 
 // ===== 语音 ASR（2026-11-29）：voice2 SILK 定位 + silkToMp3 转码（探针已验证可用） =====
-/** 按 bufid 定位 voice2/<bufid前2>/<bufid[2:4]>/msg_<bufid>.amr（微信进程内已解密 SILK），找不到返回空串 */
+/** md5 hex 小写（BeanShell 无现成实现；供 voice2 目录推导用） */
+String wcaiMd5Hex(String src) {
+    try {
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("MD5");
+        byte[] d = md.digest(src.getBytes("UTF-8"));
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < d.length; i++) {
+            sb.append(Integer.toString((d[i] & 0xff) + 0x100, 16).substring(1));
+        }
+        return sb.toString();
+    } catch (Throwable t) {
+        return "";
+    }
+}
+
+/** 按 bufid 定位 voice2：目录 = md5(bufid) 前 4 位拆两段（真机实测：md5("34130011...")=3ca5... → voice2/3c/a5/msg_<bufid>.amr） */
 String wcaiResolveVoiceFile(String bufid) {
     try {
         if (bufid == null || bufid.length() < 4) return "";
+        String h = wcaiMd5Hex(bufid);
+        String name = "msg_" + bufid + ".amr";
         java.io.File mm = new java.io.File("/data/data/com.tencent.mm/MicroMsg");
         java.io.File[] dirs = mm.listFiles();
         if (dirs != null) {
             for (int i = 0; i < dirs.length; i++) {
                 java.io.File voice2 = new java.io.File(dirs[i], "voice2");
                 if (!voice2.isDirectory()) continue;
-                java.io.File d1 = new java.io.File(voice2, bufid.substring(0, 2));
-                java.io.File d2 = new java.io.File(d1, bufid.substring(2, 4));
-                java.io.File f = new java.io.File(d2, "msg_" + bufid + ".amr");
+                java.io.File f = new java.io.File(new java.io.File(new java.io.File(voice2, h.substring(0, 2)), h.substring(2, 4)), name);
                 if (f.isFile() && f.length() > 0) return f.getAbsolutePath();
             }
         }
@@ -458,7 +486,7 @@ String wcaiResolveVoiceFile(String bufid) {
         try {
             String mockDir = System.getProperty("wcai.mock.voice.dir", "");
             if (mockDir.length() > 0) {
-                java.io.File mock = new java.io.File(new java.io.File(new java.io.File(mockDir, bufid.substring(0, 2)), bufid.substring(2, 4)), "msg_" + bufid + ".amr");
+                java.io.File mock = new java.io.File(new java.io.File(new java.io.File(mockDir, h.substring(0, 2)), h.substring(2, 4)), name);
                 if (mock.isFile() && mock.length() > 0) return mock.getAbsolutePath();
             }
         } catch (Throwable t) {}
@@ -466,6 +494,56 @@ String wcaiResolveVoiceFile(String bufid) {
         wcaiTrace("resolve voice failed: " + t);
     }
     return "";
+}
+
+/** 回退（真机语音 content 不含 XML、bufid 拿不到时）：递归扫 voice2 找 60 秒窗口内最新的 .amr，取最新一个 */
+String wcaiResolveVoiceFileNewest() {
+    try {
+        java.io.File mm = new java.io.File("/data/data/com.tencent.mm/MicroMsg");
+        java.io.File[] dirs = mm.listFiles();
+        if (dirs == null) return wcaiNewestAmrInMock();
+        long since = System.currentTimeMillis() - 60000L;
+        java.io.File[] best = new java.io.File[] { null };
+        for (int i = 0; i < dirs.length; i++) {
+            java.io.File voice2 = new java.io.File(dirs[i], "voice2");
+            if (voice2.isDirectory()) wcaiScanNewestAmr(voice2, since, best);
+        }
+        if (best[0] != null) return best[0].getAbsolutePath();
+        // harness mock 回退
+        return wcaiNewestAmrInMock();
+    } catch (Throwable t) {
+        wcaiTrace("resolve voice newest failed: " + t);
+    }
+    return "";
+}
+
+/** mock 目录（harness）最新 .amr */
+String wcaiNewestAmrInMock() {
+    try {
+        String mockDir = System.getProperty("wcai.mock.voice.dir", "");
+        if (mockDir.length() == 0) return "";
+        java.io.File[] best = new java.io.File[] { null };
+        wcaiScanNewestAmr(new java.io.File(mockDir), System.currentTimeMillis() - 60000L, best);
+        if (best[0] != null) return best[0].getAbsolutePath();
+    } catch (Throwable t) {}
+    return "";
+}
+
+/** 递归扫描目录下 lastModified >= since 的最新 .amr（结果写入 best[0]） */
+void wcaiScanNewestAmr(java.io.File dir, long since, java.io.File[] best) {
+    try {
+        java.io.File[] list = dir.listFiles();
+        if (list == null) return;
+        for (int i = 0; i < list.length; i++) {
+            java.io.File f = list[i];
+            if (f.isDirectory()) {
+                wcaiScanNewestAmr(f, since, best);
+            } else if (f.getName().endsWith(".amr") && f.length() > 0) {
+                long m = f.lastModified();
+                if (m >= since && (best[0] == null || m > best[0].lastModified())) best[0] = f;
+            }
+        }
+    } catch (Throwable t) {}
 }
 
 /** SILK → MP3（WA 宿主 API）→ base64；任一步失败返回空串（回落占位）。临时 mp3 用后即删。 */
