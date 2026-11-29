@@ -48,7 +48,7 @@
 
 **按钮宽度对齐（2026-11-29，App 1.7.12）**：语言模型列表「设为使用/使用中」按钮加 `widthIn(min=92dp)` 统一宽度（4 字宽），真机实测两行按钮容器均 242px、右缘对齐 1006px。详见 docs/06 §18.6。
 
-**语音 ASR（2026-11-29，App 1.8.0 + 插件 1.4.0，docs/06 §18.8）**：插件读 voice2 SILK（bufid 定位）→ WA silkToMp3 → voice_b64/voice_ms 上报；App 落盘（MediaCache 新增 MP3 魔数）→ AsrClient（OpenAI 兼容 audio/transcriptions）→ 转写两段式注入（AsrConfig 双开红线 + 模型页 ASR 卡片/asr_edit 页 + SettingsRedaction 第六组掩码）。真机全链路验证（mock ASR）：转写 14ms → 主模型直接回应转写内容。单测 307/307、harness 96/96。**遗留：真实 ASR 服务待用户配置实测；ASR 卡片截图与真实语音端到端待用户解锁后补验**。
+**语音 ASR（2026-11-29，App 1.8.0 + 插件 1.4.0，docs/06 §18.8）**：插件读 voice2 SILK（bufid 定位）→ WA silkToMp3 → voice_b64/voice_ms 上报；App 落盘（MediaCache 新增 MP3 魔数）→ AsrClient（OpenAI 兼容 audio/transcriptions）→ 转写两段式注入（AsrConfig 双开红线 + 模型页 ASR 卡片/asr_edit 页 + SettingsRedaction 第六组掩码）。真机全链路验证（mock ASR + **真实 SiliconFlow**）：**① 真实服务实测**——SiliconFlow SenseVoiceSmall 转写真实微信语音 mp3 成功（探针产物转写「别管了。」9.6s；mock 14ms）；**② 关键修复**——WA `silkToMp3` 产物（MPEG-2 L3 低采样率）被 SiliconFlow 服务端解码 500（Android 自家解码器也判 CORRUPTED），App 侧新增 `VoiceWav`（MediaCodec async 解码 mp3→PCM→WAV 16-bit）后改传 WAV 解决；MediaCodec 必须用「extractor.readSampleData 帧对齐喂入 + async callback + HandlerThread 隔离」（手工切块喂入会被 C2 判 CORRUPTED、同步模式触发 Android 14 "Pending dequeue" 已知 bug、LinkedBlockingQueue.offer(null) 会 NPE——三个坑都已记录）。单测 307/307、harness 96/96。**遗留：真实语音消息端到端（用户用「渚」发语音）待验证**。
 
 **视觉启用开关（2026-11-29，App 1.7.11）**：「启用视觉」胶囊按钮改 `SwitchRow` 标准开关（左标签+右 Material Switch，绿轨道=开）；`onCheckedChange` 直调 `setVisionEnabled`（合并开关唯一写入口、双开红线零改动）；真机验证关→双 false / 开→双 true 联动正确。详见 docs/06 §18.5。
 
@@ -246,9 +246,9 @@ App(com.wechatai.app, FGS 常驻)
 - App 包名：`com.wechatai.app`；**App 1.8.0（versionCode 30，targetSdk 34，minSdk 26，debug；DB v2）**
 - 插件目录：`/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`；**插件 1.4.0**（语音 ASR：voice 分流/转码上报；**注意：整目录重推后 config.prop 会丢——需从备份恢复或等 App 同步写入**，本轮已踩坑）
 - 交付物与 sha256：
-  - `dist/WeChatAI-App-1.8.0-debug.apk` = `d256d4b3ee5f8dd543fe6865d9deaca3e1a4b457e7e1dccee99d678fd3c1fea3`（当前交付，2026-11-29 语音 ASR）
+  - `dist/WeChatAI-App-1.8.0-debug.apk` = `aa25f58b25ee11a32987e96d9610c5c9980c8bdd1d66fa2770ceb13d14fef960`（当前交付，2026-11-29 语音 ASR）
   - `dist/WeChatAI-App-1.7.12-debug.apk` = `8ad1ab951b7169995b6c4e3278e59ddf2b7961a4a1143ccf056ac0a191ab665b`（上一交付，保留）
-  - `dist/WeChatAI-Plugin-1.4.0.zip` = `9a6b3a6affb741b467b7a0efd023443925923b7faf5b4654506106b9a0e81f1d`（当前交付，语音 ASR 插件侧）
+  - `dist/WeChatAI-Plugin-1.4.0.zip` = `69750a17bd8233bba5c0b9648d335fdf0d47aabb7829b05824f14d819836c328`（当前交付，语音 ASR 插件侧）
   - `dist/WeChatAI-Plugin-1.3.4.zip` = `787fb647ec6cc5346953a636ee046a674ac22054c7bf50a3c232b55b4023d493`（当前交付；C4 系列/模型页改版/视觉改版/排版修复均未改插件）
   - `dist/WeChatAI-Plugin-1.3.4.zip` = `787fb647ec6cc5346953a636ee046a674ac22054c7bf50a3c232b55b4023d493`（P3-1 + P3-2；C4 系列/模型页改版/视觉改版均未改插件）
   - 历史产物已清理（2026-11-28，git 历史可回溯；Phase A/B/C1/C3/C4.1/C4.3 验收记录见 `docs/06-testing.md` §10/§11/§12/§13/§14）

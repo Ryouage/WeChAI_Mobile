@@ -66,10 +66,10 @@ class AsrClient(
 ) {
     data class AsrResult(val text: String, val raw: String)
 
-    /** 转写 mp3 字节；失败返回 null（不抛异常——调用方回落占位） */
-    fun transcribe(mp3Bytes: ByteArray, language: String = "zh"): AsrResult? {
+    /** 转写音频字节（mp3 或 wav；失败返回 null——调用方回落占位） */
+    fun transcribe(audioBytes: ByteArray, language: String = "zh", fileName: String = "voice.mp3", fileMime: String = "audio/mpeg"): AsrResult? {
         if (!provider.isConfigured()) return null
-        if (mp3Bytes.isEmpty()) return null
+        if (audioBytes.isEmpty()) return null
         val base = provider.baseUrl.trim().trimEnd('/')
         // 标准端点：{base}/audio/transcriptions（base 通常已含 /v1）
         val url = base + "/audio/transcriptions"
@@ -83,7 +83,7 @@ class AsrClient(
             "language" to language,
             "response_format" to "json",
         )
-        val (status, body) = transport.postMultipart(url, headers, fields, "file", "voice.mp3", mp3Bytes, "audio/mpeg")
+        val (status, body) = transport.postMultipart(url, headers, fields, "file", fileName, audioBytes, fileMime)
         if (status !in 200..299) return null
         return try {
             val obj = org.json.JSONObject(body)

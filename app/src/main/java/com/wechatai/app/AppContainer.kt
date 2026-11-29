@@ -118,8 +118,25 @@ class AppContainer(val context: Context) {
         // C4.1 描述缓存 + C4.3 调用统计
         visionCache = visionCache,
         visionStats = { outcome -> onVisionOutcome(outcome) },
-        // 语音 ASR（2026-11-29）：AsrClient 适配（读落盘 mp3 → OpenAI 兼容 audio/transcriptions）
-        asrTranscriber = { mp3Path, provider -> asrClient(provider).transcribe(File(mp3Path).readBytes())?.text },
+        // 语音 ASR（2026-11-29）：AsrClient 适配（读落盘 mp3 → MediaCodec 解码转 WAV → 上传；
+        // 实测 SiliconFlow 对 WA silkToMp3 产出的低采样率 mp3 服务端解码 500，WAV 正常）
+        asrTranscriber = { mp3Path, provider ->
+            try {
+                val wav = com.wechatai.app.core.media.VoiceWav.decodeMp3ToWav(File(mp3Path))
+                if (wav == null) {
+                    log("WARN", "ASR wav 转换失败: " + mp3Path)
+                    null
+                } else {
+                    log("INFO", "ASR wav 转换成功: " + wav.size + "B")
+                    val r = asrClient(provider).transcribe(wav, fileName = "voice.wav", fileMime = "audio/wav")
+                    if (r == null) log("WARN", "ASR 上传/解析失败: " + provider.baseUrl)
+                    r?.text
+                }
+            } catch (t: Throwable) {
+                log("WARN", "ASR 异常: " + t)
+                null
+            }
+        },
     )
     // Phase B1：图片接收缓存（App 私有 cacheDir，失败不阻塞主流程）
     // Phase C1：表情包可回落 http image_url 下载，下载器负责 SSRF 白名单与超时
