@@ -13,6 +13,7 @@ import com.wechatai.app.core.llm.UrlConnectionTransport
 import com.wechatai.app.core.media.CachedMedia
 import com.wechatai.app.core.media.DetailedImageDescriber
 import com.wechatai.app.core.media.ImageDescriber
+import com.wechatai.app.core.media.MediaCache
 import com.wechatai.app.core.media.VisionDescCache
 import com.wechatai.app.core.media.VisionDescResult
 import com.wechatai.app.core.memory.AgentStore
@@ -115,6 +116,7 @@ class AgentEngine(
     private val visionStats: ((VisionOutcome) -> Unit)? = null,
     /** 语音 ASR 转写器（未注入/未配置时语音消息走占位提示词） */
     private val asrTranscriber: AsrTranscriber? = null,
+    private val mediaCache: MediaCache? = null,
 ) {
     private val toolRegistry = ToolRegistry(store)
     val consolidator: Consolidator = Consolidator(store, clock, transport)
@@ -163,6 +165,7 @@ class AgentEngine(
         }
         val summary = store.getSummary(contactId)
 
+        val mediaFile = mediaCache?.readableFile(event.mediaPath)
         // L0：写入当前入站消息
         store.appendMessages(
             listOf(
@@ -177,7 +180,7 @@ class AgentEngine(
                     eventId = event.eventId,
                     // C4.2（DB v2）：媒体元信息落库，供 C4.4 历史媒体重识别（不含图片字节）
                     msgType = event.msgType,
-                    mediaPath = event.mediaPath,
+                    mediaPath = mediaFile?.path,
                     mediaMd5 = event.imageMd5,
                 )
             )
@@ -187,8 +190,8 @@ class AgentEngine(
         val memQuery = (event.text + " " + history.takeLast(3).joinToString(" ") { it.text }).take(600)
         val memories = MemoryRetrieval.retrieve(store, contactId, memQuery, settings.agent.memoryTopK, now)
         val toolDocs = toolRegistry.toolDocs(settings.tools, false)
-        val imageDescription = resolveImageDescription(event, settings)
-        val voiceTranscript = resolveVoiceTranscript(event, settings)
+        val imageDescription = resolveImageDescription(event, settings, mediaFile)
+        val voiceTranscript = resolveVoiceTranscript(event, settings, mediaFile)
         // Phase C3：本会话最近一张已缓存媒体（仅在模型明确要求重发时使用）
         val lastMedia = lastMediaProvider?.invoke(event.talker)
         val systemPrompt = PromptBuilder.buildSystem(
@@ -207,7 +210,7 @@ class AgentEngine(
                 memberCount = event.memberCount,
                 loginWxid = event.loginWxid,
                 msgType = event.msgType,
-                mediaPath = event.mediaPath,
+                mediaPath = mediaFile?.path,
                 imageDescription = imageDescription,
                 voiceTranscript = voiceTranscript,
                 hasCachedMedia = lastMedia != null,
@@ -382,15 +385,15 @@ class AgentEngine(
             return emptyList()
         }
         return try {
-            val file = File(m.path)
-            if (!file.isFile || file.length() <= 0L || file.length() > MAX_RESEND_BYTES) {
+            val file = mediaCache?.readableFile(m.path)
+            if (file == null || file.length() <= 0L || file.length() > MAX_RESEND_BYTES) {
                 logger?.invoke("重发媒体失败或缺失（忽略）")
                 return emptyList()
             }
             val bytes = file.readBytes()
             val media = ReplyMedia(
                 kind = m.kind,
-                mime = mimeOfPath(m.path),
+                mime = mimeOfPath(file.path),
                 md5 = m.md5,
                 b64 = Base64.getEncoder().encodeToString(bytes),
             )
@@ -481,10 +484,10 @@ class AgentEngine(
         var failures = 0
         var missing = 0
         for (m in msgs) {
-            val path = m.mediaPath
-            if (path.isNullOrBlank() || !File(path).isFile) {
+            val file = mediaCache?.readableFile(m.mediaPath)
+            if (file == null) {
                 missing++
-                items.add(MediaReanalysisItem(m.msgId, m.msgType, MediaReanalysisItem.OUTCOME_MISSING, path ?: ""))
+                items.add(MediaReanalysisItem(m.msgId, m.msgType, MediaReanalysisItem.OUTCOME_MISSING, m.mediaPath.orEmpty()))
                 continue
             }
             val isEmoji = m.msgType == ChatEvent.MSG_TYPE_EMOJI
@@ -497,16 +500,16 @@ class AgentEngine(
                 text = if (isEmoji) "[表情包]" else "[图片]",
                 createTime = m.createTime,
                 msgType = if (isEmoji) ChatEvent.MSG_TYPE_EMOJI else ChatEvent.MSG_TYPE_IMAGE,
-                mediaPath = path,
+                mediaPath = file.path,
                 imageMd5 = m.mediaMd5,
             )
-            val key = visionCacheKey(ev, path)
+            val key = visionCacheKey(ev, file)
             val hitBefore = !force && key != null && visionCache != null && try {
                 visionCache.get(key, settings.vision.provider) != null
             } catch (e: Exception) {
                 false
             }
-            val desc = resolveImageDescription(ev, settings, ignoreCache = force)
+            val desc = resolveImageDescription(ev, settings, file, ignoreCache = force)
             processed++
             val outcome = when {
                 desc == null -> {
@@ -522,7 +525,7 @@ class AgentEngine(
                     MediaReanalysisItem.OUTCOME_API
                 }
             }
-            items.add(MediaReanalysisItem(m.msgId, m.msgType, outcome, path))
+            items.add(MediaReanalysisItem(m.msgId, m.msgType, outcome, file.path))
         }
         return MediaReanalysisReport(
             scanned = msgs.size,
@@ -543,11 +546,11 @@ class AgentEngine(
      * @param ignoreCache C4.4：true 时跳过缓存查询、强制重新识别（成功后仍会覆盖缓存）
      */
     /** 语音 ASR（2026-11-29）：voice 事件 → 落盘 mp3 → ASR 转写；未配置/失败/超时长返回 null（占位两段式） */
-    private fun resolveVoiceTranscript(event: ChatEvent, settings: AppSettings): String? {
+    private fun resolveVoiceTranscript(event: ChatEvent, settings: AppSettings, file: File?): String? {
         if (event.msgType != ChatEvent.MSG_TYPE_VOICE) return null
         if (!settings.asr.isConfigured()) return null
         val transcriber = asrTranscriber ?: return null
-        val path = event.mediaPath ?: return null
+        if (file == null) return null
         val maxSec = settings.asr.maxSeconds.coerceIn(1, 600)
         if (event.voiceMs > maxSec * 1000L) {
             logger?.invoke("语音超长跳过转写（回落占位）: " + event.voiceMs + "ms > " + maxSec + "s")
@@ -555,7 +558,7 @@ class AgentEngine(
         }
         val t0 = System.currentTimeMillis()
         val transcript = try {
-            transcriber.transcribe(path, settings.asr.provider)
+            transcriber.transcribe(file.path, settings.asr.provider)
         } catch (t: Throwable) {
             null
         }
@@ -568,14 +571,18 @@ class AgentEngine(
         }
     }
 
-    private fun resolveImageDescription(event: ChatEvent, settings: AppSettings, ignoreCache: Boolean = false): String? {
+    private fun resolveImageDescription(
+        event: ChatEvent,
+        settings: AppSettings,
+        file: File?,
+        ignoreCache: Boolean = false,
+    ): String? {
         if (event.msgType != ChatEvent.MSG_TYPE_IMAGE && event.msgType != ChatEvent.MSG_TYPE_EMOJI) return null
-        if (!settings.vision.isConfigured()) return null
-        val path = event.mediaPath
-        if (path.isNullOrBlank()) return null
+        if (!settings.vision.isConfigured() || file == null) return null
+        val path = file.path
         val describer = visionDescriber ?: return null
         val provider = settings.vision.provider
-        val cacheKey = visionCacheKey(event, path)
+        val cacheKey = visionCacheKey(event, file)
 
         // C4.1：命中缓存直接复用描述（不调用视觉 API，省钱、降延迟；C4.4 force 时跳过）
         if (!ignoreCache && visionCache != null && cacheKey != null) {
@@ -669,11 +676,10 @@ class AgentEngine(
      * C4.1 缓存 key：优先插件上报的 image_md5（表情包为资源 md5，跨消息稳定）；
      * 缺失时退化为本地媒体文件内容的 SHA-256 前 32 hex（内容寻址）；都不可得返回 null（不缓存）。
      */
-    private fun visionCacheKey(event: ChatEvent, path: String): String? {
+    private fun visionCacheKey(event: ChatEvent, file: File): String? {
         val md5 = event.imageMd5?.trim()?.lowercase(Locale.ROOT)
         if (!md5.isNullOrEmpty() && md5.length in 8..64) return md5
         return try {
-            val file = File(path)
             if (!file.isFile || file.length() <= 0L || file.length() > MAX_VISION_HASH_BYTES) return null
             val digest = MessageDigest.getInstance("SHA-256")
             file.inputStream().use { input ->

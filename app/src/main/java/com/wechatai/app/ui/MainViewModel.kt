@@ -302,11 +302,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 try {
-                    val f = java.io.File(app.cacheDir, "vision_test.png")
-                    f.writeBytes(java.util.Base64.getDecoder().decode(VISION_TEST_IMAGE_B64))
+                    val cache = container.mediaCache
+                    val stored = cache.storeBase64(VISION_TEST_IMAGE_B64, "image/png", "")
+                    val file = cache.readableFile(stored?.path)
+                        ?: return@withContext TestState(false, false, "视觉测试失败：无法读取测试图片")
                     val t0 = System.currentTimeMillis()
-                    val desc = LlmVisionDescriber(container.transport).describe(f.absolutePath, cfg)
-                    f.delete()
+                    val desc = try {
+                        LlmVisionDescriber(container.transport).describe(file.path, cfg)
+                    } finally {
+                        file.delete()
+                    }
                     if (desc.isNullOrBlank()) TestState(false, false, "视觉测试失败：模型未返回描述")
                     else TestState(false, true, "视觉连接成功 · " + (System.currentTimeMillis() - t0) + "ms · " + desc.take(60))
                 } catch (e: Exception) {

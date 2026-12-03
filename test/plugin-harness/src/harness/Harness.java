@@ -428,7 +428,7 @@ public class Harness {
         // ===== 多用户（应用分身）支持：MicroMsg 根目录动态解析（插件 1.4.2） =====
         // 回归护栏：根目录下存在 voice2 子目录（真机结构）时，图片解析不得因未定义变量抛
         // EvaluationError（BeanShell 不捕获）而整条消息不回复——该 bug 只在真机路径暴露。
-        java.io.File mockMmRoot = new java.io.File(new java.io.File(cacheDir).getParentFile(), "wcai_mock_micromsg");
+        java.io.File mockMmRoot = new java.io.File(cacheDir, "wcai_mock_micromsg");
         java.io.File mmAcct = new java.io.File(mockMmRoot, "0123456789abcdef0123456789abcdef");
         new java.io.File(mmAcct, "voice2/ab/cd").mkdirs();
         java.io.File mmThumbDir = new java.io.File(mmAcct, "image2/ef/01");
@@ -507,20 +507,30 @@ public class Harness {
         }
 
 
-        // ===== 语音 ASR（2026-11-29，插件 1.4.0）：voice XML → bufid 解析 → 转码上报 voice_b64 =====
-        // mock 语音目录：系统属性 wcai.mock.voice.dir 指向（插件 JVM 兜底路径读取）
-        java.io.File mockVoiceDir = new java.io.File(new java.io.File(cacheDir).getParentFile(), "wcai_mock_voice/ab/cd");
-        mockVoiceDir.mkdirs();
-        java.io.File mockSilk = new java.io.File(mockVoiceDir, "msg_" + "abcdef1234567890abcdef1234567890" + ".amr");
+        // 精确命中文件与另一账号的更新语音同时存在。
+        String bufid = "abcdef1234567890abcdef1234567890";
+        String hash = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("MD5")
+            .digest(bufid.getBytes(StandardCharsets.UTF_8)));
+        String relativeVoicePath = "voice2/" + hash.substring(0, 2) + "/" + hash.substring(2, 4)
+            + "/msg_" + bufid + ".amr";
+        Path exact = mmAcct.toPath().resolve(relativeVoicePath);
+        Files.createDirectories(exact.getParent());
         byte[] silkBytes = new byte[64];
-        silkBytes[0] = 0x02; silkBytes[1] = 0x23; // SILK 头 mock
-        java.io.FileOutputStream silkOut = new java.io.FileOutputStream(mockSilk);
-        silkOut.write(silkBytes);
-        silkOut.close();
-        System.setProperty("wcai.mock.voice.dir", new java.io.File(new java.io.File(cacheDir).getParentFile(), "wcai_mock_voice").getAbsolutePath());
+        silkBytes[0] = 0x02;
+        silkBytes[1] = 0x23;
+        Files.write(exact, silkBytes);
+        Files.setLastModifiedTime(exact, java.nio.file.attribute.FileTime.fromMillis(System.currentTimeMillis() - 30_000L));
+        Path otherAccount = mockMmRoot.toPath().resolve("fedcba9876543210fedcba9876543210");
+        Path newer = otherAccount.resolve("voice2/ab/cd/msg_other.amr");
+        Files.createDirectories(newer.getParent());
+        byte[] otherBytes = { 0x02, 0x55 };
+        Files.write(newer, otherBytes);
+        System.setProperty("wcai.mock.micromsg.dir", mockMmRoot.getAbsolutePath());
+        int callsBeforeVoice = host.silkToMp3Calls;
+        int logsBeforeVoice = host.logs.size();
 
         host.sent.clear();
-        String voiceXml = "<msg><voicemsg endflag=\"1\" length=\"1024\" voicelength=\"3200\" bufid=\"abcdef1234567890abcdef1234567890\" fromusername=\"wxid_friend\" /></msg>";
+        String voiceXml = "<msg><voicemsg endflag=\"1\" length=\"1024\" voicelength=\"3200\" bufid=\"" + bufid + "\" fromusername=\"wxid_friend\" /></msg>";
         MockMsg voiceMsg = new MockMsg(++msgIdSeq, "wxid_friend", "wxid_friend", false, voiceXml, System.currentTimeMillis());
         voiceMsg.msgType = "voice";
         deliver(voiceMsg);
@@ -535,32 +545,50 @@ public class Harness {
             check("语音事件带 voice_b64（转码上报）", vB64.length() > 0);
             if (vB64.length() > 0) {
                 byte[] decoded = java.util.Base64.getDecoder().decode(vB64);
-                check("voice_b64 解码后以 MP3 帧头开头", (decoded[0] & 0xFF) == 0xFF && (decoded[1] & 0xFF) == 0xF3);
-                check("voice_b64 含 SILK 源字节", decoded.length > silkBytes.length);
+                check("voice_b64 解码后以 MP3 帧头开头", decoded.length >= 2 && (decoded[0] & 0xFF) == 0xFF && (decoded[1] & 0xFF) == 0xF3);
+                check("voice_b64 包含精确 bufid 文件的字节", decoded.length >= 2
+                    && Arrays.equals(silkBytes, Arrays.copyOfRange(decoded, 2, decoded.length)));
             }
-            check("语音转码调用 silkToMp3 mock", host.silkToMp3Calls >= 1);
+            check("语音转码调用 silkToMp3 mock", host.silkToMp3Calls == callsBeforeVoice + 1);
             check("语音不调用 downloadImg", host.downloadImgCalls == 0);
             check("语音事件不带 media_path", vm.optString("media_path", "").length() == 0);
         }
 
-        // 语音文件缺失 → 回退定位扫描空目录无结果 → 占位（不带 voice_b64，仍回复）。
-        // 注意：真机上回退扫 voice2 会命中 60 秒窗口内的最新语音（预期行为），这里用空 mock 目录模拟「无近期语音」。
-        String prevMockDir = System.getProperty("wcai.mock.voice.dir", "");
-        System.setProperty("wcai.mock.voice.dir", new java.io.File(new java.io.File(cacheDir).getParentFile(), "wcai_mock_voice_empty").getAbsolutePath());
-        host.sent.clear();
-        String voiceXml2 = "<msg><voicemsg endflag=\"1\" voicelength=\"1600\" bufid=\"ffffffffffffffffffffffffffffffff\" /></msg>";
-        MockMsg voiceMsg2 = new MockMsg(++msgIdSeq, "wxid_friend", "wxid_friend", false, voiceXml2, System.currentTimeMillis());
-        voiceMsg2.msgType = "voice";
-        deliver(voiceMsg2);
-        boolean voiceFallback = waitUntil(() -> host.sent.size() >= 1, 8000);
-        check("语音文件缺失仍触发回复（回落）", voiceFallback);
-        System.setProperty("wcai.mock.voice.dir", prevMockDir);
-        if (voiceFallback && !realMode) {
-            JSONObject vm2 = new JSONObject(host.lastEventBody).getJSONObject("message");
-            check("语音回落不带 voice_b64", vm2.optString("voice_b64", "").length() == 0);
-            check("语音回落仍带 voice_ms", vm2.optLong("voice_ms", 0L) == 1600L);
-            check("语音回落 msg_type=voice", "voice".equals(vm2.optString("msg_type")));
+        // 缺少精确文件、无 XML、账号间重复 bufid：都保留占位，且不打开其它文件。
+        Path ambiguous = otherAccount.resolve(relativeVoicePath);
+        String[] missContents = {
+            "<msg><voicemsg voicelength=\"1600\" bufid=\"ffffffffffffffffffffffffffffffff\" /></msg>",
+            "1024",
+            voiceXml
+        };
+        String[] cases = { "精确文件缺失", "无语音 XML", "账号间 bufid 重复" };
+        long[] durations = { 1600L, 0L, 3200L };
+        for (int i = 0; i < missContents.length; i++) {
+            if (i == 2) {
+                Files.createDirectories(ambiguous.getParent());
+                Files.write(ambiguous, otherBytes);
+            }
+            int callsBeforeMiss = host.silkToMp3Calls;
+            host.sent.clear();
+            String talker = i == 0 ? "wxid_friend2" : "wxid_friend";
+            MockMsg miss = new MockMsg(++msgIdSeq, talker, talker, false, missContents[i], System.currentTimeMillis());
+            miss.msgType = "voice";
+            deliver(miss);
+            boolean repliedToMiss = waitUntil(() -> host.sent.size() >= 1, 8000);
+            check(cases[i] + "仍触发回复", repliedToMiss);
+            if (repliedToMiss && !realMode) {
+                JSONObject vm = new JSONObject(host.lastEventBody).getJSONObject("message");
+                check(cases[i] + "不带 voice_b64", !vm.has("voice_b64"));
+                check(cases[i] + "保留语音占位", "[语音]".equals(vm.optString("text")));
+                check(cases[i] + "保留时长", vm.optLong("voice_ms", 0L) == durations[i]);
+                check(cases[i] + "保留消息类型", "voice".equals(vm.optString("msg_type")));
+                check(cases[i] + "不调用转码", host.silkToMp3Calls == callsBeforeMiss);
+            }
         }
+        check("语音精确定位及回落均无 BeanShell 求值异常", host.logs.subList(logsBeforeVoice, host.logs.size())
+            .stream().noneMatch(l -> l.contains("EvaluationError") || l.contains("worker 异常")));
+        if (prevMmRoot.length() > 0) System.setProperty("wcai.mock.micromsg.dir", prevMmRoot);
+        else System.clearProperty("wcai.mock.micromsg.dir");
 
         // 群聊图片：未 @ 不触发，@ 才触发
         host.sent.clear();

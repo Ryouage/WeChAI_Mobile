@@ -14,6 +14,23 @@ class MediaCache(private val dir: File) {
 
     data class Stored(val path: String, val bytes: Int, val ext: String)
 
+    /** 只返回缓存目录内的真实文件，供读取（包括旧库保存的路径）。 */
+    fun readableFile(path: String?): File? {
+        if (path.isNullOrBlank()) return null
+        val candidate = File(path)
+        if (!candidate.isAbsolute) return null
+        return try {
+            val parent = dir.absoluteFile.parentFile ?: return null
+            val expectedDir = parent.toPath().toRealPath().resolve(dir.name)
+            val canonicalDir = dir.toPath().toRealPath()
+            if (canonicalDir != expectedDir) return null
+            val file = candidate.toPath().toRealPath()
+            file.toFile().takeIf { file.startsWith(canonicalDir) && it.isFile }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     /**
      * 把已拿到的图片字节直接写入缓存目录（Phase C1：表情包 URL 下载后的落盘入口）。
      * @param nameHint 文件名提示（一般为 image_md5 或 event_id），非法字符会被清洗。

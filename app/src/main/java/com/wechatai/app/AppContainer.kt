@@ -107,8 +107,12 @@ class AppContainer(val context: Context) {
     private fun asrClient(provider: com.wechatai.app.core.config.ProviderConfig): com.wechatai.app.core.llm.AsrClient =
         com.wechatai.app.core.llm.AsrClient(provider)
 
+    // Phase B1：图片接收缓存（App 私有 cacheDir，失败不阻塞主流程）
+    // Phase C1：表情包可回落 http image_url 下载，下载器负责 SSRF 白名单与超时
+    val mediaCache = MediaCache(File(context.cacheDir, "media"))
     val engine = AgentEngine(
         store = db,
+        mediaCache = mediaCache,
         clock = Clock.SYSTEM,
         transport = transport,
         visionDescriber = visionDescriber,
@@ -138,9 +142,6 @@ class AppContainer(val context: Context) {
             }
         },
     )
-    // Phase B1：图片接收缓存（App 私有 cacheDir，失败不阻塞主流程）
-    // Phase C1：表情包可回落 http image_url 下载，下载器负责 SSRF 白名单与超时
-    val mediaCache = MediaCache(File(context.cacheDir, "media"))
     val mediaResolver = ImageMediaResolver(mediaCache, HttpMediaFetcher())
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 

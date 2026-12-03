@@ -30,7 +30,7 @@ object EventGate {
     sealed class Admission {
         /** 跳过本次事件（对应协议 `{ok:true,action:skip,reason:...}`） */
         data class Skip(val reason: String) : Admission()
-        /** 放行；[event] 已带上解析出的本地媒体路径（无媒体时与入参一致） */
+        /** 放行；[event] 已带上 App 解析出的本地媒体路径（解析失败时为空） */
         data class Proceed(val event: ChatEvent) : Admission()
     }
 
@@ -53,13 +53,12 @@ object EventGate {
         if (muted) return Admission.Skip(SKIP_CONTACT_MUTED)
         if (isDuplicate) return Admission.Skip(SKIP_DUPLICATE)
         if (!allowRate()) return Admission.Skip(SKIP_RATE_LIMITED)
-        val path = resolveMedia(event)
-        var next = if (path != null) event.copy(mediaPath = path) else event
-        // 语音 ASR（2026-11-29）：voice 事件的 mp3 落盘（失败/缺失保持 null 走占位）
-        if (resolveVoice != null && next.msgType == ChatEvent.MSG_TYPE_VOICE) {
-            val voicePath = resolveVoice(next)
-            if (voicePath != null) next = next.copy(mediaPath = voicePath)
+        val inbound = event.copy(mediaPath = null)
+        val path = if (inbound.msgType == ChatEvent.MSG_TYPE_VOICE) {
+            resolveVoice?.invoke(inbound)
+        } else {
+            resolveMedia(inbound)
         }
-        return Admission.Proceed(next)
+        return Admission.Proceed(inbound.copy(mediaPath = path))
     }
 }

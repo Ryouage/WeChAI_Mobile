@@ -160,7 +160,7 @@ class CoreTest {
             put("media_path", "/data/x/wcai_img_a.jpg")
         }
         assertEquals("image", ev.msgType)
-        assertEquals("/data/x/wcai_img_a.jpg", ev.mediaPath)
+        assertEquals(null, ev.mediaPath)
         assertEquals("[图片]", ev.text)
         assertTrue(ev.isMediaMessage)
     }

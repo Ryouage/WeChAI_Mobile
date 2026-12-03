@@ -113,13 +113,16 @@ class EventGateTest {
     }
 
     @Test
-    fun proceedKeepsMediaPathAndTextPathUnchanged() {
+    fun proceedUsesOnlyResolverPathAndPreservesText() {
         val media = EventGate.admit(
-            event = emojiEvent(),
+            event = emojiEvent().copy(mediaPath = "/inbound/ignored.png"),
             muted = false,
             isDuplicate = false,
             allowRate = { true },
-            resolveMedia = { "/tmp/img.png" },
+            resolveMedia = {
+                assertNull(it.mediaPath)
+                "/tmp/img.png"
+            },
         ) as EventGate.Admission.Proceed
         assertEquals("解析成功时把本地路径交给引擎", "/tmp/img.png", media.event.mediaPath)
 
@@ -132,5 +135,27 @@ class EventGateTest {
         ) as EventGate.Admission.Proceed
         assertNull("无媒体载荷时 mediaPath 保持 null（文本链路不变）", textOnly.event.mediaPath)
         assertEquals("在吗", textOnly.event.text)
+    }
+
+    @Test
+    fun resolverMissDiscardsInboundImageAndVoicePaths() {
+        for (type in listOf(ChatEvent.MSG_TYPE_EMOJI, ChatEvent.MSG_TYPE_VOICE)) {
+            var resolverCalls = 0
+            val resolve: (ChatEvent) -> String? = {
+                resolverCalls++
+                assertNull(it.mediaPath)
+                null
+            }
+            val admission = EventGate.admit(
+                event = emojiEvent().copy(msgType = type, mediaPath = "/inbound/ignored"),
+                muted = false,
+                isDuplicate = false,
+                allowRate = { true },
+                resolveMedia = resolve,
+                resolveVoice = resolve,
+            ) as EventGate.Admission.Proceed
+            assertEquals(1, resolverCalls)
+            assertNull(admission.event.mediaPath)
+        }
     }
 }

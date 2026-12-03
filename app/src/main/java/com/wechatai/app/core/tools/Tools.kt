@@ -47,16 +47,15 @@ interface AgentTool {
 
 class MemorySearchTool : AgentTool {
     override val name = "memory_search"
-    override val description = "检索你与该联系人（或全局）相关的长期记忆"
-    override val argsHint = "{\"query\":\"关键词\",\"scope\":\"current|global\"}"
+    override val description = "检索当前会话相关的长期记忆"
+    override val argsHint = "{\"query\":\"关键词\"}"
     override fun run(ctx: ToolContext, args: JSONObject): ToolResult {
         val query = args.optString("query", "").trim()
         if (query.isEmpty()) return ToolResult.error("query 不能为空")
-        val global = args.optString("scope", "current") == "global"
         val list = MemoryRetrieval.retrieve(
             ctx.store,
-            if (global) null else ctx.contactId,
-            query,
+            contactId = ctx.talker,
+            query = query,
             topK = 8,
             now = ctx.now,
         )

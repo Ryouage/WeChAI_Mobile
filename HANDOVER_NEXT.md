@@ -42,15 +42,27 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 1. **时间戳单位无防御** → 新增 `normalizeTimestampMs`（<1e11 视为秒 ×1000），在 `BridgeJson.parseEvent` 的 message/history 统一归一化。否则秒/毫秒混用会让 `recentMessages` 排序错乱、`mergeHistory` 的 `<2000` 去重失效。
 2. **`mergeHistory` 当前消息去重不可靠** → 原实现 `removeAll{... out.indexOf(it) > out.size-3}` 在遍历中改集合且条件脆弱；主流程「先落库再读 recentMessages」使 stored 必含当前消息 → 当前消息同时进 history 与末尾，模型看到重复一轮。改为 `isCurrentMessage()`（优先 msgId 判等，退化到「同文本 + <2s」），双源过滤。
 
-**基线**：App 单测 **315/315**、插件 harness **98/98**（本轮之前是 307/96）。
+**基线**：App 单测 **315/315**、插件 harness **98/98**（本轮之前是 307/96）。**2026-12-03 审查修复后为 319/113（见 §5）。**
 
 ### 4. 已核实但**未改代码**的观察（留给下一轮判断）
 
-- **AI↔AI 循环风险真实存在**：`isSend` 只挡「本机发出的消息」，A 的 AI 回复对 B 是「别人发来的」→ 若两边都开 AI 且白名单互相包含，会无限对话，`rate_limit=60` 只降速不停。**代码里没有任何熔断**。当前配置安全仅因主账号 `paused=true` + 插件 `enabled=false`（双重关闭）。
+- **AI↔AI 循环风险真实存在**：`isSend` 只挡「本机发出的消息」，A 的 AI 回复对 B 是「别人发来的」→ 若两边都开 AI 且白名单互相包含，会无限对话，`rate_limit=60` 只降速不停。**代码里没有任何熔断**。当前配置安全仅因主账号 `paused=true` + 插件 `enabled=false`（双重关闭）。**修复批次 2 进行中（见 §5 尾）。**
 - **桥接服务可能静默不启动**：强制停止/重启 App 后出现过「App 进程在、18766 无监听」。插件端只报 `ECONNREFUSED`，消息静默丢弃。用户明确表示**本轮不修**。
 - **人格 vs 记忆强度失衡**：`basePersona` 为空时人格完全由模型自我叙事主导（`takeLast` 追加式自我强化）；`consolidationEveryMessages=99` 导致记忆几乎不积累，而 `reflectionEveryTurns=2` 让反思每 2 轮跑一次 → **性格在漂、记性不好**。
 - **提示词尾部截断风险**：`truncateToBudget` 从尾部截断，被截掉的恰是「不要提自己是 AI」禁令与时间。记忆+摘要填满时（约 5100+ 字）加工具说明易贴近 `maxPromptChars=8000`。
 - **`agentName` 没有 UI 入口**（`grep ui/ agentName` 为空），只能改代码或走 debug 接口；但**人格提示词里写名字会覆盖它**（实测模型答「阿蓝」，因 `PromptBuilder.kt:69` 标注「优先级高于上面的自我叙事」）。改名需同时清该会话历史，否则旧名从历史里复活。
+
+### 5. 代码审查 P1 修复（2026-12-03，本轮）
+
+依据 `reports/code-review-20261203.md`，修复三项 P1「发布门槛」，**已提交**（修复批次 1）：
+
+1. **P1-N1 语音跨会话错配**（插件 **1.4.3**，build 20261203a）：删除「全库扫最近 60 秒 .amr」的危险回退（可能把**其他会话的私密语音**上传转写）。现在只接受 bufid 精确推导的 voice2 路径，且多账号目录出现同名文件（歧义）时也拒绝，回落 `[语音]` 占位、不带 `voice_b64`。
+   - **⚠️ 副作用（已知、用户已确认接受）**：真机语音 content 实测不含 XML（rawLen=4）→ bufid 拿不到 → **真机 ASR 暂时失效**（只有占位）。harness 113/113 是仿真注入 XML 的精确路径，不代表真机可用。
+   - **留给下个对话的任务**：写真机探针（收到语音时把 `msgInfoBean` 可用方法/返回值 dump 到 plugin.log），确认 WA 是否有 `getVoiceMsg()`/bufid 访问器（类比图片的 `getImageMsg().getMd5()`）；有则接入精确归属恢复 ASR，没有再评估「当前账号目录+短窗口+唯一文件」的收紧回退（审查报告 P1-N1 建议方向）。**不要直接恢复旧的全局最近文件回退。**
+2. **P1-N2 桥接 media_path 信任边界**（App）：`BridgeJson` 不再采信事件里的 `media_path`（保持协议 v1 解析兼容）；`EventGate` 强制先置 null 再只接受 App 解析器产物；新增 `MediaCache.readableFile()`（realPath + 目录包含校验），视觉/ASR/历史重识别/重发四条读取路径全部过闸，**旧 DB 脏路径也被拦**。
+3. **P1-N4 全局记忆检索**（App）：`memory_search` 工具服务端固定 `contactId=ctx.talker`，忽略模型传的 `scope:global`；显式共享记忆（contactId=null）仍可查；操作者/debug 入口不变。
+
+**验证**：App 单测 **319/319**（+4，本机独立强制重跑确认）、插件 harness **113/113**（+15 语音归属断言）。**dist 未重打包**（zip 仍是 1.4.2；真机部署 1.4.3 需 `build_plugin.py` + 整目录重推 + **恢复 config.prop** + 重启微信）。剩余 P1（N3 MediaCodec 资源释放、R1 双账号互回熔断）为修复批次 2，进行中。
 
 ---
 
@@ -310,7 +322,7 @@ App(com.wechatai.app, FGS 常驻)
 - adb 已加入 PATH；目标设备序列号 `8d70e509`（USB；**设备有锁屏密码，真机操作前确认已解锁**）
 - 目标机：OnePlus PJZ110 / Android 17 (SDK 37) / KernelSU + Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7.r1499.4dcd678
 - App 包名：`com.wechatai.app`；**App 1.8.1（versionCode 31，targetSdk 34，minSdk 26，debug；DB v2）**；**同时装在 user0 与 user999**
-- 插件目录：`/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`；**插件 1.4.1**（语音 ASR：voice 分流/转码上报/回退定位；**注意：整目录重推后 config.prop 会丢——重推后必须恢复 config.prop（含 bridge token），本轮已踩坑**）
+- 插件目录：`/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`；**源码插件 1.4.3**（build 20261203a：语音只按 bufid 精确定位、删除全局最近文件回退 → **真机 ASR 暂时失效，见 §0.0-5**；设备上尚未部署，dist zip 仍是 1.4.2；**注意：整目录重推后 config.prop 会丢——重推后必须恢复 config.prop（含 bridge token），历史已踩坑**）
 - 交付物与 sha256：
   - `dist/WeChatAI-App-1.8.1-debug.apk` = `d5961b0cd5cc78485065babd958c531de0b69476651376d311cc2178db22b914`（当前交付，2026-11-29 语音 ASR + 多用户适配 + 当前消息重复修复）
   - `dist/WeChatAI-App-1.7.12-debug.apk` = `8ad1ab951b7169995b6c4e3278e59ddf2b7961a4a1143ccf056ac0a191ab665b`（上一交付，保留）

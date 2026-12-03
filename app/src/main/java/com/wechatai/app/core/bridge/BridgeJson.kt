@@ -47,7 +47,8 @@ object BridgeJson {
             }
         }
         if (text.isBlank()) throw BadRequest("text required")
-        val mediaPath = message.optString("media_path", "").trim().ifEmpty { null }
+        // 协议 v1 仍接受可选 media_path，但桥接端提供的路径不能用于本地读文件。
+        message.optString("media_path", "")
         // Phase B1：插件可选上报的图片载荷（缺失/空白视为 null；超长按协议上限丢弃）
         val imageMd5 = message.optString("image_md5", "").trim().ifEmpty { null }?.takeIf { it.length <= 128 }
         val imageUrl = message.optString("image_url", "").trim().ifEmpty { null }?.takeIf { it.length <= 4096 }
@@ -93,7 +94,6 @@ object BridgeJson {
             memberCount = extra?.optInt("member_count", 0) ?: 0,
             loginWxid = if (host != null && host.has("login_wxid")) host.optString("login_wxid") else null,
             msgType = msgType,
-            mediaPath = mediaPath,
             imageMd5 = imageMd5,
             imageUrl = imageUrl,
             imageKey = imageKey,

@@ -8,12 +8,14 @@ import com.wechatai.app.core.agent.VisionOutcome
 
 import com.wechatai.app.core.config.AgentConfig
 import com.wechatai.app.core.config.AppSettings
+import com.wechatai.app.core.config.AsrConfig
 import com.wechatai.app.core.config.ProviderConfig
 import com.wechatai.app.core.config.ToolPermissions
 import com.wechatai.app.core.config.VisionConfig
 import com.wechatai.app.core.media.CachedMedia
 import com.wechatai.app.core.media.DetailedImageDescriber
 import com.wechatai.app.core.media.ImageDescriber
+import com.wechatai.app.core.media.MediaCache
 import com.wechatai.app.core.media.VisionDescCache
 import com.wechatai.app.core.media.VisionDescResult
 import com.wechatai.app.core.media.VisionDescStore
@@ -31,13 +33,23 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.Base64
 
 class AgentEngineTest {
+
+    @get:Rule val temp = TemporaryFolder()
+    private val mediaDir by lazy { temp.newFolder("media") }
+    private val mediaCache by lazy { MediaCache(mediaDir) }
+    private val fixtureImagePath by lazy {
+        val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+        requireNotNull(mediaCache.storeBytes(jpeg, "test_image")).path
+    }
 
     private fun settings(
         provider: ProviderConfig = ProviderConfig(
@@ -118,6 +130,41 @@ class AgentEngineTest {
     }
 
     @Test
+    fun memorySearchCannotWidenGroupConversationToGlobal() {
+        val store = InMemoryAgentStore()
+        val current = event("回忆这件事").copy(talker = "group@chatroom", isGroup = true, isAtMe = true)
+        val now = 1_700_000_100_000L
+        store.insertMemory(MemoryItem(contactId = current.talker, text = "group fact", createdAt = now))
+        store.insertMemory(MemoryItem(contactId = current.sender, text = "sender private fact", createdAt = now))
+        store.insertMemory(MemoryItem(contactId = "wxid_other", text = "other private fact", createdAt = now))
+        store.insertMemory(MemoryItem(contactId = null, text = "shared fact", createdAt = now))
+        val transport = ScriptedTransport()
+        var step = 0
+        transport.responder = ScriptedTransport.Responder { _, _ ->
+            if (step++ == 0) {
+                ScriptedTransport.openAiText(
+                    """{"type":"tool","tool":"memory_search","args":{"query":"fact","scope":"global","contactId":"wxid_other"}}"""
+                )
+            } else {
+                ScriptedTransport.openAiText("""{"type":"reply","text":"想起来了。"}""")
+            }
+        }
+        val engine = AgentEngine(store, Clock { now }, transport)
+        val reply = engine.handleEvent(current, settings())
+
+        assertEquals("reply", reply.action)
+        assertTrue(reply.toolCalls.single().ok)
+        val request = transport.requests.last()
+        val resultMarker = "[tool_result:memory_search]"
+        assertTrue(request.contains(resultMarker))
+        val result = request.substringAfter(resultMarker)
+        assertTrue(result.contains("group fact"))
+        assertTrue(result.contains("shared fact"))
+        assertFalse(result.contains("sender private fact"))
+        assertFalse(result.contains("other private fact"))
+    }
+
+    @Test
     fun deniedToolIsReportedAndStillReplies() {
         val store = InMemoryAgentStore()
         val transport = ScriptedTransport()
@@ -188,7 +235,7 @@ class AgentEngineTest {
         text = "[图片]",
         createTime = 1_700_000_000_000L,
         msgType = ChatEvent.MSG_TYPE_IMAGE,
-        mediaPath = "/data/local/tmp/wcai_img_test.jpg",
+        mediaPath = fixtureImagePath,
         loginWxid = "wxid_me",
     )
 
@@ -238,6 +285,7 @@ class AgentEngineTest {
         val engine = AgentEngine(
             store, Clock { 1_700_000_100_000L }, transport,
             ImageDescriber { _, _ -> "一只橘猫趴在窗台上" },
+            mediaCache = mediaCache,
         )
         val reply = engine.handleEvent(imageEvent(), visionSettings())
         assertEquals("reply", reply.action)
@@ -261,6 +309,7 @@ class AgentEngineTest {
                 called = true
                 "不应调用"
             },
+            mediaCache = mediaCache,
         )
         val reply = engine.handleEvent(imageEvent(), settings())
         assertEquals("reply", reply.action)
@@ -280,6 +329,7 @@ class AgentEngineTest {
         val engine = AgentEngine(
             store, Clock { 1_700_000_100_000L }, transport,
             ImageDescriber { _, _ -> null },
+            mediaCache = mediaCache,
         )
         val reply = engine.handleEvent(imageEvent(), visionSettings())
         assertEquals("reply", reply.action)
@@ -297,7 +347,7 @@ class AgentEngineTest {
         text = "[表情包]",
         createTime = 1_700_000_000_000L,
         msgType = ChatEvent.MSG_TYPE_EMOJI,
-        mediaPath = "/data/local/tmp/wcai_emoji_test.png",
+        mediaPath = fixtureImagePath,
         loginWxid = "wxid_me",
     )
 
@@ -315,10 +365,11 @@ class AgentEngineTest {
                 describedPath = path
                 "一只柴犬咧着嘴笑"
             },
+            mediaCache = mediaCache,
         )
         val reply = engine.handleEvent(emojiEvent(), visionSettings())
         assertEquals("reply", reply.action)
-        assertEquals("表情包也应走本地媒体路径做视觉识别", "/data/local/tmp/wcai_emoji_test.png", describedPath)
+        assertEquals("表情包也应走本地媒体路径做视觉识别", File(fixtureImagePath).toPath().toRealPath().toString(), describedPath)
         val request = transport.requests.last()
         assertTrue("表情包识别结果应进入提示词", request.contains("一只柴犬咧着嘴笑"))
         assertTrue("提示词应包含表情包说明", request.contains("表情包"))
@@ -340,6 +391,7 @@ class AgentEngineTest {
                 called = true
                 "不应调用"
             },
+            mediaCache = mediaCache,
         )
         val reply = engine.handleEvent(emojiEvent(), settings())
         assertEquals("reply", reply.action)
@@ -361,6 +413,7 @@ class AgentEngineTest {
         val engine = AgentEngine(
             store, Clock { 1_700_000_100_000L }, transport,
             ImageDescriber { _, _ -> null },
+            mediaCache = mediaCache,
         )
         val reply = engine.handleEvent(emojiEvent(), visionSettings())
         assertEquals("reply", reply.action)
@@ -376,12 +429,13 @@ class AgentEngineTest {
         transport.responder = ScriptedTransport.Responder { _, _ ->
             ScriptedTransport.openAiText("好，再发一次～")
         }
-        val f = java.nio.file.Files.createTempFile("resend-", ".png")
+        val f = Files.createTempFile(mediaDir.toPath(), "resend-", ".png")
         java.nio.file.Files.write(f, byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 0, 0, 0, 0, 0, 0, 0, 0))
         val cached = com.wechatai.app.core.media.CachedMedia(f.toAbsolutePath().toString(), "emoji", "image/png", "m1", 1L)
         val engine = AgentEngine(
             store, Clock { 1_700_000_100_000L }, transport,
             null, null, { cached },
+            mediaCache = mediaCache,
         )
         val ev = ChatEvent(
             eventId = "evt-resend-intent-" + System.nanoTime(), msgId = 3003, talker = "wxid_friend",
@@ -408,11 +462,82 @@ class AgentEngineTest {
         assertTrue(prompt.contains("output") || prompt.contains("输出格式"))
     }
 
+    @Test
+    fun liveVisionAndAsrRejectAnExternalFileAndAcceptCacheFiles() {
+        val outsideImage = temp.newFile("untrusted.jpg").apply { writeBytes(File(fixtureImagePath).readBytes()) }
+        val mp3 = byteArrayOf(0xFF.toByte(), 0xF3.toByte(), 0)
+        val outsideVoice = temp.newFile("untrusted.mp3").apply { writeBytes(mp3) }
+        val voicePath = requireNotNull(mediaCache.storeBytes(mp3, "voice")).path
+        val images = mutableListOf<String>()
+        val voices = mutableListOf<String>()
+        val store = InMemoryAgentStore()
+        val cfg = visionSettings().let {
+            it.copy(asr = AsrConfig(enabled = true, consent = true, provider = it.provider))
+        }
+        val engine = AgentEngine(
+            store = store,
+            transport = mainReplyTransport(),
+            visionDescriber = ImageDescriber { path, _ ->
+                images.add(path)
+                "图片描述"
+            },
+            asrTranscriber = { path, _ ->
+                voices.add(path)
+                "语音转写"
+            },
+            mediaCache = mediaCache,
+        )
+        val voice = event("[语音]").copy(msgId = 6201, msgType = ChatEvent.MSG_TYPE_VOICE)
+        val image = imageEvent().copy(mediaPath = outsideImage.absolutePath)
+        engine.handleEvent(image, cfg)
+        engine.handleEvent(voice.copy(mediaPath = outsideVoice.absolutePath), cfg)
+        assertTrue(images.isEmpty())
+        assertTrue(voices.isEmpty())
+        val stored = store.recentMessages(image.talker, 10).filter { !it.isSelf }
+        assertEquals(2, stored.size)
+        assertTrue(stored.all { it.mediaPath == null })
+
+        engine.handleEvent(imageEvent(), cfg)
+        engine.handleEvent(voice.copy(eventId = "cache-voice", mediaPath = voicePath), cfg)
+        assertEquals(File(fixtureImagePath).toPath().toRealPath().toString(), images.single())
+        assertEquals(File(voicePath).toPath().toRealPath().toString(), voices.single())
+    }
+
+    @Test
+    fun legacyReanalyzeAndResendRejectPathsOutsideMediaCache() {
+        val sibling = temp.newFolder("media-other")
+        val outside = File(sibling, "legacy.jpg").apply { writeBytes(File(fixtureImagePath).readBytes()) }
+        val traversal = File(mediaDir, "../media-other/legacy.jpg").path
+        val store = InMemoryAgentStore()
+        store.appendMessages(listOf(
+            storedMediaMsg(6301, outside.absolutePath, null),
+            storedMediaMsg(6302, traversal, null),
+            storedMediaMsg(6303, fixtureImagePath, null),
+        ))
+        val describer = FakeDetailedDescriber(VisionDescResult("缓存文件", 1L))
+        val engine = AgentEngine(
+            store = store,
+            transport = mainReplyTransport(),
+            visionDescriber = describer,
+            lastMediaProvider = { CachedMedia(path = traversal, kind = "image", mime = "image/jpeg") },
+            mediaCache = mediaCache,
+        )
+
+        val report = engine.reanalyzeMedia(null, 10, visionSettings(), force = true)
+        assertEquals(3, report.scanned)
+        assertEquals(2, report.missing)
+        assertEquals(1, report.processed)
+        assertEquals(1, describer.calls)
+        val reply = engine.handleEvent(event("把刚才那张图再发一遍"), settings())
+        assertEquals("reply", reply.action)
+        assertTrue(reply.media.isEmpty())
+    }
+
     // ---------- Phase C3：AI 主动发图/表情（重发最近媒体） ----------
 
     /** 生成一个小的临时 JPEG 文件并返回 CachedMedia（调用方负责在 finally 中删除文件） */
     private fun tempCachedMedia(bytes: ByteArray, kind: String = "image", md5: String = "md5-test"): Pair<CachedMedia, File> {
-        val temp = Files.createTempFile("wcai_resend_", ".jpg")
+        val temp = Files.createTempFile(mediaDir.toPath(), "wcai_resend_", ".jpg")
         Files.write(temp, bytes)
         val file = temp.toFile()
         val cached = CachedMedia(path = file.absolutePath, kind = kind, mime = "image/jpeg", md5 = md5, at = 1_700_000_000_000L)
@@ -429,7 +554,7 @@ class AgentEngineTest {
             transport.responder = ScriptedTransport.Responder { _, _ ->
                 ScriptedTransport.openAiText("{\"type\":\"reply\",\"text\":\"好，再发一次～\",\"resend_last_media\":true}")
             }
-            val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, transport, lastMediaProvider = { cached })
+            val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, transport, lastMediaProvider = { cached }, mediaCache = mediaCache)
             val reply = engine.handleEvent(event("把刚才那张图再发一遍"), settings())
             assertEquals("reply", reply.action)
             assertEquals(1, reply.media.size)
@@ -466,7 +591,7 @@ class AgentEngineTest {
             ScriptedTransport.openAiText("{\"type\":\"reply\",\"text\":\"好，再发一次～\",\"resend_last_media\":true}")
         }
         val missing = CachedMedia(
-            path = File(System.getProperty("java.io.tmpdir"), "wcai_missing_" + System.nanoTime() + ".jpg").absolutePath,
+            path = File(mediaDir, "wcai_missing_" + System.nanoTime() + ".jpg").absolutePath,
             kind = "emoji",
             mime = "image/png",
             md5 = "",
@@ -476,6 +601,7 @@ class AgentEngineTest {
             store, Clock { 1_700_000_100_000L }, transport,
             logger = { msg -> if (msg.contains("重发媒体失败")) loggedFailure = true },
             lastMediaProvider = { missing },
+            mediaCache = mediaCache,
         )
         val reply = engine.handleEvent(event("再发一遍那个表情"), settings())
         assertEquals("reply", reply.action)
@@ -493,7 +619,7 @@ class AgentEngineTest {
             transport.responder = ScriptedTransport.Responder { _, _ ->
                 ScriptedTransport.openAiText("{\"type\":\"reply\",\"text\":\"哈哈好的\"}")
             }
-            val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, transport, lastMediaProvider = { cached })
+            val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, transport, lastMediaProvider = { cached }, mediaCache = mediaCache)
             val reply = engine.handleEvent(event("在吗"), settings())
             assertEquals("reply", reply.action)
             assertTrue("普通回复绝不自带媒体", reply.media.isEmpty())
@@ -569,6 +695,7 @@ class AgentEngineTest {
             visionDescriber = describer,
             visionCache = cache,
             visionStats = { outcomes.add(it) },
+            mediaCache = mediaCache,
         )
         val reply = engine.handleEvent(imageEventWithMd5("abc123abc123"), visionSettings())
         assertEquals("reply", reply.action)
@@ -590,6 +717,7 @@ class AgentEngineTest {
             visionDescriber = describer,
             visionCache = cache,
             visionStats = { outcomes.add(it) },
+            mediaCache = mediaCache,
         )
         val md5 = "f62beb4ca19a5f9ed696592951707aa5"
         engine.handleEvent(imageEventWithMd5(md5), visionSettings())
@@ -614,6 +742,7 @@ class AgentEngineTest {
             visionDescriber = describer,
             visionCache = cache,
             visionStats = { outcomes.add(it) },
+            mediaCache = mediaCache,
         )
         val md5 = "0123456789abcdef0123456789abcdef"
         engine.handleEvent(imageEventWithMd5(md5), visionSettings())
@@ -633,6 +762,7 @@ class AgentEngineTest {
         val engine = AgentEngine(
             store = store, clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
             visionDescriber = describer, visionCache = cache,
+            mediaCache = mediaCache,
         )
         val changed = visionSettings()
         val changedVision = changed.vision.copy(provider = changed.vision.provider.copy(model = "vl2"))
@@ -652,7 +782,7 @@ class AgentEngineTest {
             0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
             0xFF.toByte(), 0xD9.toByte(),
         )
-        val temp = Files.createTempFile("vision-hash-", ".jpg")
+        val temp = Files.createTempFile(mediaDir.toPath(), "vision-hash-", ".jpg")
         Files.write(temp, bytes)
         try {
             val store = InMemoryAgentStore()
@@ -663,6 +793,7 @@ class AgentEngineTest {
                 store = store, clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
                 visionDescriber = describer, visionCache = cache,
                 visionStats = { outcomes.add(it) },
+                mediaCache = mediaCache,
             )
             val ev = imageEvent().copy(
                 eventId = "evt-filehash-" + System.nanoTime(),
@@ -696,6 +827,7 @@ class AgentEngineTest {
         val engine = AgentEngine(
             store = store, clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
             visionDescriber = legacy, visionCache = cache,
+            mediaCache = mediaCache,
         )
         val md5 = "11112222333344445555666677778888"
         engine.handleEvent(imageEventWithMd5(md5), visionSettings())
@@ -733,7 +865,7 @@ class AgentEngineTest {
             0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
             0xFF.toByte(), 0xD9.toByte(),
         )
-        val f = Files.createTempFile("reanalyze-", ".jpg")
+        val f = Files.createTempFile(mediaDir.toPath(), "reanalyze-", ".jpg")
         Files.write(f, bytes)
         return f.toAbsolutePath().toString() to f.toFile()
     }
@@ -751,6 +883,7 @@ class AgentEngineTest {
             val engine = AgentEngine(
                 store = store, clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
                 visionDescriber = describer, visionCache = cache,
+                mediaCache = mediaCache,
             )
             val report = engine.reanalyzeMedia(null, 10, visionSettings())
             assertEquals(1, report.scanned)
@@ -778,6 +911,7 @@ class AgentEngineTest {
             val engine = AgentEngine(
                 store = store, clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
                 visionDescriber = describer, visionCache = cache,
+                mediaCache = mediaCache,
             )
             val first = engine.reanalyzeMedia(null, 10, visionSettings())
             assertEquals(1, first.apiCalls)
@@ -807,6 +941,7 @@ class AgentEngineTest {
             val engine = AgentEngine(
                 store = store, clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
                 visionDescriber = describer, visionCache = cache,
+                mediaCache = mediaCache,
             )
             val forced = engine.reanalyzeMedia(null, 10, visionSettings(), force = true)
             assertEquals("force=true 应绕过缓存", 1, forced.apiCalls)
@@ -825,12 +960,13 @@ class AgentEngineTest {
     fun reanalyzeMediaSkipsMissingFile() {
         val store = InMemoryAgentStore()
         val cache = visionCacheOf(store)
-        val missingPath = File(System.getProperty("java.io.tmpdir"), "wcai_missing_" + System.nanoTime() + ".jpg").absolutePath
+        val missingPath = File(mediaDir, "wcai_missing_" + System.nanoTime() + ".jpg").absolutePath
         store.appendMessages(listOf(storedMediaMsg(8004, missingPath, "missingmissingmissingmissing1234")))
         val describer = FakeDetailedDescriber(VisionDescResult("不应调用", 1L))
         val engine = AgentEngine(
             store = store, clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
             visionDescriber = describer, visionCache = cache,
+            mediaCache = mediaCache,
         )
         val report = engine.reanalyzeMedia(null, 10, visionSettings())
         assertEquals(1, report.scanned)
@@ -857,6 +993,7 @@ class AgentEngineTest {
             val engine = AgentEngine(
                 store = store, clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
                 visionDescriber = describer, visionCache = cache,
+                mediaCache = mediaCache,
             )
             assertEquals("按 talker 过滤", 1, engine.reanalyzeMedia("wxid_a", 10, visionSettings()).scanned)
             assertEquals("limit 生效", 1, engine.reanalyzeMedia(null, 1, visionSettings()).scanned)
@@ -877,6 +1014,7 @@ class AgentEngineTest {
             val engine = AgentEngine(
                 store = store, clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
                 visionDescriber = describer, visionCache = cache,
+                mediaCache = mediaCache,
             )
             val report = engine.reanalyzeMedia(null, 10, settings())
             assertEquals(1, report.processed)
@@ -950,6 +1088,7 @@ class AgentEngineTest {
         val engine = AgentEngine(
             store = InMemoryAgentStore(), clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
             visionDescriber = describer, visionCache = rec.cache,
+            mediaCache = mediaCache,
         )
         val (path, file) = tempJpegFile()
         try {
@@ -984,6 +1123,7 @@ class AgentEngineTest {
         val engine = AgentEngine(
             store = store, clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
             visionDescriber = describer, visionCache = cache,
+            mediaCache = mediaCache,
         )
         // 大写 + 首尾空白：应归一化为小写后作为 key
         engine.handleEvent(imageEventWithMd5("  ABCDEF12ABCDEF12  "), visionSettings())
@@ -1001,8 +1141,9 @@ class AgentEngineTest {
         val engine = AgentEngine(
             store = InMemoryAgentStore(), clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
             visionDescriber = describer, visionCache = rec.cache,
+            mediaCache = mediaCache,
         )
-        val big = Files.createTempFile("wcai-big-", ".jpg")
+        val big = Files.createTempFile(mediaDir.toPath(), "wcai-big-", ".jpg")
         try {
             val chunk = ByteArray(1 shl 20) // 1MB
             Files.newOutputStream(big).use { out ->
@@ -1032,6 +1173,7 @@ class AgentEngineTest {
         val engine = AgentEngine(
             store = InMemoryAgentStore(), clock = Clock { 1_700_000_100_000L }, transport = mainReplyTransport(),
             visionDescriber = FakeDetailedDescriber(VisionDescResult("非hex描述", 1L)), visionCache = rec.cache,
+            mediaCache = mediaCache,
         )
         engine.handleEvent(imageEventWithMd5("zzzz-not-hex-key"), visionSettings())
         assertTrue("长度合规的非 hex 串仍作为 key（现状语义）", rec.puts.any { it == "vision_desc_zzzz-not-hex-key" })
