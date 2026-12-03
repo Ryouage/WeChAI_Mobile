@@ -124,9 +124,9 @@ class AppContainer(val context: Context) {
         visionStats = { outcome -> onVisionOutcome(outcome) },
         // 语音 ASR（2026-11-29）：AsrClient 适配（读落盘 mp3 → MediaCodec 解码转 WAV → 上传；
         // 实测 SiliconFlow 对 WA silkToMp3 产出的低采样率 mp3 服务端解码 500，WAV 正常）
-        asrTranscriber = { mp3Path, provider ->
+        asrTranscriber = { mp3Path, provider, maxSeconds ->
             try {
-                val wav = com.wechatai.app.core.media.VoiceWav.decodeMp3ToWav(File(mp3Path))
+                val wav = com.wechatai.app.core.media.VoiceWav.decodeMp3ToWav(File(mp3Path), maxSeconds)
                 if (wav == null) {
                     log("WARN", "ASR wav 转换失败: " + mp3Path)
                     null

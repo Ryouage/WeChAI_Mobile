@@ -42,11 +42,11 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 1. **时间戳单位无防御** → 新增 `normalizeTimestampMs`（<1e11 视为秒 ×1000），在 `BridgeJson.parseEvent` 的 message/history 统一归一化。否则秒/毫秒混用会让 `recentMessages` 排序错乱、`mergeHistory` 的 `<2000` 去重失效。
 2. **`mergeHistory` 当前消息去重不可靠** → 原实现 `removeAll{... out.indexOf(it) > out.size-3}` 在遍历中改集合且条件脆弱；主流程「先落库再读 recentMessages」使 stored 必含当前消息 → 当前消息同时进 history 与末尾，模型看到重复一轮。改为 `isCurrentMessage()`（优先 msgId 判等，退化到「同文本 + <2s」），双源过滤。
 
-**基线**：App 单测 **315/315**、插件 harness **98/98**（本轮之前是 307/96）。**2026-12-03 审查修复后为 319/113（见 §5）。**
+**基线**：App 单测 **315/315**、插件 harness **98/98**（本轮之前是 307/96）。**2026-12-03/04 审查修复后为 322/113（见 §5）。**
 
 ### 4. 已核实但**未改代码**的观察（留给下一轮判断）
 
-- **AI↔AI 循环风险真实存在**：`isSend` 只挡「本机发出的消息」，A 的 AI 回复对 B 是「别人发来的」→ 若两边都开 AI 且白名单互相包含，会无限对话，`rate_limit=60` 只降速不停。**代码里没有任何熔断**。当前配置安全仅因主账号 `paused=true` + 插件 `enabled=false`（双重关闭）。**修复批次 2 进行中（见 §5 尾）。**
+- **AI↔AI 循环风险真实存在**：`isSend` 只挡「本机发出的消息」，A 的 AI 回复对 B 是「别人发来的」→ 若两边都开 AI 且白名单互相包含，会无限对话，`rate_limit=60` 只降速不停。**代码里没有任何熔断**（2026-12-04 用户明确决定本轮不修，见 §0.0-5 第 5 条）。当前配置安全仅因主账号 `paused=true` + 插件 `enabled=false`（双重关闭）。**修复批次 2 进行中（见 §5 尾）。**
 - **桥接服务可能静默不启动**：强制停止/重启 App 后出现过「App 进程在、18766 无监听」。插件端只报 `ECONNREFUSED`，消息静默丢弃。用户明确表示**本轮不修**。
 - **人格 vs 记忆强度失衡**：`basePersona` 为空时人格完全由模型自我叙事主导（`takeLast` 追加式自我强化）；`consolidationEveryMessages=99` 导致记忆几乎不积累，而 `reflectionEveryTurns=2` 让反思每 2 轮跑一次 → **性格在漂、记性不好**。
 - **提示词尾部截断风险**：`truncateToBudget` 从尾部截断，被截掉的恰是「不要提自己是 AI」禁令与时间。记忆+摘要填满时（约 5100+ 字）加工具说明易贴近 `maxPromptChars=8000`。
@@ -62,7 +62,13 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 2. **P1-N2 桥接 media_path 信任边界**（App）：`BridgeJson` 不再采信事件里的 `media_path`（保持协议 v1 解析兼容）；`EventGate` 强制先置 null 再只接受 App 解析器产物；新增 `MediaCache.readableFile()`（realPath + 目录包含校验），视觉/ASR/历史重识别/重发四条读取路径全部过闸，**旧 DB 脏路径也被拦**。
 3. **P1-N4 全局记忆检索**（App）：`memory_search` 工具服务端固定 `contactId=ctx.talker`，忽略模型传的 `scope:global`；显式共享记忆（contactId=null）仍可查；操作者/debug 入口不变。
 
-**验证**：App 单测 **319/319**（+4，本机独立强制重跑确认）、插件 harness **113/113**（+15 语音归属断言）。**dist 未重打包**（zip 仍是 1.4.2；真机部署 1.4.3 需 `build_plugin.py` + 整目录重推 + **恢复 config.prop** + 重启微信）。剩余 P1（N3 MediaCodec 资源释放、R1 双账号互回熔断）为修复批次 2，进行中。
+**验证**：App 单测 **319/319**（+4，本机独立强制重跑确认）、插件 harness **113/113**（+15 语音归属断言）。**dist 未重打包**（zip 仍是 1.4.2；真机部署 1.4.3 需 `build_plugin.py` + 整目录重推 + **恢复 config.prop** + 重启微信）。
+
+**修复批次 2（2026-12-04，已提交）**：
+4. **P1-N3 VoiceWav MediaCodec 加固**（App-only，插件零改动）：`VoiceWav.decodeMp3ToPcm` 重写——① codec/HandlerThread/extractor 统一由 `finally` 按序释放（closed 置位 → stop → release → quitSafely + 限时 join 2s → extractor.release），configure/start 抛错不再泄漏 codec 与回调线程；② 单一单调总期限（`System.nanoTime`，默认 20s；`decodeMp3ToWav` 多解码器回退**共享同一期限**，且超期不再尝试下一个）；③ **只有收到 EOS 才算成功**——旧实现超时后把截断的部分 PCM 当成功上传，现在超时判定失败回落占位；④ 新增输出校验：实际 PCM 编码必须 16-bit（`KEY_PCM_ENCODING`，WAV 头固定 PCM16）、采样率/声道合法、PCM 块对齐；⑤ 解码输出字节预算 = min(maxSeconds 换算, 32MB 硬上限)，`onOutputFormatChanged` 时按新采样率/声道重算，超限立即失败——旧实现解码后累计字节无上限。`AsrTranscriber.transcribe` 增加 `maxSeconds` 参数（引擎从 `settings.asr.maxSeconds` 透传）。新增 `VoiceWavTest` 3 项（pcmToWav 头字段/双声道块对齐/空 PCM；MediaCodec 路径需 instrumented 测试，**尚未覆盖**，见审查报告测试缺口第 2 条）。
+5. **P1-R1 双账号互回熔断——用户明确决定本轮不做**（2026-12-04）。当前防线仍是操作措施：主账号 `paused=true` + 插件 `enabled=false` 双重关闭。**红线：不要在两侧同时开启 AI 且白名单互相包含**（会无限对话，代码里无熔断）。若未来要做，方案见 `reports/code-review-20261203.md` §3 P1-R1（真实送信前按对端消耗有限额度 N=3、持久化、人工复位）。
+
+**批次 2 验证**：App 单测 **322/322**（+3 VoiceWavTest）、插件 harness **113/113**（插件零改动）。
 
 ---
 
@@ -133,7 +139,7 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 
 ### 0.1 交接速览（新会话先看这一节）
 
-- **交付状态**：Phase A / B（图片传输+视觉）/ C1（表情包语义）/ C3（AI 主动重发媒体）/ C4.1（视觉描述缓存）/ C4.3（成本/延迟统计）/ **C4.2（媒体落库 DB v2）/ C4.4（历史媒体重识别）** 全部完成并真机验证；**模型页改版（语言模型配置库 UI）已交付并真机验证（App 1.7.6，docs/06 §18/§18.1/§18.2）**；**视觉模型配置 UI 改版（合并开关 + 复用语言模型二级编辑页，任务 2）已交付并真机验证（App 1.7.7，docs/06 §18.3）**；**C2（wxgf 原图解码）经 0 号实验后暂停**；**2026-11-27 代码审查 P1/P2 修复已完成（§17.1~§17.5）+ P3-1/P3-2 插件加固（1.3.3/1.3.4，§17.13/§17.14）+ 审查遗留补齐（测试缺口 5 项 + 文档不一致 2 项 + P3-8，App 1.5.6，§17.15）**；**选项按钮排版修复（OptionButton 颜色化选中态 + effort FlowRow）已交付并真机验证（App 1.7.10，docs/06 §18.4）**；**「启用视觉」改标准开关（SwitchRow，docs/06 §18.5）已交付并真机验证（App 1.7.11）**；**按钮宽度对齐（App 1.7.12，docs/06 §18.6）**；**语音 ASR（App 1.8.0 + 插件 1.4.1，docs/06 §18.8）含真实 SiliconFlow 转写与真实语音端到端**；sha256 见 §3；自动化基线 **315/98**（§5）；**dist 已清理：仅保留 App 1.8.1（当前）/1.7.12（上一交付）/插件 1.4.2**（其余历史版本与旧插件 zip、历史提示词文档已删，git 历史可回溯）。
+- **交付状态**：Phase A / B（图片传输+视觉）/ C1（表情包语义）/ C3（AI 主动重发媒体）/ C4.1（视觉描述缓存）/ C4.3（成本/延迟统计）/ **C4.2（媒体落库 DB v2）/ C4.4（历史媒体重识别）** 全部完成并真机验证；**模型页改版（语言模型配置库 UI）已交付并真机验证（App 1.7.6，docs/06 §18/§18.1/§18.2）**；**视觉模型配置 UI 改版（合并开关 + 复用语言模型二级编辑页，任务 2）已交付并真机验证（App 1.7.7，docs/06 §18.3）**；**C2（wxgf 原图解码）经 0 号实验后暂停**；**2026-11-27 代码审查 P1/P2 修复已完成（§17.1~§17.5）+ P3-1/P3-2 插件加固（1.3.3/1.3.4，§17.13/§17.14）+ 审查遗留补齐（测试缺口 5 项 + 文档不一致 2 项 + P3-8，App 1.5.6，§17.15）**；**选项按钮排版修复（OptionButton 颜色化选中态 + effort FlowRow）已交付并真机验证（App 1.7.10，docs/06 §18.4）**；**「启用视觉」改标准开关（SwitchRow，docs/06 §18.5）已交付并真机验证（App 1.7.11）**；**按钮宽度对齐（App 1.7.12，docs/06 §18.6）**；**语音 ASR（App 1.8.0 + 插件 1.4.1，docs/06 §18.8）含真实 SiliconFlow 转写与真实语音端到端**；sha256 见 §3；自动化基线 **322/113**（§0.0-5，2026-12-03/04 审查修复后）；**dist 已清理：仅保留 App 1.8.1（当前）/1.7.12（上一交付）/插件 1.4.2**（其余历史版本与旧插件 zip、历史提示词文档已删，git 历史可回溯；**注意源码插件已是 1.4.3，dist zip 尚未重打包**）。
 - **下一阶段任务**：UI 与操作逻辑的修改与完善（进行中：任务 1 模型页改版已交付；任务 2 视觉模型配置 UI 改版已交付）；剩余方向 = 语音 ASR、文件文本提取（§7.2 第 3/4 条）；C2 若要做需先设计「原图回补」机制（插件后续事件/idle tick 发现原图→可选补充事件→App 静默升级缓存），否则保持暂停；**release 打包暂缓（用户明确）**。
 - **设备与环境现状（2026-12-03 实测）**：设备 `8d70e509` 在线、**未锁屏**（`screencap`/`input tap` 可直接操作）。**两个 user 都已装 App 1.8.1**：
   - **user0（主账号 wxid_43xuohs6jj0t22）**：桥接 `18765`；**当前 App 进程未运行 + 插件 `wcai_enabled=false`**（双重关闭，用户明确要求保持）→ 主账号目前**不回复**，这是预期状态。
@@ -142,7 +148,7 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
   - **⚠️ 事故教训（不可重犯）**：`/v1/debug/settings` 是**整体替换语义**，回写取值源必须用 `run-as` 读 shared_prefs **原始 XML**，绝不能用 `/v1/debug/state` 的掩码输出（掩码字面量会覆盖真实 Key/token）。Python 处理设备 XML 用 `sys.stdin.buffer` 显式 UTF-8 解码（`python -I` 忽略 `PYTHONIOENCODING`，GBK 会写花中文）。root 直改 App 私有 DB 后必须把属主改回对应 uid（user0 `u0_a181` / user999 `u999_a181`）**并且** `rm -f wechatai.db-wal/-shm`，否则旧 WAL 会覆盖写入。
   - **强制停止 App 后桥接可能不自动拉起**：界面会显示「桥接服务：未启动」、端口无监听。恢复方式 = 再 `am force-stop` 后重新 `am start`。插件 trace 默认关闭；PC 上的 Mock/mock 端口映射随会话结束已清理，新会话需自行启动。
 - **红线**：① 已交付的 B1/B2/C1/C3/C4.1/C4.3/C4.2/C4.4 不重做；② 插件禁止调 WA `downloadImg`、禁止新增线程/定时器，改插件必须升 version+改 main.java+重推+重启微信（语音 ASR 起插件 1.4.x，voice_b64/voice_ms 为可选字段）；③ `Http.java` 大响应分块读取不得回退逐字符读；④ 协议新增字段必须可选、protocol 保持 1、文本链路不回归（C4 系列未新增协议字段）；⑤ 任何 Key/token 不落仓库/文档/日志/截图/提交；⑥ C4 缓存/DB 约束：只缓存成功且非空描述、失败不缓存、换 provider/model/BaseURL 必须失效、统计只放内存；DB 当前为 **v2**（v1→v2 只 ADD COLUMN，禁止破坏性回退；`onDowngrade` 保留数据）；媒体**字节不落库**（messages 只存 msg_type/media_path/media_md5）。
-- **第一小时建议顺序**：读本文 → `git status` / 基线 **315/98** → 恢复环境（adb forward + 取 token + `/v1/ping`；**注意现在有两套实例：18765=user0、18766=user999**）→ 输出「阅读清单+计划+风险」等用户确认 → 按 §7.2 或用户指定任务推进。
+- **第一小时建议顺序**：读本文 → `git status` / 基线 **322/113** → 恢复环境（adb forward + 取 token + `/v1/ping`；**注意现在有两套实例：18765=user0、18766=user999**）→ 输出「阅读清单+计划+风险」等用户确认 → 按 §7.2 或用户指定任务推进。
 
 ---
 

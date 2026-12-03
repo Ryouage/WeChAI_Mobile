@@ -481,8 +481,10 @@ class AgentEngineTest {
                 images.add(path)
                 "图片描述"
             },
-            asrTranscriber = { path, _ ->
+            asrTranscriber = { path, _, maxSeconds ->
                 voices.add(path)
+                // P1-N3：引擎把 ASR 配置的 maxSeconds 透传给解码预算
+                assertEquals(cfg.asr.maxSeconds.coerceIn(1, 600), maxSeconds)
                 "语音转写"
             },
             mediaCache = mediaCache,

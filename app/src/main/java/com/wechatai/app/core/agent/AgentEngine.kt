@@ -95,9 +95,9 @@ data class MediaReanalysisReport(
     val items: List<MediaReanalysisItem> = emptyList(),
 )
 
-/** 语音 ASR 转写器接口（2026-11-29）：读 mp3 文件 → 返回转写文本；实现见 AppContainer 注入 AsrClient 适配 */
+/** 语音 ASR 转写器接口（2026-11-29）：读 mp3 文件 → 返回转写文本；实现见 AppContainer 注入 AsrClient 适配。maxSeconds 为 ASR 配置的单条语音上限（供解码 PCM 预算）。 */
 fun interface AsrTranscriber {
-    fun transcribe(mp3Path: String, provider: com.wechatai.app.core.config.ProviderConfig): String?
+    fun transcribe(mp3Path: String, provider: com.wechatai.app.core.config.ProviderConfig, maxSeconds: Int): String?
 }
 
 class AgentEngine(
@@ -558,7 +558,7 @@ class AgentEngine(
         }
         val t0 = System.currentTimeMillis()
         val transcript = try {
-            transcriber.transcribe(file.path, settings.asr.provider)
+            transcriber.transcribe(file.path, settings.asr.provider, maxSec)
         } catch (t: Throwable) {
             null
         }

@@ -134,3 +134,60 @@ class AsrConfigTest {
         assertEquals(120, back.maxSeconds)
     }
 }
+
+/**
+ * VoiceWav.pcmToWav 单测（P1-N3，2026-12-04）：纯 JVM 可测部分——WAV/RIFF 头正确性与块对齐。
+ * MediaCodec 解码路径（decodeMp3ToPcm）仅真机/模拟器可用，需 instrumented 测试覆盖（见交接文档）。
+ */
+class VoiceWavTest {
+
+    private fun readI32(b: ByteArray, off: Int): Int =
+        (b[off].toInt() and 0xFF) or ((b[off + 1].toInt() and 0xFF) shl 8) or
+            ((b[off + 2].toInt() and 0xFF) shl 16) or ((b[off + 3].toInt() and 0xFF) shl 24)
+
+    private fun readI16(b: ByteArray, off: Int): Int =
+        (b[off].toInt() and 0xFF) or ((b[off + 1].toInt() and 0xFF) shl 8)
+
+    private fun ascii(b: ByteArray, off: Int, len: Int): String = String(b, off, len, Charsets.US_ASCII)
+
+    @Test
+    fun `pcmToWav 头字段与 PCM 载荷正确`() {
+        val pcm = ByteArray(4) { it.toByte() } // 4 字节，单声道 16-bit = 2 个样本
+        val wav = com.wechatai.app.core.media.VoiceWav.pcmToWav(pcm, 16000, 1)
+        assertEquals(44 + pcm.size, wav.size)
+        assertEquals("RIFF", ascii(wav, 0, 4))
+        assertEquals(36 + pcm.size, readI32(wav, 4))          // ChunkSize
+        assertEquals("WAVE", ascii(wav, 8, 4))
+        assertEquals("fmt ", ascii(wav, 12, 4))
+        assertEquals(16, readI32(wav, 16))                     // Subchunk1Size
+        assertEquals(1, readI16(wav, 20))                      // AudioFormat = PCM
+        assertEquals(1, readI16(wav, 22))                      // NumChannels
+        assertEquals(16000, readI32(wav, 24))                  // SampleRate
+        assertEquals(16000 * 2, readI32(wav, 28))              // ByteRate = SR*ch*2
+        assertEquals(2, readI16(wav, 32))                      // BlockAlign = ch*2
+        assertEquals(16, readI16(wav, 34))                     // BitsPerSample
+        assertEquals("data", ascii(wav, 36, 4))
+        assertEquals(pcm.size, readI32(wav, 40))               // Subchunk2Size
+        assertTrue(pcm.contentEquals(wav.copyOfRange(44, wav.size)))
+    }
+
+    @Test
+    fun `pcmToWav 双声道块对齐与字节率`() {
+        val pcm = ByteArray(8) // 立体声 16-bit = 2 帧
+        val wav = com.wechatai.app.core.media.VoiceWav.pcmToWav(pcm, 8000, 2)
+        assertEquals(2, readI16(wav, 22))                      // NumChannels=2
+        assertEquals(8000, readI32(wav, 24))
+        assertEquals(8000 * 2 * 2, readI32(wav, 28))           // ByteRate = SR*ch*2
+        assertEquals(4, readI16(wav, 32))                      // BlockAlign = ch*2 = 4
+        assertEquals(8, readI32(wav, 40))
+    }
+
+    @Test
+    fun `pcmToWav 空 PCM 仍产出合法 44 字节头`() {
+        val wav = com.wechatai.app.core.media.VoiceWav.pcmToWav(ByteArray(0), 16000, 1)
+        assertEquals(44, wav.size)
+        assertEquals("RIFF", ascii(wav, 0, 4))
+        assertEquals(36, readI32(wav, 4))
+        assertEquals(0, readI32(wav, 40))
+    }
+}
