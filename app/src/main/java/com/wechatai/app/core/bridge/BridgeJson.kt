@@ -4,6 +4,7 @@ import com.wechatai.app.core.config.PluginTriggerConfig
 import com.wechatai.app.core.model.AgentReply
 import com.wechatai.app.core.model.ChatEvent
 import com.wechatai.app.core.model.HistoryItem
+import com.wechatai.app.core.model.normalizeTimestampMs
 import com.wechatai.app.core.util.Json
 import org.json.JSONArray
 import org.json.JSONObject
@@ -69,7 +70,8 @@ object BridgeJson {
                         senderName = h.optString("sender_name", ""),
                         isSelf = h.optBoolean("is_self", false),
                         text = ht,
-                        createTime = h.optLong("create_time", 0L),
+                        // 归一化到毫秒：微信侧单位不保证（见 normalizeTimestampMs 注释）
+                        createTime = normalizeTimestampMs(h.optLong("create_time", 0L)),
                     )
                 )
             }
@@ -85,7 +87,7 @@ object BridgeJson {
             isGroup = message.optBoolean("is_group", talker.endsWith("@chatroom")),
             isAtMe = message.optBoolean("is_at_me", false),
             text = text,
-            createTime = message.optLong("create_time", 0L),
+            createTime = normalizeTimestampMs(message.optLong("create_time", 0L)),
             history = history,
             groupName = if (extra != null && extra.has("group_name")) extra.optString("group_name") else null,
             memberCount = extra?.optInt("member_count", 0) ?: 0,

@@ -9,6 +9,7 @@ import com.wechatai.app.core.memory.InMemoryAgentStore
 import com.wechatai.app.core.memory.MemoryRetrieval
 import com.wechatai.app.core.model.AgentReply
 import com.wechatai.app.core.model.MemoryItem
+import com.wechatai.app.core.model.normalizeTimestampMs
 import com.wechatai.app.core.model.PersonaEvolution
 import com.wechatai.app.core.model.PersonaState
 import com.wechatai.app.core.model.ReplyMedia
@@ -412,5 +413,53 @@ class CoreTest {
         assertNull(CachedMedia.fromJson("   "))
         assertNull(CachedMedia.fromJson("不是 json"))
         assertNull("缺 path 视为非法", CachedMedia.fromJson("{\"kind\":\"image\"}"))
+    }
+
+    // ===== 时间戳单位归一化（秒/毫秒混用会让排序与去重失效） =====
+
+    @Test
+    fun normalizeTimestampMsKeepsMilliseconds() {
+        val ms = 1_795_965_776_000L
+        assertEquals(ms, normalizeTimestampMs(ms))
+    }
+
+    @Test
+    fun normalizeTimestampMsConvertsSeconds() {
+        // 10 位秒级 → 13 位毫秒：换算后与同一时刻的毫秒值相等
+        assertEquals(1_795_965_776_000L, normalizeTimestampMs(1_795_965_776L))
+    }
+
+    @Test
+    fun normalizeTimestampMsLeavesUnknown() {
+        assertEquals(0L, normalizeTimestampMs(0L))
+        assertEquals(-1L, normalizeTimestampMs(-1L))
+    }
+
+    @Test
+    fun parseEventNormalizesSecondsToMillis() {
+        val body = """
+            {"protocol":1,"event_id":"evt-1",
+             "host":{"login_wxid":"wxid_a"},
+             "message":{"msg_id":1,"talker":"wxid_a","sender":"wxid_a","text":"你好",
+                        "create_time":1795965776},
+             "history":[{"sender":"wxid_a","text":"上一条","create_time":1795965700}],
+             "extra":{}}
+        """.trimIndent()
+        val ev = BridgeJson.parseEvent(body)
+        assertEquals("消息时间应归一化为毫秒", 1_795_965_776_000L, ev.createTime)
+        assertEquals("历史时间应归一化为毫秒", 1_795_965_700_000L, ev.history[0].createTime)
+    }
+
+    @Test
+    fun parseEventKeepsMillisUnchanged() {
+        val body = """
+            {"protocol":1,"event_id":"evt-2",
+             "host":{"login_wxid":"wxid_a"},
+             "message":{"msg_id":1,"talker":"wxid_a","sender":"wxid_a","text":"你好",
+                        "create_time":1795965776000},
+             "history":[],"extra":{}}
+        """.trimIndent()
+        val ev = BridgeJson.parseEvent(body)
+        assertEquals(1_795_965_776_000L, ev.createTime)
     }
 }

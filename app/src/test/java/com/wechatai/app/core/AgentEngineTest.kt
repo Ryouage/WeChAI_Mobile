@@ -1130,6 +1130,90 @@ class AgentEngineTest {
         }
         return sb.toString()
     }
+
+    // ===== 当前消息不得在提示词里出现两次（现象：只说了一句，模型却说「你发了两声」） =====
+
+    @Test
+    fun currentMessageAppearsOnlyOnceInPrompt() {
+        val store = InMemoryAgentStore()
+        val transport = ScriptedTransport()
+        transport.responder = ScriptedTransport.Responder { _, _ ->
+            ScriptedTransport.openAiText("{\"type\":\"reply\",\"text\":\"嗯\"}")
+        }
+        val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, transport)
+        val ev = ChatEvent(
+            eventId = "evt-once",
+            msgId = 555_001,
+            talker = "wxid_once",
+            sender = "wxid_once",
+            senderName = "测试",
+            isGroup = false,
+            isAtMe = false,
+            text = "你好",
+            createTime = 1_700_000_000_000L,
+            history = emptyList(),
+            loginWxid = "wxid_me",
+        )
+        engine.handleEvent(ev, settings())
+        val body = transport.requests.last()
+        val occurrences = Regex("你好").findAll(body).count()
+        assertEquals("当前消息在所有请求体里只应出现一次，实际 = $occurrences", 1, occurrences)
+    }
+
+    @Test
+    fun currentMessageNotDuplicatedWhenAlsoInStoredHistory() {
+        // 复现真机路径：入站消息先落库，再读 recentMessages → 当前消息会同时出现在 stored 里。
+        val store = InMemoryAgentStore()
+        store.appendMessages(
+            listOf(
+                StoredMessage(
+                    msgId = 555_002, talker = "wxid_dup", sender = "wxid_dup", senderName = "测试",
+                    isSelf = false, text = "你好", createTime = 1_700_000_000_000L, eventId = "evt-prev",
+                )
+            )
+        )
+        val transport = ScriptedTransport()
+        transport.responder = ScriptedTransport.Responder { _, _ ->
+            ScriptedTransport.openAiText("{\"type\":\"reply\",\"text\":\"嗯\"}")
+        }
+        val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, transport)
+        // 同一条消息再次进来（同 msgId 同文本，模拟重复投递/历史回灌）
+        val ev = ChatEvent(
+            eventId = "evt-dup", msgId = 555_002, talker = "wxid_dup", sender = "wxid_dup",
+            senderName = "测试", isGroup = false, isAtMe = false, text = "你好",
+            createTime = 1_700_000_000_000L, history = emptyList(), loginWxid = "wxid_me",
+        )
+        engine.handleEvent(ev, settings())
+        val body = transport.requests.last()
+        val occurrences = Regex("你好").findAll(body).count()
+        assertTrue("重复来源的当前消息也不应让提示词出现两次，实际 = $occurrences", occurrences <= 1)
+    }
+
+    @Test
+    fun secondsAndMillisTimestampsDoNotBreakHistoryOrder() {
+        val store = InMemoryAgentStore()
+        val transport = ScriptedTransport()
+        transport.responder = ScriptedTransport.Responder { _, _ ->
+            ScriptedTransport.openAiText("{\"type\":\"reply\",\"text\":\"嗯\"}")
+        }
+        val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, transport)
+        // history 混用秒级与毫秒级时间戳：归一化后仍应保持「旧→新」次序
+        val ev = ChatEvent(
+            eventId = "evt-mixed", msgId = 555_003, talker = "wxid_mixed", sender = "wxid_mixed",
+            senderName = "测试", isGroup = false, isAtMe = false, text = "现在呢",
+            createTime = 1_700_000_000_000L,
+            history = listOf(
+                HistoryItem(sender = "wxid_mixed", senderName = "测试", isSelf = false, text = "最早一句", createTime = 1_699_999_000L),
+                HistoryItem(sender = "wxid_mixed", senderName = "测试", isSelf = false, text = "稍后一句", createTime = 1_699_999_500_000L),
+            ),
+            loginWxid = "wxid_me",
+        )
+        engine.handleEvent(ev, settings())
+        val body = transport.requests.last()
+        val iOld = body.indexOf("最早一句")
+        val iNew = body.indexOf("稍后一句")
+        assertTrue("历史应按时间升序进入提示词 (iOld=$iOld, iNew=$iNew)", iOld in 0 until iNew)
+    }
 }
 
 

@@ -27,6 +27,7 @@ import com.wechatai.app.core.model.PersonaState
 import com.wechatai.app.core.model.ReplyMedia
 import com.wechatai.app.core.model.StoredMessage
 import com.wechatai.app.core.model.ToolTrace
+import com.wechatai.app.core.model.normalizeTimestampMs
 import com.wechatai.app.core.persona.PersonaEngine
 import com.wechatai.app.core.tools.MemorySaveTool
 import com.wechatai.app.core.tools.ToolContext
@@ -719,10 +720,33 @@ class AgentEngine(
         limit: Int,
         event: ChatEvent,
     ): List<StoredMessage> {
+        /**
+         * 当前消息在这里必须被排除：它已由调用方单独追加为最后一条 user 消息。
+         * 若同时留在 history 里，模型会看到同一句话出现两次（现象：用户只说了一句，
+         * 模型却说「你发了两声」）。两个来源都要过滤：
+         *  - stored：入站消息在读取 history 之前已落库，因此一定包含当前这条；
+         *  - pluginHistory：插件按 msgId 排除当前消息，但部分消息 getMsgId() 可能为 0 而漏排。
+         * 判断依据优先 msgId（可靠），退化到「相同文本 + 时间相近（<2s）」。
+         */
+        fun isCurrentMessage(msgId: Long, text: String, createTime: Long): Boolean {
+            if (event.msgId > 0L && msgId > 0L && msgId == event.msgId) return true
+            if (text != event.text) return false
+            val evTime = event.createTime
+            if (evTime <= 0L || createTime <= 0L) return false
+            return Math.abs(createTime - evTime) < 2000L
+        }
+
         val out = ArrayList<StoredMessage>()
-        out.addAll(stored)
+        for (s in stored) {
+            if (!s.isSelf && isCurrentMessage(s.msgId, s.text, normalizeTimestampMs(s.createTime))) continue
+            out.add(s)
+        }
         for (h in pluginHistory) {
-            val exists = out.any { it.text == h.text && Math.abs(it.createTime - h.createTime) < 2000 }
+            if (!h.isSelf && isCurrentMessage(0L, h.text, normalizeTimestampMs(h.createTime))) continue
+            val exists = out.any {
+                it.text == h.text &&
+                    Math.abs(normalizeTimestampMs(it.createTime) - normalizeTimestampMs(h.createTime)) < 2000
+            }
             if (!exists) {
                 out.add(
                     StoredMessage(
@@ -736,9 +760,7 @@ class AgentEngine(
                 )
             }
         }
-        // 去掉与当前消息重复的最后一条
-        out.removeAll { it.text == event.text && !it.isSelf && Math.abs(it.createTime - (if (event.createTime > 0) event.createTime else it.createTime)) < 2000 && out.indexOf(it) > out.size - 3 }
-        return out.sortedBy { it.createTime }.takeLast(limit)
+        return out.sortedBy { normalizeTimestampMs(it.createTime) }.takeLast(limit)
     }
 
     private fun bumpReplyStats(now: Long) {

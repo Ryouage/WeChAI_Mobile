@@ -1,5 +1,23 @@
 package com.wechatai.app.core.model
 
+/**
+ * 把消息时间戳统一归一到**毫秒**。
+ *
+ * 背景：App 内部（回复、记忆、统计）一律用毫秒，但插件上报的 `create_time` 来自微信，
+ * 其单位并非协议保证（实测 8.0.65 为毫秒，但也存在秒级的可能：合成事件、其它版本、其它宿主）。
+ * 一旦同一会话里混入两种单位，会造成两个真实问题：
+ *  1. `recentMessages`/`sortedBy { createTime }` 排序错乱（秒级数字恒小于毫秒级，旧消息会排到新消息之后）；
+ *  2. `mergeHistory` 的 `abs(t1 - t2) < 2000` 去重判断失效 → 当前消息同时出现在 history 与末尾，
+ *     模型会看到重复的一轮对话（表现为「我只说了一句，它却说我发了两声」）。
+ *
+ * 判据：13 位毫秒时间戳约 1e12（2001-09）起，10 位秒级约 1e9（至今 1.7e9）。
+ * 以 1e11 为界：小于该值视为秒级并 ×1000；0 或负数原样返回（表示"未知"）。
+ */
+fun normalizeTimestampMs(raw: Long): Long {
+    if (raw <= 0L) return raw
+    return if (raw < 100_000_000_000L) raw * 1000L else raw
+}
+
 /** 插件上报的一条历史消息 */
 data class HistoryItem(
     val sender: String = "",
