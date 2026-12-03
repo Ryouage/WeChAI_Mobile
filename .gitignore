@@ -14,8 +14,8 @@ research/
 local.properties
 *.log
 tools/e2e_out.log
-reports/*.png
-reports/*.md
+# 真机验收证据（截图 / uiautomator dump / 审查报告）：本机留存，不入库
+reports/
 
 # IDE / OS
 .idea/
