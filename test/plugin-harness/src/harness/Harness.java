@@ -425,6 +425,35 @@ public class Harness {
             check("虚拟路径无法解析时不上报 image_b64", mm.optString("image_b64", "").length() == 0);
         }
 
+        // ===== 多用户（应用分身）支持：MicroMsg 根目录动态解析（插件 1.4.2） =====
+        // 回归护栏：根目录下存在 voice2 子目录（真机结构）时，图片解析不得因未定义变量抛
+        // EvaluationError（BeanShell 不捕获）而整条消息不回复——该 bug 只在真机路径暴露。
+        java.io.File mockMmRoot = new java.io.File(new java.io.File(cacheDir).getParentFile(), "wcai_mock_micromsg");
+        java.io.File mmAcct = new java.io.File(mockMmRoot, "0123456789abcdef0123456789abcdef");
+        new java.io.File(mmAcct, "voice2/ab/cd").mkdirs();
+        java.io.File mmThumbDir = new java.io.File(mmAcct, "image2/ef/01");
+        mmThumbDir.mkdirs();
+        java.io.File mmThumb = new java.io.File(mmThumbDir, "th_ef0123456789abcdef0123456789abcd");
+        try {
+            java.nio.file.Files.copy(java.nio.file.Paths.get(fakeJpegPath), mmThumb.toPath(),
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+        } catch (Throwable t) {}
+        String prevMmRoot = System.getProperty("wcai.mock.micromsg.dir", "");
+        System.setProperty("wcai.mock.micromsg.dir", mockMmRoot.getAbsolutePath());
+
+        host.sent.clear();
+        MockMsg mmMsg = mediaMsg("wxid_friend", "wxid_friend", false, false, "image", false);
+        mmMsg.imgPath = "THUMBNAIL_DIRPATH://th_ef0123456789abcdef0123456789abcd";
+        deliver(mmMsg);
+        boolean mmReplied = waitUntil(() -> host.sent.size() >= 1, 8000);
+        check("MicroMsg 根目录含 voice2 时图片仍触发回复（未定义变量回归护栏）", mmReplied);
+        if (mmReplied && !realMode) {
+            JSONObject mm = new JSONObject(host.lastEventBody).getJSONObject("message");
+            check("按动态 MicroMsg 根目录解析出缩略图并上报 image_b64", mm.optString("image_b64", "").length() > 0);
+        }
+        if (prevMmRoot.length() > 0) System.setProperty("wcai.mock.micromsg.dir", prevMmRoot);
+        else System.clearProperty("wcai.mock.micromsg.dir");
+
         // getImageMsg() 返回 null 时优雅降级：仍回复、不带图片字段、不崩溃
         host.sent.clear();
         MockMsg nullImg = mediaMsg("wxid_friend", "wxid_friend", false, false, "image", false);

@@ -1,4 +1,4 @@
-// build 20261129h (ASR: fallback newest final)
+// build 20261129i (multiuser: dynamic MicroMsg root + fix stray bufid)
 // WeChatAI - WAuxiliary 插件入口
 // 只保留模块加载与宿主回调；业务逻辑在 src/ 下的模块中。
 

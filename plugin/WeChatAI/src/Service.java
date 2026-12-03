@@ -405,6 +405,49 @@ void wcaiWorker(JSONObject job) {
     }
 }
 
+// ===== 多用户（应用分身）支持：微信数据根目录按宿主 userId 动态解析 =====
+/**
+ * 返回宿主微信的 MicroMsg 根目录（找不到返回空串）。
+ * 背景：分身/多开（如 ColorOS MultiApp 的 user 999）下微信数据在
+ * /data/user/999/com.tencent.mm/MicroMsg，而 /data/data/com.tencent.mm 指向 user 0
+ * 且对分身进程是 Permission denied —— 因此路径不能硬编码。
+ * 顺序：① 宿主 Context 私有目录反推（最可靠，天然跟随当前 userId）
+ *       ② harness 注入目录（wcai.mock.micromsg.dir）
+ *       ③ 常见候选探测（无 Context 时的兜底）
+ */
+String wcaiMicroMsgRoot() {
+    // 1) /data/user/<userId>/com.tencent.mm/files → 父目录 → MicroMsg
+    try {
+        if (hostContext != null) {
+            java.io.File files = hostContext.getFilesDir();
+            if (files != null) {
+                java.io.File dataDir = files.getParentFile();
+                if (dataDir != null) {
+                    java.io.File mm = new java.io.File(dataDir, "MicroMsg");
+                    if (mm.isDirectory()) return mm.getAbsolutePath();
+                }
+            }
+        }
+    } catch (Throwable t) {
+        wcaiTrace("microMsgRoot context failed: " + t);
+    }
+    // 2/3) 注入目录 + 候选探测（不写死 userId）
+    try {
+        String[] cands = new String[] {
+            System.getProperty("wcai.mock.micromsg.dir", ""),
+            "/data/data/com.tencent.mm/MicroMsg",
+            "/data/user/0/com.tencent.mm/MicroMsg",
+            "/data/user/999/com.tencent.mm/MicroMsg"
+        };
+        for (int i = 0; i < cands.length; i++) {
+            if (cands[i] == null || cands[i].length() == 0) continue;
+            java.io.File mm = new java.io.File(cands[i]);
+            if (mm.isDirectory()) return mm.getAbsolutePath();
+        }
+    } catch (Throwable t) {}
+    return "";
+}
+
 // ===== B1 图片本地缓存读取（微信进程内文件，不联网、不调用 downloadImg） =====
 /** 把 getImgPath() 的虚拟路径/直接路径解析为真实图片文件（找不到返回空串，带短重试） */
 String wcaiResolveImageFile(String localPath, String md5) {
@@ -426,18 +469,11 @@ String wcaiResolveImageFile(String localPath, String md5) {
 
 String wcaiResolveOriginalByMd5(String md5) {
     try {
-        java.io.File mm = new java.io.File("/data/data/com.tencent.mm/MicroMsg");
+        String root = wcaiMicroMsgRoot();
+        if (root.length() == 0) return "";
+        java.io.File mm = new java.io.File(root);
         java.io.File[] dirs = mm.listFiles();
-        if (dirs != null) {
-            for (int i = 0; i < dirs.length; i++) {
-                java.io.File voice2 = new java.io.File(dirs[i], "voice2");
-                if (!voice2.isDirectory()) continue;
-                java.io.File d1 = new java.io.File(voice2, bufid.substring(0, 2));
-                java.io.File d2 = new java.io.File(d1, bufid.substring(2, 4));
-                java.io.File f = new java.io.File(d2, "msg_" + bufid + ".amr");
-                if (f.isFile() && f.length() > 0) return f.getAbsolutePath();
-            }
-        }
+        if (dirs == null) return "";
         for (int i = 0; i < dirs.length; i++) {
             java.io.File image2 = new java.io.File(dirs[i], "image2");
             if (!image2.isDirectory()) continue;
@@ -472,14 +508,17 @@ String wcaiResolveVoiceFile(String bufid) {
         if (bufid == null || bufid.length() < 4) return "";
         String h = wcaiMd5Hex(bufid);
         String name = "msg_" + bufid + ".amr";
-        java.io.File mm = new java.io.File("/data/data/com.tencent.mm/MicroMsg");
-        java.io.File[] dirs = mm.listFiles();
-        if (dirs != null) {
-            for (int i = 0; i < dirs.length; i++) {
-                java.io.File voice2 = new java.io.File(dirs[i], "voice2");
-                if (!voice2.isDirectory()) continue;
-                java.io.File f = new java.io.File(new java.io.File(new java.io.File(voice2, h.substring(0, 2)), h.substring(2, 4)), name);
-                if (f.isFile() && f.length() > 0) return f.getAbsolutePath();
+        String root = wcaiMicroMsgRoot();
+        if (root.length() > 0) {
+            java.io.File mm = new java.io.File(root);
+            java.io.File[] dirs = mm.listFiles();
+            if (dirs != null) {
+                for (int i = 0; i < dirs.length; i++) {
+                    java.io.File voice2 = new java.io.File(dirs[i], "voice2");
+                    if (!voice2.isDirectory()) continue;
+                    java.io.File f = new java.io.File(new java.io.File(new java.io.File(voice2, h.substring(0, 2)), h.substring(2, 4)), name);
+                    if (f.isFile() && f.length() > 0) return f.getAbsolutePath();
+                }
             }
         }
         // JVM 仿真（harness）路径：经系统属性 wcai.mock.voice.dir 注入的 mock voice 目录（真机无此属性）
@@ -499,7 +538,9 @@ String wcaiResolveVoiceFile(String bufid) {
 /** 回退（真机语音 content 不含 XML、bufid 拿不到时）：递归扫 voice2 找 60 秒窗口内最新的 .amr，取最新一个 */
 String wcaiResolveVoiceFileNewest() {
     try {
-        java.io.File mm = new java.io.File("/data/data/com.tencent.mm/MicroMsg");
+        String root = wcaiMicroMsgRoot();
+        if (root.length() == 0) return wcaiNewestAmrInMock();
+        java.io.File mm = new java.io.File(root);
         java.io.File[] dirs = mm.listFiles();
         if (dirs == null) return wcaiNewestAmrInMock();
         long since = System.currentTimeMillis() - 60000L;
@@ -595,26 +636,20 @@ String wcaiResolveImageFileOnce(String localPath) {
         } else {
             return "";
         }
-        java.io.File mm = new java.io.File("/data/data/com.tencent.mm/MicroMsg");
+        String root = wcaiMicroMsgRoot();
+        if (root.length() == 0) return "";
+        java.io.File mm = new java.io.File(root);
         java.io.File[] dirs = mm.listFiles();
         if (dirs != null) {
             for (int i = 0; i < dirs.length; i++) {
-                java.io.File voice2 = new java.io.File(dirs[i], "voice2");
-                if (!voice2.isDirectory()) continue;
-                java.io.File d1 = new java.io.File(voice2, bufid.substring(0, 2));
-                java.io.File d2 = new java.io.File(d1, bufid.substring(2, 4));
-                java.io.File f = new java.io.File(d2, "msg_" + bufid + ".amr");
-                if (f.isFile() && f.length() > 0) return f.getAbsolutePath();
-            }
-        }
-        for (int i = 0; i < dirs.length; i++) {
-            java.io.File image2 = new java.io.File(dirs[i], "image2");
-            if (!image2.isDirectory()) continue;
-            if (hash.length() >= 4) {
-                java.io.File d1 = new java.io.File(image2, hash.substring(0, 2));
-                java.io.File d2 = new java.io.File(d1, hash.substring(2, 4));
-                java.io.File f = new java.io.File(d2, name);
-                if (f.isFile() && f.length() > 0) return f.getAbsolutePath();
+                java.io.File image2 = new java.io.File(dirs[i], "image2");
+                if (!image2.isDirectory()) continue;
+                if (hash.length() >= 4) {
+                    java.io.File d1 = new java.io.File(image2, hash.substring(0, 2));
+                    java.io.File d2 = new java.io.File(d1, hash.substring(2, 4));
+                    java.io.File f = new java.io.File(d2, name);
+                    if (f.isFile() && f.length() > 0) return f.getAbsolutePath();
+                }
             }
         }
     } catch (Throwable t) {}
