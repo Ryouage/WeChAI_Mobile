@@ -15,6 +15,7 @@ local.properties
 *.log
 tools/e2e_out.log
 reports/*.png
+reports/*.md
 
 # IDE / OS
 .idea/

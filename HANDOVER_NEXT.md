@@ -56,7 +56,21 @@
 
 **验收**：App JVM 单测 **289/289**、插件 harness **82/82**（插件零改动）、真机 1.7.10 覆盖安装配置全保留 + uiautomator 结构核验 + 视觉模型子代理（GLM-5.3-Flash）逐图审查 9 张截图确认排版 PASS（视觉链路 e2e 36/36 为 1.6.1 基线复跑，本轮未改桥接/引擎行为面，不需复跑）。
 
-**版本**：App **1.8.0**（versionCode 30，debug，minSdk 26 / targetSdk 34；**语音 ASR（1.8.0）+ 按钮宽度对齐（1.7.12）+「启用视觉」标准开关（1.7.11）+ 选项按钮排版修复（OptionButton 颜色化选中态 + effort FlowRow）** + Typography 固定颜色清理 + Snackbar 白底黑字修复 + 视觉模型配置 UI 改版 + 模型页改版 + 聚合元数据预填 + 思考参数自主配置 + 审查遗留补齐，协议/DB schema 未变）/ 插件 **1.4.1**（构建标记 `p32-prune`，语音 ASR：voice 分流/SILK 转码上报/回退定位；协议新增可选字段 voice_b64/voice_ms）/ 桥接协议 **v1**（Phase B/C1/C3 新增字段全部可选，C4 系列与语音 ASR 新增字段均向后兼容）。
+**应用分身（多用户 user 999）部署（2026-11-29，插件 1.4.2）**：App 与插件已在 ColorOS MultiApp 的 **user 999** 独立跑通并真机验证。三处关键改动与结论：
+1. **回环端口在 user 间共享**（同一网络命名空间）——两实例必须用不同端口，否则后启动者抢占。现约定 **user0=18765 / user999=18766**，实测两者可同时 LISTEN。
+2. **插件去硬编码**：原 4 处 `/data/data/com.tencent.mm/MicroMsg` 在分身下必然 `Permission denied`（分身微信数据在 `/data/user/999/...`）。新增 `wcaiMicroMsgRoot()` 按 `hostContext.getFilesDir()` 父目录动态解析（回退 mock 属性/候选探测）。
+3. **修掉一个真机 P1 回归**：ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` 与 `wcaiResolveImageFileOnce`，引用未定义变量 `bufid`；**BeanShell 的 `EvaluationError` 不被脚本层 `catch(Throwable)` 捕获**，会让真机图片消息整条不回复。harness 因 JVM 上目录不存在（`listFiles()` 返回 null、循环体不执行）而长期漏检。已修，并新增 2 项 harness 护栏（含变异测试验证有效）。
+4. **分身 WAuxiliary 必须手工开双开关**：总开关打开后需先重启分身微信，单项开关才可用；两者都开 + 重启后 `plugin.log` 才出现 `v1.4.2 已加载 · 桥接 127.0.0.1:18766`。
+5. **分身侧白名单语义**：比对的是**消息 sender**，应填「给分身发消息的人」（主账号 `wxid_43xuohs6jj0t22`），填成分身自己（`wxid_lj6mn43zqmhi29`）则真机等于不工作。
+
+**验证**：插件 harness **98/98**（+2 分身回归护栏）、App 单测 **307/307**；分身 `/v1/ping` = `1.8.0/ready`、`plugin_last_seen_at` 非 0；合成事件经 18766 走**真实 DeepSeek** 回复成功（1432ms）。分身配置从 user0 复制（Key 完好 35/35/51 位），触发开关按用户要求**保持关闭**，白名单已改主账号。详见 `docs/03-installation.md` §4.0。
+
+**当前消息重复问题修复（2026-11-29，App 1.8.1）**：用户反馈分身「只说了一句，AI 却说发了两声」。取证结论：插件/App 日志与 DB 均只有 **1 条**消息（消息未重复），直接原因是测试期间注入的同会话历史残留（上一轮 AI 回了「收到收到…」）导致模型误读。借此发现并修复两个真实缺陷：
+1. **时间戳单位无防御**：新增 `normalizeTimestampMs`（<1e11 视为秒 ×1000），在 `BridgeJson.parseEvent` 的 message/history 统一归一化——否则秒/毫秒混用会让 `recentMessages` 排序错乱且 `mergeHistory` 的 `<2000` 去重失效。
+2. **`mergeHistory` 当前消息去重不可靠**：原实现 `removeAll{...out.indexOf(it) > out.size-3}` 在遍历中改集合且条件脆弱；主流程「先落库再读 recentMessages」使 stored 必含当前消息，插件 `getMsgId()==0` 时也会漏排 → 当前消息同时进 history 与末尾，模型看到重复一轮。改为 `isCurrentMessage`（优先 msgId 判等，退化到「同文本+<2s」），对 stored 与 pluginHistory 双源过滤，排序用归一化时间。
+单测 **315/315**（+8）；变异测试确认新用例非空转（删除过滤后 2 项 FAIL）。真机 App 1.8.1 复测：干净会话「你好」不再误判，同会话二次「你好」仍正常（真实 DeepSeek 1107ms / 964ms）。详见 `docs/06-testing.md` §18.9。
+
+**版本**：App **1.8.1**（versionCode 31，debug，minSdk 26 / targetSdk 34；**语音 ASR（1.8.0）+ 按钮宽度对齐（1.7.12）+「启用视觉」标准开关（1.7.11）+ 选项按钮排版修复（OptionButton 颜色化选中态 + effort FlowRow）** + Typography 固定颜色清理 + Snackbar 白底黑字修复 + 视觉模型配置 UI 改版 + 模型页改版 + 聚合元数据预填 + 思考参数自主配置 + 审查遗留补齐，协议/DB schema 未变）/ 插件 **1.4.2**（构建标记 `p32-prune`、`build 20261129i`；语音 ASR + **多用户 MicroMsg 根目录动态解析** + 修 `bufid` 未定义回归；协议新增可选字段 voice_b64/voice_ms）/ 桥接协议 **v1**（Phase B/C1/C3 新增字段全部可选，C4 系列与语音 ASR 新增字段均向后兼容）。
 
 ### 0.1 交接速览（新会话先看这一节）
 
@@ -246,10 +260,9 @@ App(com.wechatai.app, FGS 常驻)
 - App 包名：`com.wechatai.app`；**App 1.8.0（versionCode 30，targetSdk 34，minSdk 26，debug；DB v2）**
 - 插件目录：`/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`；**插件 1.4.1**（语音 ASR：voice 分流/转码上报/回退定位；**注意：整目录重推后 config.prop 会丢——重推后必须恢复 config.prop（含 bridge token），本轮已踩坑**）
 - 交付物与 sha256：
-  - `dist/WeChatAI-App-1.8.0-debug.apk` = `aa25f58b25ee11a32987e96d9610c5c9980c8bdd1d66fa2770ceb13d14fef960`（当前交付，2026-11-29 语音 ASR）
+  - `dist/WeChatAI-App-1.8.1-debug.apk` = `d5961b0cd5cc78485065babd958c531de0b69476651376d311cc2178db22b914`（当前交付，2026-11-29 语音 ASR + 多用户适配 + 当前消息重复修复）
   - `dist/WeChatAI-App-1.7.12-debug.apk` = `8ad1ab951b7169995b6c4e3278e59ddf2b7961a4a1143ccf056ac0a191ab665b`（上一交付，保留）
-  - `dist/WeChatAI-Plugin-1.4.0.zip` = `69750a17bd8233bba5c0b9648d335fdf0d47aabb7829b05824f14d819836c328`（当前交付，语音 ASR 插件侧）
-  - `dist/WeChatAI-Plugin-1.4.1.zip` = `b748b7e6fa175782fd94e51c65fe80d9c14abe7734401b36f5045a0d0b842661`（当前交付，语音 ASR 插件侧）
+  - `dist/WeChatAI-Plugin-1.4.2.zip` = `5cf82e2d3409ca64237e55029dac8feb01f319d8f94b20e63e1ca10b3b1db24a`（当前交付，语音 ASR + 多用户适配 + bufid 回归修复）
   - 历史产物已清理（2026-11-28，git 历史可回溯；Phase A/B/C1/C3/C4.1/C4.3 验收记录见 `docs/06-testing.md` §10/§11/§12/§13/§14）
   - 插件的 1.2.1 / 1.2.2（C1）、1.3.0 / 1.3.1（C3）为开发中间版本（未保留独立 zip）；**最终交付为 App 1.8.0 + 插件 1.4.1**，App 1.8.0 APK 的 assets 内置插件副本为 **1.4.1**（与 `dist/WeChatAI-Plugin-1.4.1.zip` 一致；P3-8 起插件部署的 VERSION 文件与导出 zip 名都读取该副本的 info.prop，读不到回退 `unknown`）
 

@@ -41,9 +41,9 @@ adb install -r dist/WeChatAI-App-1.8.0-debug.apk
 
 | 交付物 | sha256 |
 |---|---|
-| `dist/WeChatAI-App-1.8.0-debug.apk` | `d256d4b3ee5f8dd543fe6865d9deaca3e1a4b457e7e1dccee99d678fd3c1fea3` |
+| `dist/WeChatAI-App-1.8.1-debug.apk` | `d5961b0cd5cc78485065babd958c531de0b69476651376d311cc2178db22b914` |
 | `dist/WeChatAI-Plugin-1.4.0.zip` | `9a6b3a6affb741b467b7a0efd023443925923b7faf5b4654506106b9a0e81f1d` |
-| `dist/WeChatAI-Plugin-1.4.1.zip` | `b748b7e6fa175782fd94e51c65fe80d9c14abe7734401b36f5045a0d0b842661` |
+| `dist/WeChatAI-Plugin-1.4.2.zip` | `5cf82e2d3409ca64237e55029dac8feb01f319d8f94b20e63e1ca10b3b1db24a` |
 
 ```bash
 # Git Bash / Linux / macOS
@@ -138,6 +138,55 @@ python tools/build_plugin.py
    - 访问令牌：从 App「设置 → 桥接服务」复制
    - 点「测试连接」，应提示连接成功；
    - 按需设置私聊/群聊触发方式、白名单/黑名单、静默时段、限频。
+
+## 4.0 应用分身（多用户）部署
+
+适用于 ColorOS「应用分身」（`MultiApp`，Android user **999**）等把微信复制到第二用户的场景。App 与插件可以在分身里独立运行，与主用户**互不干扰**。
+
+### 4.0.1 必须给分身分配独立桥接端口
+
+**回环地址在 Android 各 user 之间是共享的**（同一网络命名空间）。若两个实例都用默认 `18765`，后启动的会抢占端口、先启动的绑不上（实测：分身 App 启动后 `127.0.0.1:18765` 被 u999 进程独占，主用户 App 端口失效）。
+
+约定：**主用户 user0 = 18765，分身 user999 = 18766**（实际可任选空闲端口，只需两侧一致）。
+
+### 4.0.2 插件代码需按宿主 userId 解析微信数据目录
+
+分身微信的数据在 `/data/user/999/com.tencent.mm/MicroMsg`，而 `/data/data/com.tencent.mm` 指向 **user 0** 且对分身进程是 `Permission denied`。因此插件**不得硬编码** `/data/data/com.tencent.mm/MicroMsg`。
+
+`Service.java` 的 `wcaiMicroMsgRoot()` 按以下顺序解析（插件 1.4.2 起）：
+
+1. `hostContext.getFilesDir()` 的父目录 → `MicroMsg`（**最可靠**，天然跟随当前 userId）；
+2. 系统属性 `wcai.mock.micromsg.dir`（仅 JVM 仿真）；
+3. 候选探测：`/data/data/com.tencent.mm/MicroMsg`、`/data/user/0/...`、`/data/user/999/...`。
+
+### 4.0.3 部署步骤（实测流程）
+
+```bash
+# 1) 装 App 到分身用户（同一包名可同时存在于多个 user）
+adb install -r --user 999 dist/WeChatAI-App-1.8.0-debug.apk
+
+# 2) 推插件到分身插件目录（/storage/emulated/999/...），config.prop 写入分身专属端口 + token
+adb push <本地插件目录>/WeChatAI /storage/emulated/999/Android/media/com.tencent.mm/WAuxiliary/Plugin/
+```
+
+3) **在分身微信里打开开关（关键，必须手工）**：分身微信 → 我 → 设置 → WAuxiliary → **插件** 标签 →
+   1. 打开「**插件总开关**」（提示「重启微信生效」，先重启一次分身微信）；
+   2. 重启后再打开「**WeChatAI 微信智能体**」单项开关。
+
+   > **实测坑**：总开关打开后，单项开关在重启微信前处于不可用状态；两个开关都打开、且重启微信后，`plugin.log` 才会出现 `v1.4.2 已加载 · 桥接 127.0.0.1:18766`。
+
+4) 分身 App 侧设置：桥接端口改 **18766**（设置页「端口」→ 应用会重启桥接），令牌与 `config.prop` 的 `wcai_bridge_token` 一致；触发白名单填**给分身发消息的人**（不是分身自己的 wxid）。
+
+### 4.0.4 分身侧白名单语义（易错）
+
+`wcaiShouldTrigger` 比对的是**消息发送者 sender**。分身微信登录账号记为 A，则白名单应填**与 A 对话的人**（如主账号 B）。若误填 A 自己，则只有「A 发给 A」才会触发，真机上等于不工作。
+
+### 4.0.5 验收判据
+
+- `GET http://127.0.0.1:18766/v1/ping` 返回 `version=1.8.0`、`engine=ready`；
+- 分身 `plugin.log` 出现 `v1.4.2 已加载 · 桥接 127.0.0.1:18766 · 登录 <分身wxid>`；
+- 主/分身端口**同时** LISTEN（`ss -ltnp | grep 1876`）；
+- `/v1/debug/state` 的 `plugin_last_seen_at` 非 0（插件心跳已到达）。
 
 ## 4.1 目标设备快速安装（adb）
 

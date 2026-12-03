@@ -1260,3 +1260,54 @@ String name = "wcai_send_" + hint + "." + ext;
 **红线核对**：协议新增字段全部可选（voice_b64/voice_ms；旧 App 忽略、旧插件不带→App 占位）；`protocol` 仍 1；插件不联网不新增线程（转码在既有 worker，WA 宿主 API）；语音字节只在微信进程（读）与 App 私有 cacheDir（落盘），不落库；ASR 双开红线（enabled+consent，AsrConfig 单测锁定）；`asr.provider.apiKey` 掩码（SettingsRedaction 单测范围）；失败/超长/未配置一律回落占位，文本链路无回归（307/307 既有用例全绿）；真机设置恢复流程遵守「整体替换取值源=原始 XML」教训（真实 Key 完好）。
 
 **遗留（非阻塞）**：① 真实 ASR 服务验证（SiliconFlow Fun-ASR / Groq whisper）待用户配置后实测（当前 mock 链路已全通）；② ASR 卡片真机截图待用户解锁后补拍；③ 语音消息真机端到端（用户发真实语音）待用户解锁配合测试账号发送。
+
+### 18.9 多用户（应用分身）适配 + 当前消息重复问题修复（2026-11-29，App 1.8.1 + 插件 1.4.2）
+
+**一、用户反馈：分身 AI「我只说了一句，它却说我发了两声」**
+
+复盘证据（分身 user 999，走真实 DeepSeek）：
+- 插件日志 `收到消息: 樱尾羽希 → 你好` **仅 1 条**；App 日志同样只有 1 条；
+- DB `messages` 表「你好」**仅 1 条**（msg_id=789051）→ **消息本身没有重复，是模型读错了上下文**；
+- 直接原因：测试期间注入的合成事件残留在同一会话历史里（上一轮 AI 回的是「收到收到~…」），模型把这声「收到收到」算进了用户本轮发言。
+
+**二、由此暴露的两个真实缺陷（已修）**
+
+1. **时间戳单位未做防御**（`AgentEngine.kt:175` 一带）：
+   App 内部一律毫秒，但插件上报的 `create_time` 来自微信、协议未约定单位。一旦同会话混入秒级与毫秒级（实测合成事件为 10 位秒、真机微信为 13 位毫秒）：
+   - `recentMessages` / `sortedBy { createTime }` 排序错乱（秒级数字恒小于毫秒级，旧消息会排到新消息之后）；
+   - `mergeHistory` 的 `abs(t1-t2) < 2000` 去重判断失效。
+   修复：新增 `com.wechatai.app.core.model.normalizeTimestampMs`（<1e11 视为秒并 ×1000，0/负数原样返回），在 `BridgeJson.parseEvent` 的 message 与 history 两处统一归一化。
+
+2. **当前消息去重逻辑不可靠**（`mergeHistory`）：
+   原实现用 `out.removeAll { … out.indexOf(it) > out.size - 3 }` —— 在遍历中修改集合且依赖 `indexOf`，条件本身脆弱。而主流程是**先落库当前消息、再读 recentMessages**，因此 stored 里必然包含当前这条；插件侧虽按 msgId 排除，但 `getMsgId()` 为 0 时会漏排。一旦漏排，当前消息会同时出现在 history 与末尾 user 消息里，模型看到重复的一轮（即用户感知的「说两声」）。
+   修复：抽出 `isCurrentMessage(msgId, text, createTime)`，**优先按 msgId 判等**，退化到「相同文本 + 时间差 <2s（归一化后比较）」；对 stored 与 pluginHistory 两个来源都过滤；排序也改用归一化后的时间。
+
+**三、测试**
+
+| 用例 | 断言 |
+|---|---|
+| `normalizeTimestampMsKeepsMilliseconds` | 13 位毫秒原样返回 |
+| `normalizeTimestampMsConvertsSeconds` | 10 位秒 → 毫秒，与同刻毫秒值相等 |
+| `normalizeTimestampMsLeavesUnknown` | 0 / 负数原样返回 |
+| `parseEventNormalizesSecondsToMillis` | message 与 history 的 create_time 均归一化 |
+| `parseEventKeepsMillisUnchanged` | 毫秒值不被二次放大 |
+| `currentMessageAppearsOnlyOnceInPrompt` | 干净会话下请求体中当前消息**只出现 1 次** |
+| `currentMessageNotDuplicatedWhenAlsoInStoredHistory` | 同一消息再次进来时提示词不出现两次 |
+| `secondsAndMillisTimestampsDoNotBreakHistoryOrder` | 混用单位时历史仍按「旧→新」入提示词 |
+
+App 单测 **307 → 315 全绿**。
+
+**四、变异测试（确认新用例非空转）**
+
+把 `mergeHistory` 里对 stored 的当前消息过滤删掉（复现原缺陷）后重跑：
+**315 项中 2 项 FAIL**（`currentMessageAppearsOnlyOnceInPrompt`、`currentMessageNotDuplicatedWhenAlsoInStoredHistory`）；
+恢复代码后回到 315/315 全绿。
+
+**五、真机验证（App 1.8.1，user 999，真实 DeepSeek）**
+
+清空分身对话记录后：
+- 干净会话发「你好」→ `你好呀，这么晚还没睡？`（1107ms）——**不再误判「两声」**；
+- 同会话再发一次「你好」→ `你好呀～ 刚加上好友吧？我叫小满。…`（964ms）——**仍无误判**；
+- 复测后已清空验证数据（messages=0），分身配置（真实 DeepSeek / 视觉 / ASR / 2 条模型配置 / 端口 18766 / 触发关闭 / 白名单主账号）全部保留。
+
+**遗留（非阻塞）**：历史里**已经**被误判污染的会话不会被自动清洗（本次已手工清空分身的）。若其它会话出现类似误判，可用同一方式清 `messages` 表，或等历史自然滚出 `maxHistoryMessages` 窗口。
