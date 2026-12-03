@@ -34,22 +34,22 @@
 ```bash
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 # 或使用交付物：
-adb install -r dist/WeChatAI-App-1.8.0-debug.apk
+adb install -r dist/WeChatAI-App-1.8.1-debug.apk
 ```
 
 ### 2.1 交付物与 sha256 校验
 
-| 交付物 | sha256 |
-|---|---|
-| `dist/WeChatAI-App-1.8.1-debug.apk` | `d5961b0cd5cc78485065babd958c531de0b69476651376d311cc2178db22b914` |
-| `dist/WeChatAI-Plugin-1.4.0.zip` | `9a6b3a6affb741b467b7a0efd023443925923b7faf5b4654506106b9a0e81f1d` |
-| `dist/WeChatAI-Plugin-1.4.2.zip` | `5cf82e2d3409ca64237e55029dac8feb01f319d8f94b20e63e1ca10b3b1db24a` |
+| 交付物 | sha256 | 说明 |
+|---|---|---|
+| `dist/WeChatAI-App-1.8.1-debug.apk` | `d5961b0cd5cc78485065babd958c531de0b69476651376d311cc2178db22b914` | 当前交付 |
+| `dist/WeChatAI-App-1.7.12-debug.apk` | `8ad1ab951b7169995b6c4e3278e59ddf2b7961a4a1143ccf056ac0a191ab665b` | 上一交付（回退用） |
+| `dist/WeChatAI-Plugin-1.4.2.zip` | `5cf82e2d3409ca64237e55029dac8feb01f319d8f94b20e63e1ca10b3b1db24a` | 当前交付 |
 
 ```bash
 # Git Bash / Linux / macOS
-sha256sum dist/WeChatAI-App-1.8.0-debug.apk dist/WeChatAI-Plugin-1.4.0.zip
+sha256sum dist/WeChatAI-App-1.8.1-debug.apk dist/WeChatAI-Plugin-1.4.2.zip
 # Windows PowerShell
-Get-FileHash dist\WeChatAI-App-1.8.0-debug.apk -Algorithm SHA256
+Get-FileHash dist\WeChatAI-App-1.8.1-debug.apk -Algorithm SHA256
 ```
 
 > 校验值不一致时不要安装/部署。**`dist/` 仅保留 App 1.8.0（当前）、1.7.12（上一交付）与插件 1.4.1**；其余历史产物（App 1.0.1~1.5.6、1.7.7/1.7.8，插件 1.0.8/1.1.2/1.2.3/1.3.2/1.3.3；1.6.0~1.7.5 更早清理未保留）已按用户要求于 2026-11-28 删除，文件内容与 sha256 见 git 历史。版本变更说明见下方版本块；各阶段验收 sha256 见 git 历史和 `docs/06-testing.md` §10/§11/§12/§17/§18。
@@ -83,7 +83,7 @@ Get-FileHash dist\WeChatAI-App-1.8.0-debug.apk -Algorithm SHA256
 >
 > **App 1.5.3（2026-11-27）**：**P1-3 备份加固**，无功能/协议/DB 变更。保留 `allowBackup=true`（换机仍可迁移人格与记忆），但新增两套备份排除规则（Android 12+ 的 `dataExtractionRules` 与 Android 11 及以下的 `fullBackupContent`），把**含 4 类密钥的 settings prefs**、数据库与缓存排除在云备份与设备迁移之外。**这不是 release 打包**（release/签名/关闭 debug 接口仍暂缓）；从 1.5.2 直接覆盖安装即可。详见 `docs/06-testing.md` §17.8。
 >
-> 关于插件内置副本：**App 1.8.0 交付版 APK 的 assets 内置插件副本为 1.4.1**（preBuild 从仓库 `plugin/WeChatAI` 同步），与 `dist/WeChatAI-Plugin-1.4.1.zip` 一致；一键部署（§3 方式 A）与 zip/手动部署（方式 B/C）效果一致。P3-8 起一键部署写出的 `VERSION` 文件与「导出插件包」的 zip 文件名都读取该副本的 `info.prop` 实际版本（读不到回退 `unknown`），不再硬编码。
+> 关于插件内置副本：**App 1.8.1 交付版 APK 的 assets 内置插件副本为 1.4.2**（preBuild 从仓库 `plugin/WeChatAI` 同步），与 `dist/WeChatAI-Plugin-1.4.2.zip` 一致；一键部署（§3 方式 A）与 zip/手动部署（方式 B/C）效果一致。P3-8 起一键部署写出的 `VERSION` 文件与「导出插件包」的 zip 文件名都读取该副本的 `info.prop` 实际版本（读不到回退 `unknown`），不再硬编码。
 > **数据库升级提示**：从 App ≤1.4.0 升级到 1.5.0 时，首次启动会自动把 DB 从 v1 迁移到 v2（只加列、不丢数据）；已升级到 v2 后如临时回装旧版 App（≤1.4.0），旧版按显式列名读写仍可用（v2 多余列有默认值），但不要再回写不兼容的数据结构。
 
 首次打开 App 后：
@@ -124,7 +124,7 @@ App → 底部「设置」→「插件部署」：
 
 ```bash
 python tools/build_plugin.py
-# 生成 dist/WeChatAI-Plugin-1.4.1.zip，解压后得到 WeChatAI/ 目录
+# 生成 dist/WeChatAI-Plugin-1.4.2.zip，解压后得到 WeChatAI/ 目录
 ```
 
 ## 4. 启用插件
@@ -163,7 +163,7 @@ python tools/build_plugin.py
 
 ```bash
 # 1) 装 App 到分身用户（同一包名可同时存在于多个 user）
-adb install -r --user 999 dist/WeChatAI-App-1.8.0-debug.apk
+adb install -r --user 999 dist/WeChatAI-App-1.8.1-debug.apk
 
 # 2) 推插件到分身插件目录（/storage/emulated/999/...），config.prop 写入分身专属端口 + token
 adb push <本地插件目录>/WeChatAI /storage/emulated/999/Android/media/com.tencent.mm/WAuxiliary/Plugin/
@@ -201,7 +201,7 @@ bash tools/check_target.sh
 目标设备连接 adb 后，可运行：
 
 ```bash
-bash tools/install_on_target.sh   # 安装 App 1.8.0 并推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.8.0-debug.apk）
+bash tools/install_on_target.sh   # 安装 App 1.8.1 并推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.8.1-debug.apk）
 # 若脚本内置默认 APK 变量仍指向旧版本，用 APK=... 覆盖即可
 ```
 
