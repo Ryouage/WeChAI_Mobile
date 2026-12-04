@@ -65,10 +65,22 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 **验证**：App 单测 **319/319**（+4，本机独立强制重跑确认）、插件 harness **113/113**（+15 语音归属断言）。**dist 未重打包**（zip 仍是 1.4.2；真机部署 1.4.3 需 `build_plugin.py` + 整目录重推 + **恢复 config.prop** + 重启微信）。
 
 **修复批次 2（2026-12-04，已提交）**：
-4. **P1-N3 VoiceWav MediaCodec 加固**（App-only，插件零改动）：`VoiceWav.decodeMp3ToPcm` 重写——① codec/HandlerThread/extractor 统一由 `finally` 按序释放（closed 置位 → stop → release → quitSafely + 限时 join 2s → extractor.release），configure/start 抛错不再泄漏 codec 与回调线程；② 单一单调总期限（`System.nanoTime`，默认 20s；`decodeMp3ToWav` 多解码器回退**共享同一期限**，且超期不再尝试下一个）；③ **只有收到 EOS 才算成功**——旧实现超时后把截断的部分 PCM 当成功上传，现在超时判定失败回落占位；④ 新增输出校验：实际 PCM 编码必须 16-bit（`KEY_PCM_ENCODING`，WAV 头固定 PCM16）、采样率/声道合法、PCM 块对齐；⑤ 解码输出字节预算 = min(maxSeconds 换算, 32MB 硬上限)，`onOutputFormatChanged` 时按新采样率/声道重算，超限立即失败——旧实现解码后累计字节无上限。`AsrTranscriber.transcribe` 增加 `maxSeconds` 参数（引擎从 `settings.asr.maxSeconds` 透传）。新增 `VoiceWavTest` 3 项（pcmToWav 头字段/双声道块对齐/空 PCM；MediaCodec 路径需 instrumented 测试，**尚未覆盖**，见审查报告测试缺口第 2 条）。
+4. **P1-N3 VoiceWav MediaCodec 加固**（App-only，插件零改动）：`VoiceWav.decodeMp3ToPcm` 重写——① codec/HandlerThread/extractor 统一由 `finally` 按序释放（closed 置位 → stop → release → quitSafely + 限时 join 2s → extractor.release），configure/start 抛错不再泄漏 codec 与回调线程；② 单一单调总期限（`System.nanoTime`，默认 20s；`decodeMp3ToWav` 多解码器回退**共享同一期限**，且超期不再尝试下一个）；③ **只有收到 EOS 才算成功**——旧实现超时后把截断的部分 PCM 当成功上传，现在超时判定失败回落占位；④ 新增输出校验：实际 PCM 编码必须 16-bit（`KEY_PCM_ENCODING`，WAV 头固定 PCM16）、采样率/声道合法、PCM 块对齐；⑤ 解码输出字节预算 = min(maxSeconds 换算, 32MB 硬上限)，`onOutputFormatChanged` 时按新采样率/声道重算，超限立即失败——旧实现解码后累计字节无上限。`AsrTranscriber.transcribe` 增加 `maxSeconds` 参数（引擎从 `settings.asr.maxSeconds` 透传）。新增 `VoiceWavTest` 3 项（pcmToWav 头字段/双声道块对齐/空 PCM）。
 5. **P1-R1 双账号互回熔断——用户明确决定本轮不做**（2026-12-04）。当前防线仍是操作措施：主账号 `paused=true` + 插件 `enabled=false` 双重关闭。**红线：不要在两侧同时开启 AI 且白名单互相包含**（会无限对话，代码里无熔断）。若未来要做，方案见 `reports/code-review-20261203.md` §3 P1-R1（真实送信前按对端消耗有限额度 N=3、持久化、人工复位）。
 
 **批次 2 验证**：App 单测 **322/322**（+3 VoiceWavTest）、插件 harness **113/113**（插件零改动）。
+
+### 6. 真机部署与 VoiceWav instrumented 验证（2026-12-04）
+
+**已完成**：
+- App（含批次 1+2 代码）重装到 user0 与 user999；插件 **1.4.3** 逐文件推到两个 user 的插件目录（**config.prop 未触碰**，token 保留）；`dist/WeChatAI-Plugin-1.4.3.zip` 已重建。
+- **新增 `VoiceWavInstrumentedTest`（项目首个 androidTest，审查报告测试缺口第 2 条已补）**：真机 **9/9 PASS**。覆盖：合成静音 mp3（自包含夹具，441B/帧 MPEG-1 L3）成功解码+格式断言、WAV RIFF 头、**预算超限拒绝截断输出**（over_budget）、预算内通过、非法/空/缺失文件、非法解码器名回退、连续 5 次解码（资源泄漏回归）、**真实微信语音转码产物（good.mp3，MPEG-2 低采样率）解码成功**——证明 P1-N3 重写没有误杀真实链路。
+- gradle 新增 `testInstrumentationRunner` + 3 个 androidTest 依赖（JVM 单测不受影响，仍 322/322）。
+
+**⚠️ 重大事故（本轮引入，Key 已丢失，需用户手工重填）**：验证时误用 `./gradlew :app:connectedDebugAndroidTest`——该任务**跑完自动卸载 App**，把 **user0 与 user999 两侧 App 数据全部清空**：DeepSeek/视觉/ASR 的 **apiKey、modelProfiles（2 条）、会话历史与记忆 DB 全部丢失，无法恢复**（Key 只存在于设备上）。已被清空后恢复的：bridge.token（App 自动生成新值）、provider model/baseUrl、user999 端口 18766/whitelist/白名单主账号（root 写回 settings_json，已逐字段 diff 核对只有预期 3 处改动）。
+- **教训（红线级）**：设备上跑 instrumented 测试**永远不要用 `connectedDebugAndroidTest`**（跑完卸载清数据）。正确姿势 = `assembleDebugAndroidTest` + `adb install` 两个 APK + `adb shell am instrument -w -r com.wechatai.app.test/androidx.test.runner.AndroidJUnitRunner` + 跑完只 `adb uninstall com.wechatai.app.test`（不动主 App）。
+- 其他真机环境事实：App 重装后 uid 会变（user0 现在是 **u0_a291**，文档旧值 u0_a181/u999_a181 已过时；root 改私有文件前先 `dumpsys package | grep appId` 确认）；`run-as` 的 `--user` 参数要放在包名后（`run-as com.wechatai.app --user 999`）；App 进程读不了 `/data/local/tmp`（SELinux），给 App 送夹具要走 root 拷进私有目录并 chown 对应 uid；`connectedDebugAndroidTest` 期间 App 被卸载会导致 `/sdcard/Android/data/<pkg>` 下 root 建的文件 App 读不了（FUSE）。
+- **当前设备状态**：user999 App 界面停在「未配置模型」，桥接 18766 未监听（setupCompleted=false，需用户重填 Key 走完配置后才会 ready）；user999 微信已重启、插件 1.4.3 等待加载；user0 微信进程在、插件已推 1.4.3、App 数据同样被清（保持关闭状态，未启动）。**下一步（用户）**：在 user999 App 里重填 DeepSeek Key（及可选视觉/ASR Key），App 桥接起来后核对 `plugin.log` 出现 `v1.4.3 已加载 · 桥接 127.0.0.1:18766`，再发一条消息验证端到端。语音 ASR 真机验证受 P1-N1 限制仍会走占位（bufid 探针任务见 §0.0-5 第 1 条）。
 
 ---
 
@@ -145,7 +157,7 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
   - **user0（主账号 wxid_43xuohs6jj0t22）**：桥接 `18765`；**当前 App 进程未运行 + 插件 `wcai_enabled=false`**（双重关闭，用户明确要求保持）→ 主账号目前**不回复**，这是预期状态。
   - **user999（分身「渚」wxid_lj6mn43zqmhi29）**：桥接 `18766`，**已跑通**（`triggers.enabled=true` / `trigger_mode=whitelist` / 白名单 `wxid_43xuohs6jj0t22` / 插件 `wcai_enabled=true`）。真实 DeepSeek 端到端已 PASS。
   - 两侧配置均由 user0 复制而来：真实 DeepSeek（`deepseek-flash` @ `api.deepseek.com`，Key 35 位）、视觉双开（同 Key）、ASR 双开（SiliconFlow `FunAudioLLM/SenseVoiceSmall`，Key 51 位）、modelProfiles 2 条。`basePersona` 为空。
-  - **⚠️ 事故教训（不可重犯）**：`/v1/debug/settings` 是**整体替换语义**，回写取值源必须用 `run-as` 读 shared_prefs **原始 XML**，绝不能用 `/v1/debug/state` 的掩码输出（掩码字面量会覆盖真实 Key/token）。Python 处理设备 XML 用 `sys.stdin.buffer` 显式 UTF-8 解码（`python -I` 忽略 `PYTHONIOENCODING`，GBK 会写花中文）。root 直改 App 私有 DB 后必须把属主改回对应 uid（user0 `u0_a181` / user999 `u999_a181`）**并且** `rm -f wechatai.db-wal/-shm`，否则旧 WAL 会覆盖写入。
+  - **⚠️ 事故教训（不可重犯）**：`/v1/debug/settings` 是**整体替换语义**，回写取值源必须用 `run-as` 读 shared_prefs **原始 XML**，绝不能用 `/v1/debug/state` 的掩码输出（掩码字面量会覆盖真实 Key/token）。Python 处理设备 XML 用 `sys.stdin.buffer` 显式 UTF-8 解码（`python -I` 忽略 `PYTHONIOENCODING`，GBK 会写花中文）。root 直改 App 私有 DB 后必须把属主改回对应 uid（**uid 随重装会变，先 `dumpsys package com.wechatai.app | grep appId` 确认**；2026-12-04 时为 user0/user999 均 `_a291`）**并且** `rm -f wechatai.db-wal/-shm`，否则旧 WAL 会覆盖写入。
   - **强制停止 App 后桥接可能不自动拉起**：界面会显示「桥接服务：未启动」、端口无监听。恢复方式 = 再 `am force-stop` 后重新 `am start`。插件 trace 默认关闭；PC 上的 Mock/mock 端口映射随会话结束已清理，新会话需自行启动。
 - **红线**：① 已交付的 B1/B2/C1/C3/C4.1/C4.3/C4.2/C4.4 不重做；② 插件禁止调 WA `downloadImg`、禁止新增线程/定时器，改插件必须升 version+改 main.java+重推+重启微信（语音 ASR 起插件 1.4.x，voice_b64/voice_ms 为可选字段）；③ `Http.java` 大响应分块读取不得回退逐字符读；④ 协议新增字段必须可选、protocol 保持 1、文本链路不回归（C4 系列未新增协议字段）；⑤ 任何 Key/token 不落仓库/文档/日志/截图/提交；⑥ C4 缓存/DB 约束：只缓存成功且非空描述、失败不缓存、换 provider/model/BaseURL 必须失效、统计只放内存；DB 当前为 **v2**（v1→v2 只 ADD COLUMN，禁止破坏性回退；`onDowngrade` 保留数据）；媒体**字节不落库**（messages 只存 msg_type/media_path/media_md5）。
 - **第一小时建议顺序**：读本文 → `git status` / 基线 **322/113** → 恢复环境（adb forward + 取 token + `/v1/ping`；**注意现在有两套实例：18765=user0、18766=user999**）→ 输出「阅读清单+计划+风险」等用户确认 → 按 §7.2 或用户指定任务推进。

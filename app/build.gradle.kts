@@ -14,6 +14,7 @@ android {
         targetSdk = 34
         versionCode = 31
         versionName = "1.8.1"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
@@ -62,6 +63,12 @@ dependencies {
     // 纯 JVM 真实 SQLite（约 14MB）：让 C4.2 的 v1→v2 迁移在真实 SQLite 上执行并断言旧数据保留，
     // 替代 151MB 的 Robolectric android-all（见 docs/06 §17.6）
     testImplementation("org.xerial:sqlite-jdbc:3.46.1.3")
+
+    // Instrumented 测试（2026-12-04，审查报告测试缺口第 2 条）：真机 MediaCodec 路径
+    // （VoiceWav.decodeMp3ToPcm 只能在真实设备上验证，JVM 单测无法覆盖）
+    androidTestImplementation("androidx.test:runner:1.5.2")
+    androidTestImplementation("androidx.test.ext:junit:1.1.5")
+    androidTestImplementation("junit:junit:4.13.2")
 }
 // 把仓库根目录的插件打包进 APK assets，供「一键部署」使用
 val syncPluginAssets by tasks.registering(Copy::class) {
