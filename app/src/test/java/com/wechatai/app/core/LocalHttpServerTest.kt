@@ -18,7 +18,7 @@ import java.net.Socket
 /**
  * P2-5 / P2-6：桥接入口 LocalHttpServer 的真实 socket 级单测（纯 JVM，回环 + 随机端口，不联网）。
  *
- * 覆盖：2MB 请求体显式 413、正常请求 200、超长 header 行截断不崩、连接正常关闭。
+ * 覆盖：2MiB 请求体上限、完整读取、队列上限和连接关闭。
  */
 class LocalHttpServerTest {
 
@@ -121,15 +121,15 @@ class LocalHttpServerTest {
     }
 
     @Test
-    fun oversizedHeaderLineIsTruncatedWithoutCrashing() {
+    fun oversizedHeaderLineIsRejectedWithoutCallingRouter() {
         val longHeader = "X-Long: " + "b".repeat(20_000)
         val response = sendRaw(
             "GET /v1/ping HTTP/1.1\r\n" +
                 longHeader + "\r\n" +
                 "Host: 127.0.0.1\r\n\r\n",
         )
-        assertEquals("超长 header 行应被截断但仍正常响应", "HTTP/1.1 200 OK", statusLine(response))
-        assertEquals("请求仍被正确路由", "/v1/ping", lastRequest?.path)
+        assertEquals("HTTP/1.1 431 Request Header Fields Too Large", statusLine(response))
+        assertEquals(null, lastRequest)
     }
 
     @Test
@@ -140,10 +140,118 @@ class LocalHttpServerTest {
     }
 
     @Test
-    fun routerExceptionBecomes500AndConnectionStillCloses() {
+    fun routerErrorResponseAndConnectionStillCloses() {
         val response = post("/boom", "{}")
         assertEquals("HTTP/1.1 400 Bad Request", statusLine(response))
         assertTrue("响应应包含错误码", response.contains("bad_request"))
+    }
+
+    @Test
+    fun invalidLengthAndPartialBodyNeverReachRouter() {
+        val base = "POST /v1/event HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+        assertEquals("HTTP/1.1 413 Payload Too Large", statusLine(sendRaw(base + "Content-Length: 999999999999\r\n\r\n")))
+        assertEquals("HTTP/1.1 400 Bad Request", statusLine(sendRaw(base + "Content-Length: invalid\r\n\r\n")))
+        assertEquals("HTTP/1.1 400 Bad Request", statusLine(sendRaw(base + "Content-Length: 0\r\nContent-Length: 0\r\n\r\n")))
+        connect().use { socket ->
+            socket.getOutputStream().write((base + "Content-Length: 5\r\n\r\n{}").toByteArray())
+            socket.shutdownOutput()
+            assertEquals("HTTP/1.1 400 Bad Request", statusLine(readAll(socket.getInputStream())))
+        }
+        assertTrue(seenPaths.isEmpty())
+    }
+
+    @Test
+    fun totalHeaderDeadlineAndRestartCloseOldSockets() {
+        server.stop()
+        server = LocalHttpServer(HttpRouter { HttpResponseData() }, requestTimeoutMs = 250)
+        assertTrue(server.start(0))
+        connect().use { socket ->
+            socket.getOutputStream().write("GET /health HTTP/1.1\r\n".toByteArray())
+            assertEquals("HTTP/1.1 408 Request Timeout", statusLine(readAll(socket.getInputStream())))
+        }
+        val sockets = (1..6).map { connect() }
+        try {
+            server.stop()
+            sockets.forEach { socket ->
+                val closed = try { socket.getInputStream().read() == -1 } catch (_: java.net.SocketException) { true }
+                assertTrue(closed)
+            }
+            assertTrue(server.start(0))
+            assertEquals("HTTP/1.1 200 OK", statusLine(sendRaw("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")))
+        } finally {
+            sockets.forEach { it.close() }
+        }
+    }
+
+    @Test
+    fun slowEventPoolKeepsHealthReadsAvailableAndRejectsExcessEvents() {
+        server.stop()
+        val started = java.util.concurrent.CountDownLatch(4)
+        val release = java.util.concurrent.CountDownLatch(1)
+        server = LocalHttpServer(HttpRouter { request ->
+            if (request.path == "/v1/event") {
+                started.countDown()
+                release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            HttpResponseData()
+        })
+        assertTrue(server.start(0))
+        val executor = java.util.concurrent.Executors.newFixedThreadPool(9)
+        val busy = java.util.concurrent.CountDownLatch(1)
+        try {
+            repeat(4) { executor.submit { post("/v1/event", "{}") } }
+            assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            repeat(5) {
+                executor.submit {
+                    if (statusLine(post("/v1/event", "{}")) == "HTTP/1.1 503 Service Unavailable") busy.countDown()
+                }
+            }
+            assertTrue(busy.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals("HTTP/1.1 200 OK", statusLine(sendRaw("GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n")))
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun preflightRejectsBeforeBodyAndSlowMediaDoesNotUseTextWorkers() {
+        server.stop()
+        val started = java.util.concurrent.CountDownLatch(2)
+        val release = java.util.concurrent.CountDownLatch(1)
+        server = LocalHttpServer(object : HttpRouter {
+            override fun preflight(request: HttpRequest): HttpResponseData? =
+                if (request.path == "/denied") HttpResponseData(401) else null
+
+            override fun isMediaEvent(request: HttpRequest): Boolean = request.body == "media"
+
+            override fun handle(request: HttpRequest): HttpResponseData {
+                if (isMediaEvent(request)) {
+                    started.countDown()
+                    release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+                }
+                return HttpResponseData()
+            }
+        })
+        assertTrue(server.start(0))
+        val executor = java.util.concurrent.Executors.newFixedThreadPool(7)
+        val mediaBusy = java.util.concurrent.CountDownLatch(1)
+        try {
+            val denied = sendRaw("POST /denied HTTP/1.1\r\nHost: localhost\r\nContent-Length: 32\r\n\r\n")
+            assertEquals("HTTP/1.1 401 Unauthorized", statusLine(denied))
+            repeat(2) { executor.submit { post("/v1/event", "media") } }
+            assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            repeat(5) {
+                executor.submit {
+                    if (statusLine(post("/v1/event", "media")) == "HTTP/1.1 503 Service Unavailable") mediaBusy.countDown()
+                }
+            }
+            assertTrue(mediaBusy.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertEquals("HTTP/1.1 200 OK", statusLine(post("/v1/event", "text")))
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
     }
 
     @Test
@@ -156,6 +264,15 @@ class LocalHttpServerTest {
             // 服务端关闭连接后，再读应得到 -1（不挂起）
             assertEquals("响应后应关闭连接", -1, input.read())
         }
+    }
+
+    @Test
+    fun forwardedLoopbackHostMayUseDifferentPort() {
+        val otherPort = if (server.boundPort == 1) 2 else 1
+        val base = "GET /v1/ping HTTP/1.1\r\nHost: "
+        assertEquals("HTTP/1.1 200 OK", statusLine(sendRaw(base + "127.0.0.1:$otherPort\r\n\r\n")))
+        assertEquals("HTTP/1.1 400 Bad Request", statusLine(sendRaw(base + "external.invalid:$otherPort\r\n\r\n")))
+        assertEquals("HTTP/1.1 400 Bad Request", statusLine(sendRaw(base + "localhost:65536\r\n\r\n")))
     }
 
     @Test

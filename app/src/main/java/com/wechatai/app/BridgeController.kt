@@ -2,6 +2,7 @@ package com.wechatai.app
 
 import com.wechatai.app.BuildConfig
 import com.wechatai.app.core.bridge.BridgeJson
+import com.wechatai.app.core.bridge.BridgeAuth
 import com.wechatai.app.core.bridge.EventGate
 import com.wechatai.app.core.bridge.HttpRequest
 import com.wechatai.app.core.bridge.HttpResponseData
@@ -15,13 +16,21 @@ import java.net.URLDecoder
 /** 桥接路由：鉴权、限频、事件处理、状态查询 */
 class BridgeController(private val container: AppContainer) : HttpRouter {
 
-    override fun handle(request: HttpRequest): HttpResponseData {
-        val cfg = container.settings.current()
-        val tokenRequired = cfg.bridge.authEnabled && cfg.bridge.token.isNotBlank()
-        val token = request.headers["x-wcai-token"] ?: ""
-        if (tokenRequired && !tokenEquals(token, cfg.bridge.token)) {
+    override fun preflight(request: HttpRequest): HttpResponseData? {
+        if (!BridgeAuth.visible(request.path, BuildConfig.DEBUG)) {
+            return json(404, BridgeJson.errorResponse("not_found", "未知接口"))
+        }
+        if (!BridgeAuth.accepts(container.settings.current().bridge, request, BuildConfig.DEBUG)) {
             return json(401, BridgeJson.errorResponse("unauthorized", "令牌无效"))
         }
+        return null
+    }
+
+    override fun isMediaEvent(request: HttpRequest): Boolean =
+        Json.obj(request.body)?.optJSONObject("message")?.optString("msg_type")?.trim()?.lowercase() in MEDIA_TYPES
+
+    override fun handle(request: HttpRequest): HttpResponseData {
+        preflight(request)?.let { return it }
         return when {
             request.method == "GET" && request.path == "/v1/ping" -> json(200, ping())
             request.method == "GET" && request.path == "/v1/plugin/config" -> json(200, pluginConfig())
@@ -39,9 +48,10 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
             BuildConfig.DEBUG && request.method == "POST" && request.path == "/v1/debug/media/reanalyze" -> debugMediaReanalyze(request.body)
             BuildConfig.DEBUG && request.method == "GET" && request.path == "/v1/debug/media/history" -> json(200, debugMediaHistory(request.query))
             BuildConfig.DEBUG && request.method == "POST" && request.path == "/v1/debug/reset" -> {
-                container.resetAllData(); json(200, JSONObject().put("ok", true))
+                container.resetAllData()
+                json(200, JSONObject().put("ok", true))
             }
-            else -> json(404, BridgeJson.errorResponse("not_found", "未知接口 " + request.path))
+            else -> json(404, BridgeJson.errorResponse("not_found", "未知接口"))
         }
     }
 
@@ -168,11 +178,12 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
         return try {
             val o = Json.obj(body) ?: return json(400, BridgeJson.errorResponse("bad_request", "invalid json"))
             val next = com.wechatai.app.core.config.AppSettings.fromJson(o)
+            val oldPort = container.settings.current().bridge.port
             container.settings.save(next)
-            container.restartBridge()
-            json(200, JSONObject().put("ok", true))
+            val response = json(200, JSONObject().put("ok", true))
+            if (next.bridge.port == oldPort) response else response.copy(afterResponse = { container.restartBridge() })
         } catch (e: Exception) {
-            json(500, BridgeJson.errorResponse("internal_error", e.message ?: "error"))
+            json(500, BridgeJson.errorResponse("internal_error", "设置保存失败"))
         }
     }
 
@@ -378,13 +389,8 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
     private fun skip(reason: String): JSONObject = JSONObject()
         .put("ok", true).put("action", "skip").put("reason", reason)
 
-    /** P2-6：定长时间比较（避免逐字符比较的计时侧信道）；任一侧为空一律视为不等 */
-    private fun tokenEquals(actual: String, expected: String): Boolean {
-        if (expected.isEmpty() || actual.isEmpty()) return false
-        return java.security.MessageDigest.isEqual(
-            actual.toByteArray(Charsets.UTF_8),
-            expected.toByteArray(Charsets.UTF_8),
-        )
+    private companion object {
+        val MEDIA_TYPES = setOf("image", "emoji", "voice")
     }
 
     private fun json(code: Int, obj: JSONObject): HttpResponseData = HttpResponseData(code, obj.toString())

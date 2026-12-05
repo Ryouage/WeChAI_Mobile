@@ -1,6 +1,7 @@
 package com.wechatai.app.core
 
 import com.wechatai.app.core.bridge.HttpRequest
+import com.wechatai.app.core.bridge.BridgeAuth
 import com.wechatai.app.core.bridge.HttpResponseData
 import com.wechatai.app.core.bridge.HttpRouter
 import com.wechatai.app.core.bridge.LocalHttpServer
@@ -30,22 +31,29 @@ class BridgeAuthTest {
 
     /** 与 BridgeController.handle 相同的鉴权前置逻辑（定长时间比较 + authEnabled 开关） */
     private fun authRouter(): HttpRouter = HttpRouter { request ->
-        val cfg = settings
-        val tokenRequired = cfg.bridge.authEnabled && cfg.bridge.token.isNotBlank()
-        val provided = request.headers["x-wcai-token"] ?: ""
-        if (tokenRequired && !tokenEquals(provided, cfg.bridge.token)) {
+        if (!BridgeAuth.accepts(settings.bridge, request, debugBuild = true)) {
             HttpResponseData(401, "{\"ok\":false,\"code\":\"unauthorized\"}")
         } else {
             HttpResponseData(200, "{\"ok\":true}")
         }
     }
 
-    private fun tokenEquals(actual: String, expected: String): Boolean {
-        if (expected.isEmpty() || actual.isEmpty()) return false
-        return java.security.MessageDigest.isEqual(
-            actual.toByteArray(Charsets.UTF_8),
-            expected.toByteArray(Charsets.UTF_8),
-        )
+    @Test
+    fun debugWritesRequireTokenAndReleaseHidesDebugRoutes() {
+        val disabled = BridgeConfig(authEnabled = false, token = token)
+        val paths = listOf("/v1/debug/reset", "/v1/debug/settings")
+        for (path in paths) {
+            val request = HttpRequest("POST", path, "", emptyMap(), "{}", "127.0.0.1")
+            assertFalse(BridgeAuth.accepts(disabled, request, debugBuild = true))
+            assertTrue(BridgeAuth.accepts(disabled, request.copy(headers = mapOf("x-wcai-token" to token)), debugBuild = true))
+        }
+        for (route in paths + listOf("logs", "state", "consolidate", "reflect", "media/history", "media/reanalyze")
+            .map { "/v1/debug/$it" }
+        ) {
+            assertFalse(BridgeAuth.visible(route, debugBuild = false))
+            assertTrue(BridgeAuth.visible(route, debugBuild = true))
+        }
+        assertTrue(BridgeAuth.visible("/v1/event", debugBuild = false))
     }
 
     @Before
@@ -103,10 +111,10 @@ class BridgeAuthTest {
 
     @Test
     fun tokenComparisonIsCaseAndLengthSensitive() {
-        assertFalse(tokenEquals(token.uppercase(), token))
-        assertFalse(tokenEquals(token + "x", token))
-        assertFalse("空 token 永不匹配", tokenEquals("", ""))
-        assertTrue(tokenEquals(token, token))
+        assertFalse(BridgeAuth.tokenEquals(token.uppercase(), token))
+        assertFalse(BridgeAuth.tokenEquals(token + "x", token))
+        assertFalse("空 token 永不匹配", BridgeAuth.tokenEquals("", ""))
+        assertTrue(BridgeAuth.tokenEquals(token, token))
     }
 
     @Test

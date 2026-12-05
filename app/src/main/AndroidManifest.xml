@@ -58,10 +58,10 @@
                 android:value="personal-ai-agent: bridges WeChat messages to a local LLM engine with layered memory" />
         </service>
 
-        <!-- 由 WAuxiliary 插件 startService 唤醒被系统冻结的 App 进程 -->
+        <!-- 旧唤醒服务仅限应用内部访问。插件使用下方 Receiver。 -->
         <service
             android:name=".service.WakeService"
-            android:exported="true" />
+            android:exported="false" />
 
         <!-- 由 WAuxiliary 插件发送显式广播唤醒被系统冻结的 App（无危险权限，仅触发自身服务） -->
         <receiver
