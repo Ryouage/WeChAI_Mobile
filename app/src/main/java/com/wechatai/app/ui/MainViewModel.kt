@@ -303,7 +303,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val result = withContext(Dispatchers.IO) {
                 try {
                     val cache = container.mediaCache
-                    val stored = cache.storeBase64(VISION_TEST_IMAGE_B64, "image/png", "")
+                    val stored = cache.storeBase64(VISION_TEST_IMAGE_B64)
                     val file = cache.readableFile(stored?.path)
                         ?: return@withContext TestState(false, false, "视觉测试失败：无法读取测试图片")
                     val t0 = System.currentTimeMillis()

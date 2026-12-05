@@ -4,10 +4,7 @@ import com.wechatai.app.core.config.ProviderConfig
 import com.wechatai.app.core.util.Json
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.InputStream
-import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
-import java.net.URL
 
 /** 多模态图片：base64 直传（不含 data: 前缀），不做截断 */
 data class LlmImage(val base64: String, val mime: String = "image/jpeg")
@@ -60,52 +57,53 @@ interface LlmTransport {
 
 /** 基于 HttpURLConnection 的默认实现（Android / JVM 通用） */
 class UrlConnectionTransport : LlmTransport {
-    override fun post(url: String, headers: Map<String, String>, body: String, connectTimeoutMs: Long, readTimeoutMs: Long): HttpResponse {
-        val conn = open(url, connectTimeoutMs, readTimeoutMs)
-        conn.requestMethod = "POST"
-        conn.doOutput = true
-        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-        try {
-            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            return read(conn)
-        } finally {
-            conn.disconnect()
-        }
-    }
+    override fun post(url: String, headers: Map<String, String>, body: String, connectTimeoutMs: Long, readTimeoutMs: Long): HttpResponse =
+        execute(url, headers, connectTimeoutMs, readTimeoutMs, body)
 
-    override fun get(url: String, headers: Map<String, String>, connectTimeoutMs: Long, readTimeoutMs: Long): HttpResponse {
-        val conn = open(url, connectTimeoutMs, readTimeoutMs)
-        conn.requestMethod = "GET"
-        headers.forEach { (k, v) -> conn.setRequestProperty(k, v) }
-        try {
-            return read(conn)
-        } finally {
-            conn.disconnect()
-        }
-    }
+    override fun get(url: String, headers: Map<String, String>, connectTimeoutMs: Long, readTimeoutMs: Long): HttpResponse =
+        execute(url, headers, connectTimeoutMs, readTimeoutMs, null)
 
-    private fun open(url: String, connectTimeoutMs: Long, readTimeoutMs: Long): HttpURLConnection {
-        val conn = URL(url).openConnection() as HttpURLConnection
-        conn.connectTimeout = connectTimeoutMs.toInt()
-        conn.readTimeout = readTimeoutMs.toInt()
-        conn.instanceFollowRedirects = true
-        return conn
-    }
-
-    private fun read(conn: HttpURLConnection): HttpResponse {
-        val code = try {
-            conn.responseCode
+    private fun execute(
+        url: String,
+        headers: Map<String, String>,
+        connectTimeoutMs: Long,
+        readTimeoutMs: Long,
+        body: String?,
+    ): HttpResponse {
+        val readMs = readTimeoutMs.takeIf { it > 0 } ?: 60_000
+        return try {
+            RequestBudget.limit(readMs) { budget ->
+                withHttpConnection(url, budget, connectTimeoutMs, readMs) { connection ->
+                    connection.requestMethod = if (body == null) "GET" else "POST"
+                    headers.forEach { (key, value) -> connection.setRequestProperty(key, value) }
+                    if (body != null) {
+                        val bytes = body.toByteArray(Charsets.UTF_8)
+                        connection.doOutput = true
+                        connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                        connection.setFixedLengthStreamingMode(bytes.size)
+                        connection.outputStream.use { it.write(bytes) }
+                    }
+                    val status = connection.responseCode
+                    if (status !in 200..299) return@withHttpConnection HttpResponse(status, "")
+                    if (connection.contentLengthLong > MAX_RESPONSE_BYTES) {
+                        throw LlmException("llm_error", "响应超过大小上限", status)
+                    }
+                    val bytes = connection.inputStream.use { it.readBounded(MAX_RESPONSE_BYTES, budget) }
+                        ?: throw LlmException("llm_error", "响应超过大小上限", status)
+                    HttpResponse(status, String(bytes, Charsets.UTF_8))
+                }
+            }
         } catch (e: SocketTimeoutException) {
             throw LlmException("timeout", "网络请求超时", 0, e)
-        }
-        val stream: InputStream? = if (code in 200..299) conn.inputStream else conn.errorStream
-        val body = try {
-            stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        } catch (e: LlmException) {
+            throw e
         } catch (e: Exception) {
-            ""
+            throw LlmException("network_error", "无法完成网络请求", 0, e)
         }
-        return HttpResponse(code, body)
+    }
+
+    companion object {
+        private const val MAX_RESPONSE_BYTES = 8 * 1024 * 1024
     }
 }
 
@@ -149,7 +147,7 @@ class OpenAiCompatibleClient(
         val resp = transport.post(url, headers, body.toString(), 15_000L, provider.timeoutMs)
         val latency = System.currentTimeMillis() - t0
         if (resp.code !in 200..299) throw errorFromHttp(resp)
-        val root = Json.obj(resp.body) ?: throw LlmException("llm_error", "无法解析响应: ${resp.body.take(200)}", resp.code)
+        val root = Json.obj(resp.body) ?: throw LlmException("llm_error", "无法解析响应", resp.code)
         val choices = root.optJSONArray("choices") ?: throw LlmException("llm_error", "响应缺少 choices", resp.code)
         if (choices.length() == 0) throw LlmException("llm_error", "响应 choices 为空", resp.code)
         val message = choices.getJSONObject(0).optJSONObject("message")
@@ -375,10 +373,12 @@ class GeminiClient(
 }
 
 internal fun errorFromHttp(resp: HttpResponse): LlmException {
-    val root = Json.obj(resp.body)
-    val msg = root?.optJSONObject("error")?.optString("message")
-        ?: root?.optString("message")
-        ?: root?.optString("error")
-        ?: ("HTTP ${resp.code}: " + resp.body.take(300))
-    return LlmException("llm_error", msg, resp.code)
+    val reason = when (resp.code) {
+        401, 403 -> "invalid api key or insufficient permissions"
+        429 -> "上游请求受限"
+        in 300..399 -> "上游重定向"
+        in 500..599 -> "上游服务错误"
+        else -> "上游拒绝请求"
+    }
+    return LlmException("llm_error", "HTTP ${resp.code}: $reason", resp.code)
 }

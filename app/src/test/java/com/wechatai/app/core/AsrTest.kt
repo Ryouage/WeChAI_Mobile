@@ -107,6 +107,109 @@ class AsrClientTest {
     }
 }
 
+class AsrHttpTransportTest {
+    private fun withServer(
+        serve: (String, ByteArray, java.io.OutputStream) -> Unit,
+        test: (String) -> Unit,
+    ) {
+        java.net.ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1")).use { listener ->
+            val worker = Thread {
+                while (!listener.isClosed) {
+                    val client = try { listener.accept() } catch (_: java.io.IOException) { break }
+                    client.use { socket ->
+                        socket.soTimeout = 3_000
+                        try {
+                            val input = java.io.BufferedInputStream(socket.getInputStream())
+                            val path = line(input).split(' ')[1]
+                            var length = 0
+                            while (true) {
+                                val header = line(input)
+                                if (header.isEmpty()) break
+                                if (header.startsWith("Content-Length:", ignoreCase = true)) {
+                                    length = header.substringAfter(':').trim().toInt()
+                                }
+                            }
+                            val body = ByteArray(length)
+                            java.io.DataInputStream(input).readFully(body)
+                            serve(path, body, socket.getOutputStream())
+                        } catch (_: java.io.IOException) {
+                            // 客户端超期断开时，服务端可能无法继续写入。
+                        }
+                    }
+                }
+            }.apply { isDaemon = true; start() }
+            try {
+                test("http://127.0.0.1:${listener.localPort}")
+            } finally {
+                listener.close()
+                worker.join(2_000)
+            }
+        }
+    }
+
+    private fun line(input: java.io.InputStream): String = buildString {
+        while (true) {
+            val byte = input.read()
+            if (byte == '\n'.code) break
+            if (byte < 0) throw java.io.EOFException()
+            if (byte != '\r'.code) append(byte.toChar())
+        }
+    }
+
+    private fun request(base: String, path: String, timeoutMs: Long = 3_000): Pair<Int, String> =
+        com.wechatai.app.core.llm.UrlConnectionAsrTransport(timeoutMs).postMultipart(
+            base + path, mapOf("Authorization" to "Bearer synthetic-test-credential"),
+            mapOf("language" to "zh"), "file", "voice.wav", byteArrayOf(1, 2, 3), "audio/wav",
+        )
+
+    @Test
+    fun sendsMultipartAndDoesNotFollowRedirect() {
+        val nextCalls = java.util.concurrent.atomic.AtomicInteger()
+        val received = java.util.concurrent.atomic.AtomicReference<ByteArray>()
+        withServer(
+            serve = { path, body, out ->
+                if (path == "/redirect") {
+                    received.set(body)
+                    out.write("HTTP/1.1 307 Temporary Redirect\r\nLocation: /next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                } else {
+                    nextCalls.incrementAndGet()
+                    out.write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                }
+            },
+        ) { base ->
+            assertEquals(307 to "", request(base, "/redirect"))
+            assertEquals(0, nextCalls.get())
+            val body = received.get().decodeToString()
+            assertTrue(body.contains("name=\"language\"\r\n\r\nzh"))
+            assertTrue(body.contains("name=\"file\"; filename=\"voice.wav\""))
+            assertTrue(body.contains("Content-Type: audio/wav\r\n\r\n\u0001\u0002\u0003"))
+        }
+    }
+
+    @Test
+    fun oversizedAndSlowResponsesFallBackWithoutExposingBody() = withServer(
+        serve = { path, _, out ->
+            if (path == "/oversize") {
+                val bytes = ByteArray(256 * 1024 + 1)
+                out.write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".toByteArray())
+                out.write(bytes)
+            } else {
+                out.write("HTTP/1.1 200 OK\r\nContent-Length: 15\r\nConnection: close\r\n\r\n".toByteArray())
+                repeat(15) {
+                    out.write('{'.code)
+                    out.flush()
+                    Thread.sleep(30)
+                }
+            }
+        },
+    ) { base ->
+        assertEquals(0 to "", request(base, "/oversize"))
+        val started = System.nanoTime()
+        assertEquals(0 to "", request(base, "/slow", timeoutMs = 220))
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 1_500)
+    }
+}
+
 class AsrConfigTest {
     @Test
     fun `合并开关同步置位 enabled 与 consent`() {

@@ -1,9 +1,6 @@
 package com.wechatai.app.core.llm
 
 import com.wechatai.app.core.config.ProviderConfig
-import java.io.ByteArrayOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
 
 /**
  * 语音 ASR 客户端（2026-11-29 语音 ASR Phase V1）：
@@ -14,12 +11,12 @@ import java.net.URL
  * 传输抽象：AsrTransport（默认 URLConnection 实现，测试注入假实现）。
  */
 interface AsrTransport {
-    /** 返回 (httpStatus, bodyText)；异常由实现转成 (0, 错误信息) */
+    /** 返回状态码和成功正文，传输失败返回 0 和空正文。 */
     fun postMultipart(url: String, headers: Map<String, String>, fields: Map<String, String>, fileField: String, fileName: String, fileBytes: ByteArray, fileMime: String): Pair<Int, String>
 }
 
 /** 基于 HttpURLConnection 的默认传输 */
-class UrlConnectionAsrTransport : AsrTransport {
+class UrlConnectionAsrTransport(private val timeoutMs: Long = 30_000) : AsrTransport {
     override fun postMultipart(
         url: String,
         headers: Map<String, String>,
@@ -29,42 +26,60 @@ class UrlConnectionAsrTransport : AsrTransport {
         fileBytes: ByteArray,
         fileMime: String,
     ): Pair<Int, String> {
-        val boundary = "----WeChatAI" + System.currentTimeMillis()
-        val bos = ByteArrayOutputStream()
-        fun part(s: String) = bos.write(s.toByteArray(Charsets.UTF_8))
-        for ((k, v) in fields) {
-            part("--$boundary\r\nContent-Disposition: form-data; name=\"$k\"\r\n\r\n$v\r\n")
-        }
-        part("--$boundary\r\nContent-Disposition: form-data; name=\"$fileField\"; filename=\"$fileName\"\r\n")
-        part("Content-Type: $fileMime\r\n\r\n")
-        bos.write(fileBytes)
-        part("\r\n--$boundary--\r\n")
-        val body = bos.toByteArray()
-        return try {
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                connectTimeout = 15_000
-                readTimeout = 30_000
-                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
-                headers.forEach { (k, v) -> setRequestProperty(k, v) }
-                doOutput = true
-                setFixedLengthStreamingMode(body.size)
+        if (fileBytes.isEmpty() || fileBytes.size > MAX_AUDIO_BYTES) return 0 to ""
+        val boundary = "----WeChatAI" + java.util.UUID.randomUUID()
+        val prefix = buildString {
+            for ((key, value) in fields) {
+                append("--$boundary\r\nContent-Disposition: form-data; name=\"$key\"\r\n\r\n$value\r\n")
             }
-            conn.outputStream.use { it.write(body) }
-            val status = conn.responseCode
-            val text = (if (status in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
-            status to text
-        } catch (t: Throwable) {
-            0 to (t.message ?: t.toString())
+            append("--$boundary\r\nContent-Disposition: form-data; name=\"$fileField\"; filename=\"$fileName\"\r\n")
+            append("Content-Type: $fileMime\r\n\r\n")
+        }.toByteArray(Charsets.UTF_8)
+        if (prefix.size > 16_384) return 0 to ""
+        val suffix = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+        return try {
+            RequestBudget.limit(timeoutMs) { budget ->
+                withHttpConnection(url, budget, 10_000, timeoutMs) { connection ->
+                    connection.requestMethod = "POST"
+                    connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                    headers.forEach { (key, value) -> connection.setRequestProperty(key, value) }
+                    connection.doOutput = true
+                    connection.setFixedLengthStreamingMode(prefix.size.toLong() + fileBytes.size + suffix.size)
+                    connection.outputStream.use { out ->
+                        out.write(prefix)
+                        var offset = 0
+                        while (offset < fileBytes.size) {
+                            budget.remainingMillis()
+                            val size = minOf(fileBytes.size - offset, 16_384)
+                            out.write(fileBytes, offset, size)
+                            offset += size
+                        }
+                        out.write(suffix)
+                    }
+                    val status = connection.responseCode
+                    if (status !in 200..299) return@withHttpConnection status to ""
+                    if (connection.contentLengthLong > MAX_RESPONSE_BYTES) return@withHttpConnection 0 to ""
+                    val response = connection.inputStream.use { it.readBounded(MAX_RESPONSE_BYTES, budget) }
+                        ?: return@withHttpConnection 0 to ""
+                    status to String(response, Charsets.UTF_8)
+                }
+            }
+        } catch (_: Exception) {
+            0 to ""
         }
+    }
+
+    companion object {
+        private const val MAX_AUDIO_BYTES = 32 * 1024 * 1024 + 44
+        private const val MAX_RESPONSE_BYTES = 256 * 1024
     }
 }
 
 class AsrClient(
     private val provider: ProviderConfig,
-    private val transport: AsrTransport = UrlConnectionAsrTransport(),
+    private val transport: AsrTransport = UrlConnectionAsrTransport(provider.timeoutMs.takeIf { it > 0 }?.coerceAtMost(30_000) ?: 30_000),
 ) {
-    data class AsrResult(val text: String, val raw: String)
+    data class AsrResult(val text: String)
 
     /** 转写音频字节（mp3 或 wav；失败返回 null——调用方回落占位） */
     fun transcribe(audioBytes: ByteArray, language: String = "zh", fileName: String = "voice.mp3", fileMime: String = "audio/mpeg"): AsrResult? {
@@ -88,7 +103,7 @@ class AsrClient(
         return try {
             val obj = org.json.JSONObject(body)
             val text = obj.optString("text", "").trim()
-            if (text.isEmpty()) null else AsrResult(text, body.take(200))
+            if (text.isEmpty()) null else AsrResult(text)
         } catch (t: Throwable) {
             null
         }

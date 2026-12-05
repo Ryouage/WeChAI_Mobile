@@ -7,6 +7,8 @@ import com.wechatai.app.core.llm.LlmImage
 import com.wechatai.app.core.llm.LlmMessage
 import com.wechatai.app.core.llm.LlmRequest
 import com.wechatai.app.core.llm.LlmTransport
+import com.wechatai.app.core.llm.RequestBudget
+import com.wechatai.app.core.llm.readBounded
 import com.wechatai.app.core.llm.UrlConnectionTransport
 import java.io.File
 import java.util.Base64
@@ -28,8 +30,13 @@ fun interface ImageDescriber {
  * 可选增强接口（C4.3）：能返回耗时与 token 用量的实现走这个；
  * 普通 [ImageDescriber] lambda 仍可继续使用（引擎退化用 try/catch 计时 + 0 用量，不影响缓存与降级）。
  */
+data class VisionAttempt(val apiAttempted: Boolean = false, val result: VisionDescResult? = null)
+
 interface DetailedImageDescriber : ImageDescriber {
     fun describeDetailed(imagePath: String, config: VisionConfig): VisionDescResult?
+
+    fun describeAttempt(imagePath: String, config: VisionConfig, mayUpload: () -> Boolean = { true }): VisionAttempt =
+        if (mayUpload()) VisionAttempt(apiAttempted = true, result = describeDetailed(imagePath, config)) else VisionAttempt()
 }
 
 /** 基于 OpenAI 兼容 / Anthropic / Gemini 视觉 API 的默认实现（复用 LlmClient 多模态序列化） */
@@ -40,44 +47,49 @@ class LlmVisionDescriber(
     override fun describe(imagePath: String, config: VisionConfig): String? =
         describeDetailed(imagePath, config)?.description
 
-    override fun describeDetailed(imagePath: String, config: VisionConfig): VisionDescResult? {
-        if (!config.isConfigured()) return null
+    override fun describeDetailed(imagePath: String, config: VisionConfig): VisionDescResult? =
+        describeAttempt(imagePath, config).result?.takeUnless { it.description.isBlank() }
+
+    override fun describeAttempt(
+        imagePath: String,
+        config: VisionConfig,
+        mayUpload: () -> Boolean,
+    ): VisionAttempt {
+        if (!config.isConfigured()) return VisionAttempt()
+        var attempted = false
         return try {
             val file = File(imagePath)
-            if (!file.isFile) return null
-            if (file.length() <= 0L || file.length() > MAX_IMAGE_BYTES) return null
-            val bytes = file.readBytes()
-            val mime = mimeOf(bytes) ?: return null
+            if (!file.isFile || file.length() !in 1..MAX_IMAGE_BYTES) return VisionAttempt()
+            val bytes = RequestBudget.limit(3_000) { budget ->
+                file.inputStream().use { it.readBounded(MAX_IMAGE_BYTES.toInt(), budget) }
+            } ?: return VisionAttempt()
+            val mime = mimeOf(bytes) ?: return VisionAttempt()
             val base64 = Base64.getEncoder().encodeToString(bytes)
-            // P2-8：视觉单次硬上限（只收紧不放宽）；超时即走失败降级，回落 Phase A 占位
-            val visionTimeout = SlowRequestGuard.effectiveVisionTimeoutMs(config.provider.timeoutMs)
-            val provider = if (visionTimeout != config.provider.timeoutMs) {
-                config.provider.copy(timeoutMs = visionTimeout)
-            } else {
-                config.provider
-            }
+            val timeout = SlowRequestGuard.effectiveVisionTimeoutMs(config.provider.timeoutMs)
+            val provider = config.provider.copy(timeoutMs = timeout)
             val client = LlmClientFactory.create(provider, transport)
-            val resp = client.chat(
+            if (!mayUpload()) return VisionAttempt()
+            RequestBudget.checkCurrent()
+            attempted = true
+            val response = client.chat(
                 LlmRequest(
-                    messages = listOf(LlmMessage(LlmMessage.USER, PROMPT, listOf(LlmImage(base64 = base64, mime = mime)))),
+                    messages = listOf(LlmMessage(LlmMessage.USER, PROMPT, listOf(LlmImage(base64, mime)))),
                     system = "",
                     temperature = 0.2,
                     maxTokens = config.maxTokens,
                 )
             )
-            val text = resp.text.trim()
-            if (text.isEmpty()) {
-                null
-            } else {
-                VisionDescResult(
-                    description = text.take(MAX_DESC_CHARS),
-                    latencyMs = resp.latencyMs,
-                    promptTokens = resp.promptTokens,
-                    completionTokens = resp.completionTokens,
-                )
-            }
-        } catch (e: Exception) {
-            null
+            VisionAttempt(
+                apiAttempted = true,
+                result = VisionDescResult(
+                    response.text.trim().take(MAX_DESC_CHARS),
+                    response.latencyMs,
+                    response.promptTokens,
+                    response.completionTokens,
+                ),
+            )
+        } catch (_: Exception) {
+            VisionAttempt(apiAttempted = attempted)
         }
     }
 

@@ -234,8 +234,8 @@ object VoiceWav {
      * mp3 文件 → WAV 字节（16-bit PCM）；解码失败返回 null。
      * 按设备可用解码器逐一尝试，**所有回退共享同一总期限**（P1-N3）。
      */
-    fun decodeMp3ToWav(mp3File: File, maxSeconds: Int = 60): ByteArray? {
-        val deadlineAt = monoNow() + TOTAL_TIMEOUT_MS
+    fun decodeMp3ToWav(mp3File: File, maxSeconds: Int = 60, timeoutMs: Long = TOTAL_TIMEOUT_MS): ByteArray? {
+        val deadlineAt = monoNow() + timeoutMs.coerceIn(1, TOTAL_TIMEOUT_MS)
         val names = mutableListOf<String>()
         try {
             val list = android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS)

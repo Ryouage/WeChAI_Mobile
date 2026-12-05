@@ -1,6 +1,9 @@
 package com.wechatai.app.core
 
 import com.wechatai.app.core.media.HttpMediaFetcher
+import com.wechatai.app.core.media.CdnHttp
+import com.wechatai.app.core.llm.RequestBudget
+import java.net.InetAddress
 import com.wechatai.app.core.media.MediaFetchAttempt
 import com.wechatai.app.core.media.MediaFetcher
 import org.junit.Assert.assertArrayEquals
@@ -12,6 +15,63 @@ import org.junit.Test
 
 /** Phase C1：表情包 URL 下载的 SSRF 白名单 + HttpMediaFetcher 失败语义（纯 JVM，不发起真实请求） */
 class MediaFetcherTest {
+
+    @Test
+    fun dnsPolicyRejectsPrivateAddressesAndPinsPublicDestination() {
+        val public = InetAddress.getByName("8.8.8.8")
+        val privateAddress = InetAddress.getByName("10.20.30.40")
+        val url = "https://mmsns.qpic.cn/sample"
+        var requested: InetAddress? = null
+        val mixed = HttpMediaFetcher({ listOf(public, privateAddress) }, { _, resolved, _, _ ->
+            requested = resolved
+            MediaFetchAttempt(200, byteArrayOf(7))
+        })
+        assertNull(mixed.fetch(url, 8))
+        assertNull(requested)
+
+        val allowed = HttpMediaFetcher({ listOf(public) }, { uri, resolved, _, _ ->
+            assertEquals("mmsns.qpic.cn", uri.host)
+            requested = resolved
+            MediaFetchAttempt(200, byteArrayOf(7))
+        })
+        assertEquals(7.toByte(), allowed.fetch(url, 8)?.single())
+        assertEquals(public, requested)
+        assertFalse(CdnHttp.isPublic(InetAddress.getByName("fc00::1")))
+        assertFalse(CdnHttp.isPublic(InetAddress.getByName("100.64.0.3")))
+        assertFalse(CdnHttp.isPublic(InetAddress.getByName("2001:db8::1")))
+        assertNull(MediaFetcher.resolveRedirectLocation(url, "http://mmsns.qpic.cn/sample"))
+    }
+
+    @Test
+    fun chunkedResponseReachesByteLimitAndTruncationIsRejected() {
+        fun response(payload: String, max: Int): ByteArray? = try {
+            RequestBudget.limit(1_000) { budget ->
+                CdnHttp.readResponse(payload.byteInputStream(), max, budget).bytes
+            }
+        } catch (_: java.io.IOException) {
+            null
+        }
+
+        val head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+        val body = "3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n"
+        assertEquals("abcde", response(head + body, 5)?.decodeToString())
+        assertNull(response(head + body, 4))
+        assertNull(response(head + body.substringBefore("0\r\n"), 5))
+        assertNull(response("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nabc", 5))
+    }
+
+    @Test
+    fun downloadIncludesDnsInTotalDeadline() {
+        val fetcher = HttpMediaFetcher(
+            resolve = { Thread.sleep(700); emptyList() },
+            request = { _, _, _, _ -> error("DNS failed to finish within the deadline") },
+            timeoutMs = 80,
+        )
+        val started = System.nanoTime()
+        assertNull(fetcher.fetch("https://mmsns.qpic.cn/sample", 8))
+        assertTrue((System.nanoTime() - started) / 1_000_000 < 600)
+    }
+
 
     @Test
     fun allowsWechatTencentCdnHosts() {

@@ -48,7 +48,7 @@ class AgentEngineTest {
     private val mediaCache by lazy { MediaCache(mediaDir) }
     private val fixtureImagePath by lazy {
         val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
-        requireNotNull(mediaCache.storeBytes(jpeg, "test_image")).path
+        requireNotNull(mediaCache.storeBytes(jpeg)).path
     }
 
     private fun settings(
@@ -467,7 +467,7 @@ class AgentEngineTest {
         val outsideImage = temp.newFile("untrusted.jpg").apply { writeBytes(File(fixtureImagePath).readBytes()) }
         val mp3 = byteArrayOf(0xFF.toByte(), 0xF3.toByte(), 0)
         val outsideVoice = temp.newFile("untrusted.mp3").apply { writeBytes(mp3) }
-        val voicePath = requireNotNull(mediaCache.storeBytes(mp3, "voice")).path
+        val voicePath = requireNotNull(mediaCache.storeBytes(mp3, voice = true)).path
         val images = mutableListOf<String>()
         val voices = mutableListOf<String>()
         val store = InMemoryAgentStore()

@@ -112,13 +112,7 @@ class ModelListClient(private val transport: LlmTransport) {
         return NON_CHAT_MARKERS.any { lower.contains(it) }
     }
 
-    private fun httpError(resp: HttpResponse): String {
-        val root = Json.obj(resp.body)
-        val msg = root?.optJSONObject("error")?.optString("message")
-            ?: root?.optString("message")
-            ?: resp.body.take(200)
-        return "HTTP ${resp.code}: $msg"
-    }
+    private fun httpError(resp: HttpResponse): String = errorFromHttp(resp).message.orEmpty()
 
     companion object {
         private val NON_CHAT_MARKERS = listOf(

@@ -2,12 +2,15 @@ package com.wechatai.app.core.media
 
 import java.io.File
 import java.util.Base64
-import java.util.UUID
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 
 /**
  * 图片字节的本地缓存（纯 JVM，目录由调用方注入，App 侧传 cacheDir/media）。
  *
- * 处理流程：字节/base64 → 大小限制 → 魔数校验（JPEG/PNG/GIF/WEBP）→ 写 .part → rename 原子替换 → trim。
+ * 处理流程：字节/base64 → 大小限制 → 魔数校验（JPEG/PNG/GIF/WEBP）→ 写独立临时文件 → 原子发布 → trim。
  * 只保证「尽力缓存」：任何异常都返回 null，由调用方回落占位，不影响主流程。
  */
 class MediaCache(private val dir: File) {
@@ -25,87 +28,99 @@ class MediaCache(private val dir: File) {
             val canonicalDir = dir.toPath().toRealPath()
             if (canonicalDir != expectedDir) return null
             val file = candidate.toPath().toRealPath()
-            file.toFile().takeIf { file.startsWith(canonicalDir) && it.isFile }
+            file.toFile().takeIf { file.startsWith(canonicalDir) && it.isFile && !it.name.endsWith(".part") }
         } catch (e: Exception) {
             null
         }
     }
 
-    /**
-     * 把已拿到的图片字节直接写入缓存目录（Phase C1：表情包 URL 下载后的落盘入口）。
-     * @param nameHint 文件名提示（一般为 image_md5 或 event_id），非法字符会被清洗。
-     * @return 写入成功返回本地绝对路径信息；null/空/超过 MAX_BYTES/魔数不识别均返回 null。
-     */
-    fun storeBytes(bytes: ByteArray?, nameHint: String): Stored? {
-        if (bytes == null || bytes.isEmpty()) return null
-        if (bytes.size > MAX_BYTES) return null
+    /** 字节内容决定路径。图片与语音入口分别校验允许的格式。 */
+    fun storeBytes(bytes: ByteArray?, voice: Boolean = false): Stored? {
+        if (bytes == null || bytes.isEmpty() || bytes.size > MAX_BYTES) return null
         val ext = sniffMagic(bytes) ?: return null
+        if (voice != (ext == "mp3")) return null
         return try {
-            write(bytes, ext, nameHint)
-        } catch (e: Exception) {
+            val digest = hex(MessageDigest.getInstance("SHA-256").digest(bytes))
+            synchronized(FILE_LOCK) { write(bytes, ext, digest) }
+        } catch (_: Exception) {
             null
         }
     }
 
-    /**
-     * 把 base64 图片写入缓存目录（解码后复用 [storeBytes]）。
-     * @param mime 插件上报的 MIME，仅作参考；落盘扩展名一律以字节魔数为准。
-     * @param nameHint 文件名提示（一般为 image_md5 或 event_id），非法字符会被清洗。
-     * @return 写入成功返回本地绝对路径信息，否则 null。
-     */
-    fun storeBase64(base64: String?, mime: String?, nameHint: String): Stored? {
+    fun storeBase64(base64: String?, voice: Boolean = false): Stored? {
         val raw = base64?.trim()
-        if (raw.isNullOrEmpty()) return null
+        if (raw.isNullOrEmpty() || raw.length > MAX_BASE64_CHARS) return null
         val bytes = try {
             Base64.getDecoder().decode(raw)
-        } catch (e: IllegalArgumentException) {
+        } catch (_: IllegalArgumentException) {
             return null
         }
-        return storeBytes(bytes, nameHint)
+        return storeBytes(bytes, voice)
     }
 
-    private fun write(bytes: ByteArray, ext: String, nameHint: String): Stored? {
+    /** 哈希也适用于升级前的缓存文件，任何桥接端提供的标签均不参与视觉缓存匹配。 */
+    fun contentKey(file: File): String? {
+        return try {
+            if (file.length() !in 1..MAX_BYTES.toLong()) return null
+            val digest = MessageDigest.getInstance("SHA-256")
+            var total = 0
+            file.inputStream().use { input ->
+                val buffer = ByteArray(8_192)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    total += count
+                    if (total > MAX_BYTES) return null
+                    digest.update(buffer, 0, count)
+                }
+            }
+            if (total > 0) "sha256-" + hex(digest.digest()) else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun write(bytes: ByteArray, ext: String, digest: String): Stored? {
         if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) return null
-        val hint = sanitizeHint(nameHint)
-        val target = File(dir, "img_" + hint + "." + ext)
-        val part = File(dir, target.name + ".part")
-        part.writeBytes(bytes)
-        // Windows 的 renameTo 不能覆盖已存在文件，先删旧文件（真机为 Android/Linux）
-        if (target.exists() && !target.delete()) {
-            part.delete()
-            return null
+        val parent = dir.absoluteFile.parentFile ?: return null
+        if (dir.toPath().toRealPath() != parent.toPath().toRealPath().resolve(dir.name)) return null
+        val target = File(dir, "sha256_" + digest + "." + ext)
+        if (!target.exists()) {
+            val part = File.createTempFile("wcai_", ".part", dir)
+            try {
+                part.writeBytes(bytes)
+                try {
+                    Files.move(part.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(part.toPath(), target.toPath())
+                }
+            } finally {
+                part.delete()
+            }
         }
-        if (!part.renameTo(target)) {
-            part.delete()
-            return null
-        }
-        trim()
+        if (readableFile(target.absolutePath) == null) return null
+        target.setLastModified(System.currentTimeMillis())
+        trimLocked(target)
         return Stored(target.absolutePath, bytes.size, ext)
     }
 
-    /** 清理缓存：文件数超过 40 或总字节超过 32MB 时，按 lastModified 从旧到新删除 */
-    fun trim() {
-        val files = dir.listFiles()?.filter { it.isFile } ?: return
+    fun trim() = synchronized(FILE_LOCK) { trimLocked() }
+
+    /** 临时文件只由创建者处理，刚发布的文件不参与本次淘汰。 */
+    private fun trimLocked(protected: File? = null) {
+        val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") } ?: return
         var count = files.size
         var total = files.sumOf { it.length() }
         if (count <= MAX_FILES && total <= MAX_TOTAL_BYTES) return
-        val ordered = files.sortedBy { it.lastModified() }
-        for (f in ordered) {
+        for (file in files.sortedWith(compareBy<File> { it.lastModified() }.thenBy { it.name })) {
             if (count <= MAX_FILES && total <= MAX_TOTAL_BYTES) break
-            val len = f.length()
-            if (f.delete()) {
+            if (file == protected) continue
+            val length = file.length()
+            if (file.delete()) {
                 count--
-                total -= len
+                total -= length
             }
         }
-    }
-
-    /** 文件名提示只保留 [0-9a-zA-Z_-]，清洗后为空则用 UUID */
-    private fun sanitizeHint(nameHint: String): String {
-        val cleaned = nameHint.filter {
-            it in '0'..'9' || it in 'a'..'z' || it in 'A'..'Z' || it == '_' || it == '-'
-        }.take(MAX_HINT_LEN)
-        return cleaned.ifEmpty { UUID.randomUUID().toString().replace("-", "") }
     }
 
     companion object {
@@ -115,7 +130,16 @@ class MediaCache(private val dir: File) {
         const val MAX_FILES = 40
         /** 缓存总字节上限 */
         const val MAX_TOTAL_BYTES = 32L * 1024 * 1024
-        private const val MAX_HINT_LEN = 64
+        const val MAX_BASE64_CHARS = ((MAX_BYTES + 2) / 3) * 4
+        private val FILE_LOCK = Any()
+        private const val HEX = "0123456789abcdef"
+
+        private fun hex(bytes: ByteArray): String = buildString(bytes.size * 2) {
+            for (byte in bytes) {
+                val value = byte.toInt() and 0xFF
+                append(HEX[value ushr 4]).append(HEX[value and 0x0F])
+            }
+        }
 
         /** 依据文件头魔数返回扩展名；不识别的图片返回 null */
         fun sniffMagic(bytes: ByteArray): String? {

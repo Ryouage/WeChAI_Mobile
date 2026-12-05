@@ -5,6 +5,7 @@ import com.wechatai.app.core.config.VisionConfig
 import com.wechatai.app.core.llm.HttpResponse
 import com.wechatai.app.core.media.LlmVisionDescriber
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -84,6 +85,21 @@ class VisionDescriberTest {
         assertNull(LlmVisionDescriber(transport).describe(tempImage(jpeg), cfg(enabled = false)))
         assertNull(LlmVisionDescriber(transport).describe(tempImage(jpeg), cfg(consent = false)))
         assertTrue(transport.requests.isEmpty())
+    }
+
+    @Test
+    fun onlyActualProviderAttemptsAreCountedWhenVisionFails() {
+        val transport = ScriptedTransport().apply {
+            responder = ScriptedTransport.Responder { _, _ -> HttpResponse(500, "{}") }
+        }
+        val describer = LlmVisionDescriber(transport)
+        val path = tempImage(jpeg)
+        assertFalse(describer.describeAttempt(path, cfg(), mayUpload = { false }).apiAttempted)
+        assertFalse(describer.describeAttempt("/no/such/file.jpg", cfg()).apiAttempted)
+        val failure = describer.describeAttempt(path, cfg())
+        assertTrue(failure.apiAttempted)
+        assertNull(failure.result)
+        assertEquals(1, transport.requests.size)
     }
 
     @Test

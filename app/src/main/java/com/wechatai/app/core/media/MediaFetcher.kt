@@ -1,10 +1,11 @@
 package com.wechatai.app.core.media
 
-import java.io.ByteArrayOutputStream
-import java.io.InputStream
-import java.net.HttpURLConnection
+import com.wechatai.app.core.llm.RequestBudget
+import java.net.InetAddress
 import java.net.URI
-import java.net.URL
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * 按 URL 获取图片字节（Phase C1：仅微信表情包允许联网下载）。
@@ -47,6 +48,9 @@ fun interface MediaFetcher {
             }
             val scheme = uri.scheme?.lowercase() ?: return false
             if (scheme != "http" && scheme != "https") return false
+            if (uri.userInfo != null || uri.fragment != null) return false
+            val defaultPort = if (scheme == "https") 443 else 80
+            if (uri.port != -1 && uri.port != defaultPort) return false
             val host = uri.host?.lowercase() ?: return false
             if (host.isEmpty() || host == "localhost") return false
             // IPv6 字面量（形如 [::1]）含冒号；普通域名不可能含冒号
@@ -70,12 +74,14 @@ fun interface MediaFetcher {
             val loc = location?.trim()
             if (loc.isNullOrEmpty()) return null
             if (!isAllowedUrl(currentUrl)) return null
+            val current = URI(currentUrl.trim())
             val next = try {
-                URI(currentUrl).resolve(loc).toString()
+                current.resolve(loc).toString()
             } catch (e: Exception) {
                 return null
             }
             if (next.isEmpty() || !isAllowedUrl(next)) return null
+            if (current.scheme.equals("https", ignoreCase = true) && !URI(next).scheme.equals("https", ignoreCase = true)) return null
             return next
         }
 
@@ -89,7 +95,7 @@ fun interface MediaFetcher {
          * - 最多跟随 [MAX_REDIRECT_HOPS] 次（超过即放弃，返回 null）；
          * - 最终只接受 2xx 且字节非空。
          *
-         * @param request 单次请求（生产环境为真实 HttpURLConnection，单测注入假实现）
+         * @param request 单次请求（生产环境使用校验过的连接地址，单测注入假实现）
          */
         fun fetchFollowingRedirects(
             url: String,
@@ -97,7 +103,7 @@ fun interface MediaFetcher {
             request: (String) -> MediaFetchAttempt,
         ): ByteArray? {
             if (maxBytes <= 0L || !isAllowedUrl(url)) return null
-            var current = url
+            var current = url.trim()
             var hops = 0
             while (true) {
                 val attempt = request(current)
@@ -110,7 +116,7 @@ fun interface MediaFetcher {
                     continue
                 }
                 if (code !in 200..299) return null
-                return attempt.bytes?.takeIf { it.isNotEmpty() }
+                return attempt.bytes?.takeIf { it.isNotEmpty() && it.size <= maxBytes }
             }
         }
     }
@@ -126,77 +132,52 @@ data class MediaFetchAttempt(
     val location: String? = null,
 )
 
-/**
- * 基于 HttpURLConnection 的默认实现：微信表情包 cdnurl 为 http、免鉴权、明文 PNG/WebP/GIF。
- *
- * P1-2（SSRF）：**不自动跟随重定向**（`instanceFollowRedirects = false`），手动解析 30x 的
- * `Location`（相对地址用 [URI.resolve] 解析），下一跳必须重新通过 [MediaFetcher.isAllowedUrl]；
- * 最多跟随 [MediaFetcher.MAX_REDIRECT_HOPS] 次，最终仍只接受 2xx。
- */
-class HttpMediaFetcher : MediaFetcher {
+/** 表情下载器。每一跳校验 DNS 答案并连接获准的具体地址。 */
+class HttpMediaFetcher internal constructor(
+    private val resolve: (String) -> List<InetAddress>,
+    private val request: (URI, InetAddress, Int, RequestBudget) -> MediaFetchAttempt,
+    private val timeoutMs: Long = 10_000,
+) : MediaFetcher {
+    constructor() : this({ host -> InetAddress.getAllByName(host).toList() }, CdnHttp::request)
 
-    override fun fetch(url: String, maxBytes: Long): ByteArray? =
-        // 非法 URL / 非法上限直接拒绝（绝不发起网络请求）；重定向由共享主循环统一校验
-        MediaFetcher.fetchFollowingRedirects(url, maxBytes) { next -> requestOnce(next, maxBytes) }
-
-    /** 单次请求：区分「拿到了 2xx 字节」与「3xx 的 Location」，其余失败一律 code=0 */
-    private fun requestOnce(url: String, maxBytes: Long): MediaFetchAttempt {
-        var conn: HttpURLConnection? = null
+    override fun fetch(url: String, maxBytes: Long): ByteArray? {
+        if (!MediaFetcher.isAllowedUrl(url) || maxBytes !in 1..MediaCache.MAX_BYTES.toLong()) return null
         return try {
-            val opened = URL(url).openConnection()
-            if (opened !is HttpURLConnection) return MediaFetchAttempt()
-            conn = opened
-            opened.connectTimeout = CONNECT_TIMEOUT_MS
-            opened.readTimeout = READ_TIMEOUT_MS
-            // P1-2：关掉自动跟随，30x 的 Location 必须重新过白名单
-            opened.instanceFollowRedirects = false
-            opened.useCaches = false
-            opened.requestMethod = "GET"
-            opened.setRequestProperty("User-Agent", USER_AGENT)
-            opened.setRequestProperty("Accept", "image/*,*/*;q=0.8")
-            val code = opened.responseCode
-            if (MediaFetcher.isRedirect(code)) {
-                return MediaFetchAttempt(code, null, opened.getHeaderField("Location"))
+            RequestBudget.limit(timeoutMs) { budget ->
+                MediaFetcher.fetchFollowingRedirects(url, maxBytes) { next ->
+                    val uri = URI(URI(next).toASCIIString())
+                    val addresses = resolveWithinDeadline(uri.host, budget)
+                    if (addresses.isEmpty() || addresses.any { !CdnHttp.isPublic(it) }) {
+                        MediaFetchAttempt()
+                    } else {
+                        addresses.distinct().take(3).asSequence()
+                            .map { address -> request(uri, address, maxBytes.toInt(), budget) }
+                            .firstOrNull { it.code != 0 } ?: MediaFetchAttempt()
+                    }
+                }
             }
-            if (code !in 200..299) return MediaFetchAttempt(code)
-            if (opened.contentLengthLong > maxBytes) return MediaFetchAttempt()
-            val bytes = opened.inputStream.use { readLimited(it, maxBytes) }
-            if (bytes == null) return MediaFetchAttempt()
-            MediaFetchAttempt(code, bytes)
-        } catch (e: Exception) {
-            MediaFetchAttempt()
-        } finally {
-            conn?.disconnect()
+        } catch (_: Exception) {
+            null
         }
     }
 
-    /** 分块读取；超过 maxBytes 立即放弃并返回 null */
-    private fun readLimited(input: InputStream, maxBytes: Long): ByteArray? {
-        val out = ByteArrayOutputStream()
-        val buf = ByteArray(READ_CHUNK_BYTES)
-        var total = 0L
-        while (true) {
-            val n = try {
-                input.read(buf)
-            } catch (e: Exception) {
-                return null
-            }
-            if (n < 0) break
-            if (n == 0) continue
-            total += n
-            if (total > maxBytes) return null
-            out.write(buf, 0, n)
+    private fun resolveWithinDeadline(host: String, budget: RequestBudget): List<InetAddress> {
+        val lookup = dnsWorkers.submit<List<InetAddress>> { resolve(host) }
+        return try {
+            lookup.get(budget.remainingMillis(), TimeUnit.MILLISECONDS)
+        } finally {
+            lookup.cancel(true)
         }
-        return out.toByteArray().takeIf { it.isNotEmpty() }
     }
 
     companion object {
-        /** 建连超时（表情包下载必须快速失败，不拖慢回复） */
-        const val CONNECT_TIMEOUT_MS = 4000
-        /** 读取超时 */
-        const val READ_TIMEOUT_MS = 6000
-        /** 伪装微信内置浏览器 UA，避免 CDN 对非常规 UA 做额外校验 */
+        const val CONNECT_TIMEOUT_MS = 4_000
+        const val READ_TIMEOUT_MS = 6_000
         const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14; wv) MicroMessenger/8.0.65"
-        private const val READ_CHUNK_BYTES = 16 * 1024
+
+        private val dnsWorkers = ThreadPoolExecutor(
+            2, 2, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(4),
+            { work -> Thread(work, "wcai-cdn-dns").apply { isDaemon = true } },
+        )
     }
 }

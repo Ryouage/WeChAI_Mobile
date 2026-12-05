@@ -11,6 +11,7 @@ import com.wechatai.app.core.bridge.LocalHttpServer
 import com.wechatai.app.core.bridge.RateLimiter
 import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.llm.ModelMetaClient
+import com.wechatai.app.core.llm.RequestBudget
 import com.wechatai.app.core.llm.UrlConnectionTransport
 import com.wechatai.app.core.media.CachedMedia
 import com.wechatai.app.core.media.HttpMediaFetcher
@@ -124,20 +125,27 @@ class AppContainer(val context: Context) {
         visionStats = { outcome -> onVisionOutcome(outcome) },
         // 语音 ASR（2026-11-29）：AsrClient 适配（读落盘 mp3 → MediaCodec 解码转 WAV → 上传；
         // 实测 SiliconFlow 对 WA silkToMp3 产出的低采样率 mp3 服务端解码 500，WAV 正常）
-        asrTranscriber = { mp3Path, provider, maxSeconds ->
+        asrTranscriber = transcribe@{ mp3Path, provider, maxSeconds ->
             try {
-                val wav = com.wechatai.app.core.media.VoiceWav.decodeMp3ToWav(File(mp3Path), maxSeconds)
+                val current = settings.current()
+                if (current.paused || !current.asr.isConfigured() || current.asr.provider != provider) {
+                    return@transcribe null
+                }
+                val maxDecodeMs = RequestBudget.remainingOr(20_000)
+                val wav = com.wechatai.app.core.media.VoiceWav.decodeMp3ToWav(File(mp3Path), maxSeconds, maxDecodeMs)
                 if (wav == null) {
-                    log("WARN", "ASR wav 转换失败: " + mp3Path)
+                    log("WARN", "ASR WAV 转换失败")
+                    null
+                } else if (settings.current().let { it.paused || !it.asr.isConfigured() || it.asr.provider != provider }) {
                     null
                 } else {
-                    log("INFO", "ASR wav 转换成功: " + wav.size + "B")
+                    log("INFO", "ASR WAV 转换成功: ${wav.size}B")
                     val r = asrClient(provider).transcribe(wav, fileName = "voice.wav", fileMime = "audio/wav")
-                    if (r == null) log("WARN", "ASR 上传/解析失败: " + provider.baseUrl)
+                    if (r == null) log("WARN", "ASR 上传或解析失败")
                     r?.text
                 }
-            } catch (t: Throwable) {
-                log("WARN", "ASR 异常: " + t)
+            } catch (e: Exception) {
+                log("WARN", "ASR 异常: ${e.javaClass.simpleName}")
                 null
             }
         },
@@ -260,24 +268,9 @@ class AppContainer(val context: Context) {
      *  失败返回 null（回落占位）。与图片通道同构：字节只在 App 私有 cacheDir，不落库。 */
     fun resolveVoice(event: ChatEvent): String? {
         if (event.msgType != ChatEvent.MSG_TYPE_VOICE) return null
-        val b64 = event.voiceB64 ?: return null
-        val bytes = try {
-            java.util.Base64.getDecoder().decode(b64)
-        } catch (t: Throwable) {
-            null
-        } ?: return null
-        if (bytes.isEmpty() || bytes.size > MediaCache.MAX_BYTES) return null
-        // MP3 魔数：帧同步 0xFF Ex（ff f3/fb/fa...）或 ID3 头
-        val isMp3 = (bytes[0].toInt() and 0xFF) == 0xFF || (bytes[0].toInt() == 'I'.toInt() && bytes.size > 3 && bytes[1].toInt() == 'D'.toInt() && bytes[2].toInt() == '3'.toInt())
-        if (!isMp3) return null
-        return try {
-            val stored = mediaCache.storeBytes(bytes, "voice_" + event.eventId) ?: return null
-            log("INFO", "语音缓存成功: " + stored.path + " · " + stored.bytes + "B · " + stored.ext)
-            stored.path
-        } catch (e: Exception) {
-            log("WARN", "语音缓存失败（回落占位）")
-            null
-        }
+        val stored = mediaCache.storeBase64(event.voiceB64, voice = true)
+        if (stored != null) log("INFO", "语音缓存成功: ${stored.bytes}B")
+        return stored?.path
     }
 
     /** Phase C3：把最近一次成功缓存的媒体写入 DB kv（key = media_last_<talker>；失败忽略） */

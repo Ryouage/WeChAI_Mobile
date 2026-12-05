@@ -79,14 +79,14 @@ class MediaCacheTest {
 
     @Test
     fun storeJpegBase64WritesFileWithJpegMagic() {
-        val stored = cache.storeBase64(b64(jpegBytes(64)), "image/jpeg", "abc123")
+        val stored = cache.storeBase64(b64(jpegBytes(64)))
         assertNotNull(stored)
         val file = File(stored!!.path)
         assertTrue(file.isFile)
         assertEquals(64, stored.bytes)
         assertEquals("jpg", stored.ext)
         assertEquals(cacheDir.absolutePath, file.parentFile!!.absolutePath)
-        assertEquals("img_abc123.jpg", file.name)
+        assertTrue(file.name.matches(Regex("sha256_[0-9a-f]{64}\\.jpg")))
         val head = file.readBytes()
         assertEquals(0xFF, head[0].toInt() and 0xFF)
         assertEquals(0xD8, head[1].toInt() and 0xFF)
@@ -100,20 +100,20 @@ class MediaCacheTest {
             0x0D, 0x0A, 0x1A, 0x0A,
         ) + ByteArray(16)
         assertEquals("png", MediaCache.sniffMagic(png))
-        val pngStored = cache.storeBase64(b64(png), "image/png", "png1")
+        val pngStored = cache.storeBase64(b64(png))
         assertNotNull(pngStored)
         assertEquals("png", pngStored!!.ext)
         assertTrue(File(pngStored.path).isFile)
 
         val gif = "GIF89a".toByteArray() + ByteArray(16)
         assertEquals("gif", MediaCache.sniffMagic(gif))
-        val gifStored = cache.storeBase64(b64(gif), "image/gif", "gif1")
+        val gifStored = cache.storeBase64(b64(gif))
         assertNotNull(gifStored)
         assertEquals("gif", gifStored!!.ext)
 
         val webp = "RIFF".toByteArray() + ByteArray(4) + "WEBP".toByteArray() + ByteArray(8)
         assertEquals("webp", MediaCache.sniffMagic(webp))
-        val webpStored = cache.storeBase64(b64(webp), "image/webp", "webp1")
+        val webpStored = cache.storeBase64(b64(webp))
         assertNotNull(webpStored)
         assertEquals("webp", webpStored!!.ext)
 
@@ -123,49 +123,49 @@ class MediaCacheTest {
 
     @Test
     fun storeRejectsInvalidBase64() {
-        assertNull(cache.storeBase64("@@@not-base64@@@", "image/jpeg", "bad"))
-        assertNull(cache.storeBase64("A", "image/jpeg", "bad"))
+        assertNull(cache.storeBase64("@@@not-base64@@@"))
+        assertNull(cache.storeBase64("A"))
         assertTrue(files().isEmpty())
     }
 
     @Test
     fun storeRejectsNonImageBytes() {
-        assertNull(cache.storeBase64(b64("hello world, not an image".toByteArray()), "image/jpeg", "text"))
-        assertNull(cache.storeBase64(b64(ByteArray(32)), null, "zeros"))
+        assertNull(cache.storeBase64(b64("hello world, not an image".toByteArray())))
+        assertNull(cache.storeBase64(b64(ByteArray(32))))
         assertTrue(files().isEmpty())
     }
 
     @Test
     fun storeRejectsNullOrBlankInput() {
-        assertNull(cache.storeBase64(null, null, "x"))
-        assertNull(cache.storeBase64("", "image/jpeg", "x"))
-        assertNull(cache.storeBase64("   \n  ", "image/jpeg", "x"))
+        assertNull(cache.storeBase64(null))
+        assertNull(cache.storeBase64(""))
+        assertNull(cache.storeBase64("   \n  "))
     }
 
     @Test
     fun storeRejectsOversizedPayload() {
         // 协议上限：1,600,001 个字符（长度也不是合法 base64）
-        assertNull(cache.storeBase64("A".repeat(1_600_001), "image/jpeg", "big"))
+        assertNull(cache.storeBase64("A".repeat(1_600_001)))
         // 合法 base64 但解码后字节数超过 1.2MB
         val huge = ByteArray(MediaCache.MAX_BYTES + 1)
         huge[0] = 0xFF.toByte()
         huge[1] = 0xD8.toByte()
         huge[2] = 0xFF.toByte()
-        assertNull(cache.storeBase64(b64(huge), "image/jpeg", "big2"))
+        assertNull(cache.storeBase64(b64(huge)))
         assertTrue(files().isEmpty())
     }
 
     @Test
-    fun storeOverwritesSameNameHint() {
-        val first = cache.storeBase64(b64(jpegBytes(32)), "image/jpeg", "same")
-        assertNotNull(first)
-        val second = cache.storeBase64(b64(jpegBytes(80)), "image/jpeg", "same")
-        assertNotNull(second)
-        assertEquals(first!!.path, second!!.path)
-        assertEquals(80, second.bytes)
-        assertEquals(80L, File(second.path).length())
-        assertEquals(1, files().count { it.name == "img_same.jpg" })
-        assertEquals(0, files().count { it.name.endsWith(".part") })
+    fun differentContentsHaveStableDistinctPaths() {
+        val firstBytes = jpegBytes(32)
+        val secondBytes = jpegBytes(80)
+        val first = requireNotNull(cache.storeBytes(firstBytes))
+        val second = requireNotNull(cache.storeBytes(secondBytes))
+        assertTrue(first.path != second.path)
+        assertEquals(first.path, cache.storeBytes(firstBytes)?.path)
+        assertTrue(firstBytes.contentEquals(File(first.path).readBytes()))
+        assertTrue(secondBytes.contentEquals(File(second.path).readBytes()))
+        assertEquals(2, files().size)
     }
 
     @Test
@@ -181,18 +181,34 @@ class MediaCacheTest {
     }
 
     @Test
-    fun storeSanitizesNameHint() {
-        val stored = cache.storeBase64(b64(jpegBytes()), "image/jpeg", "../evil*?name")
-        assertNotNull(stored)
-        assertEquals("img_evilname.jpg", File(stored!!.path).name)
-        assertEquals(cacheDir.absolutePath, File(stored.path).parentFile!!.absolutePath)
+    fun concurrentPublicationsReturnCompleteImmutableFiles() {
+        val payloads = (24..39).map(::jpegBytes)
+        val executor = java.util.concurrent.Executors.newFixedThreadPool(6)
+        try {
+            val jobs = (payloads + payloads).map { bytes ->
+                executor.submit<Boolean> {
+                    val path = requireNotNull(cache.storeBytes(bytes)).path
+                    bytes.contentEquals(File(path).readBytes())
+                }
+            }
+            assertTrue(jobs.all { it.get(5, java.util.concurrent.TimeUnit.SECONDS) })
+            assertEquals(payloads.size, files().size)
+            assertTrue(files().none { it.name.endsWith(".part") })
+        } finally {
+            executor.shutdownNow()
+        }
+    }
 
-        // 清洗后为空 → 用 UUID 命名（img_ + 32 hex + .jpg）
-        val uuidStored = cache.storeBase64(b64(jpegBytes()), "image/jpeg", "///")
-        assertNotNull(uuidStored)
-        val uuidName = File(uuidStored!!.path).name
-        assertTrue("name=" + uuidName, uuidName.startsWith("img_") && uuidName.endsWith(".jpg"))
-        assertEquals(40, uuidName.length)
+    @Test
+    fun voicePayloadBoundaryAndMediaTypesAreEnforced() {
+        val mp3 = ByteArray(MediaCache.MAX_BYTES).apply {
+            this[0] = 0xFF.toByte()
+            this[1] = 0xF3.toByte()
+        }
+        assertNull(cache.storeBase64(b64(mp3)))
+        assertEquals(MediaCache.MAX_BYTES, cache.storeBase64(b64(mp3), voice = true)?.bytes)
+        assertNull(cache.storeBase64(b64(mp3 + 0.toByte()), voice = true))
+        assertNull(cache.storeBase64(b64(jpegBytes()), voice = true))
     }
 
     // ---- Phase C1：storeBytes（URL 下载后的落盘入口）----
@@ -200,17 +216,17 @@ class MediaCacheTest {
     @Test
     fun storeBytesWritesPngAndJpeg() {
         val png = pngBytes(40)
-        val storedPng = cache.storeBytes(png, "md5abc")
+        val storedPng = cache.storeBytes(png)
         assertNotNull(storedPng)
         assertEquals("png", storedPng!!.ext)
         assertEquals(40, storedPng.bytes)
         val pngFile = File(storedPng.path)
         assertTrue(pngFile.isFile)
-        assertEquals("img_md5abc.png", pngFile.name)
+        assertTrue(pngFile.name.matches(Regex("sha256_[0-9a-f]{64}\\.png")))
         assertEquals(40L, pngFile.length())
 
         val jpeg = jpegBytes(48)
-        val storedJpg = cache.storeBytes(jpeg, "md5def")
+        val storedJpg = cache.storeBytes(jpeg)
         assertNotNull(storedJpg)
         assertEquals("jpg", storedJpg!!.ext)
         assertEquals(48, storedJpg.bytes)
@@ -219,9 +235,9 @@ class MediaCacheTest {
 
     @Test
     fun storeBytesRejectsNullEmptyAndNonImage() {
-        assertNull(cache.storeBytes(null, "x"))
-        assertNull(cache.storeBytes(ByteArray(0), "x"))
-        assertNull(cache.storeBytes("hello world, not an image".toByteArray(), "text"))
+        assertNull(cache.storeBytes(null))
+        assertNull(cache.storeBytes(ByteArray(0)))
+        assertNull(cache.storeBytes("hello world, not an image".toByteArray()))
         assertTrue(files().isEmpty())
     }
 
@@ -231,7 +247,7 @@ class MediaCacheTest {
         huge[0] = 0xFF.toByte()
         huge[1] = 0xD8.toByte()
         huge[2] = 0xFF.toByte()
-        assertNull(cache.storeBytes(huge, "big"))
+        assertNull(cache.storeBytes(huge))
         assertTrue(files().isEmpty())
     }
 
@@ -251,7 +267,7 @@ class MediaCacheTest {
             emojiEvent(imageUrl = "http://vweixinf.tc.qq.com/100/1/stodownload?x=1", imageMd5 = "abc123")
         )
         assertNotNull(stored)
-        assertEquals("img_abc123.png", File(stored!!.path).name)
+        assertTrue(File(stored!!.path).name.matches(Regex("sha256_[0-9a-f]{64}\\.png")))
         assertTrue(File(stored.path).isFile)
         assertEquals("http://vweixinf.tc.qq.com/100/1/stodownload?x=1", fetchedUrl)
         assertEquals(MediaCache.MAX_BYTES.toLong(), fetchedMax)
@@ -306,7 +322,7 @@ class MediaCacheTest {
         )
         assertNotNull(stored)
         assertEquals("jpg", stored!!.ext)
-        assertEquals("img_b64win.jpg", File(stored.path).name)
+        assertTrue(File(stored.path).name.matches(Regex("sha256_[0-9a-f]{64}\\.jpg")))
         assertEquals("有 image_b64 时不应下载", 0, calls)
     }
 
@@ -346,7 +362,7 @@ class MediaCacheTest {
         )
         val stored = resolver.resolve(event)
         assertNotNull(stored)
-        assertEquals("img_md5b64.png", File(stored!!.path).name)
+        assertTrue(File(stored!!.path).name.matches(Regex("sha256_[0-9a-f]{64}\\.png")))
     }
 
     @Test
