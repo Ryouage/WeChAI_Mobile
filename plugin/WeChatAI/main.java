@@ -1,4 +1,4 @@
-// build 20261203a (voice: resolve exact bufid only)
+// build 20261205-voice-owner
 // WeChatAI - WAuxiliary 插件入口
 // 只保留模块加载与宿主回调；业务逻辑在 src/ 下的模块中。
 

@@ -526,6 +526,15 @@ public class Harness {
         byte[] otherBytes = { 0x02, 0x55 };
         Files.write(newer, otherBytes);
         System.setProperty("wcai.mock.micromsg.dir", mockMmRoot.getAbsolutePath());
+        String resolveBufid = "wcaiResolveVoiceFile(\"" + bufid + "\", \"\");";
+        check("当前账号无法确认时不定位语音", "".equals(interp.eval(resolveBufid)));
+        interp.set("testVoiceAccount", null);
+        interp.eval("java.io.File wcaiVoiceAccountRoot(java.io.File root) { return testVoiceAccount; }");
+        interp.set("testVoiceAccount", otherAccount.toFile().getCanonicalFile());
+        check("即使文件唯一，也拒绝其它账号的语音", "".equals(interp.eval(resolveBufid)));
+        interp.set("testVoiceAccount", mmAcct.getCanonicalFile());
+        check("语音精确路径归属分身 Context", exact.toFile().getCanonicalPath().equals(
+            interp.eval(resolveBufid)));
         int callsBeforeVoice = host.silkToMp3Calls;
         int logsBeforeVoice = host.logs.size();
 
@@ -552,6 +561,45 @@ public class Harness {
             check("语音转码调用 silkToMp3 mock", host.silkToMp3Calls == callsBeforeVoice + 1);
             check("语音不调用 downloadImg", host.downloadImgCalls == 0);
             check("语音事件不带 media_path", vm.optString("media_path", "").length() == 0);
+        }
+
+        host.sent.clear();
+        MockMsg hostVoice = new MockMsg(++msgIdSeq, "wxid_friend", "wxid_friend", false, "1024", System.currentTimeMillis());
+        hostVoice.msgType = "voice";
+        hostVoice.imgPath = "msg_" + bufid;
+        deliver(hostVoice);
+        boolean hostVoiceReplied = waitUntil(() -> host.sent.size() >= 1, 8000);
+        check("真机语音格式无 XML 仍触发回复", hostVoiceReplied);
+        if (hostVoiceReplied && !realMode) {
+            JSONObject vm = new JSONObject(host.lastEventBody).getJSONObject("message");
+            byte[] decoded = java.util.Base64.getDecoder().decode(vm.optString("voice_b64", ""));
+            check("语音 getImgPath 精确命中原消息文件", decoded.length >= 2
+                && Arrays.equals(silkBytes, Arrays.copyOfRange(decoded, 2, decoded.length)));
+        }
+        check("宿主标识与 XML bufid 冲突时拒绝语音", "".equals(interp.eval(
+            "wcaiResolveVoiceFile(\"" + bufid + "\", \"msg_other_voice\");")));
+        check("越界宿主标识拒绝语音", "".equals(interp.eval(
+            "wcaiResolveVoiceFile(\"\", \"../msg_" + bufid + "\");")));
+        check("入队账号与当前登录账号不一致时拒绝读取语音", Boolean.FALSE.equals(
+            interp.eval("wcaiSameVoiceAccount(\"wxid_previous\");")));
+
+        host.sent.clear();
+        String loginBeforeConversion = host.loginWxid;
+        host.loginWxidAfterVoiceConversion = "wxid_other_account";
+        MockMsg switchedVoice = new MockMsg(++msgIdSeq, "wxid_friend", "wxid_friend", false, "1024", System.currentTimeMillis());
+        switchedVoice.msgType = "voice";
+        switchedVoice.imgPath = hostVoice.imgPath;
+        try {
+            deliver(switchedVoice);
+            boolean switchReplied = waitUntil(() -> host.sent.size() >= 1, 8000);
+            check("转码期间账号切换仍处理语音占位", switchReplied);
+            if (switchReplied && !realMode) {
+                JSONObject vm = new JSONObject(host.lastEventBody).getJSONObject("message");
+                check("转码期间账号切换后丢弃音频", "[语音]".equals(vm.optString("text")) && !vm.has("voice_b64"));
+            }
+        } finally {
+            host.loginWxidAfterVoiceConversion = null;
+            host.loginWxid = loginBeforeConversion;
         }
 
         // 缺少精确文件、无 XML、账号间重复 bufid：都保留占位，且不打开其它文件。

@@ -23,7 +23,7 @@ void wcaiInitRuntime() {
 void wcaiOnLoad() {
     wcaiLoadConfig();
     wcaiInitRuntime();
-    log(pluginName + " v" + pluginVersion + " 已加载 · 构建 p32-prune · 桥接 " + wcaiBridgeAddress() + " · 登录 " + wcaiSafeLoginWxid());
+    log(pluginName + " v" + pluginVersion + " 已加载 · 构建 20261205-voice-owner · 桥接 " + wcaiBridgeAddress() + " · 登录 " + wcaiSafeLoginWxid());
     if (!wcaiEnabled) log("WeChatAI 当前为停用状态（/ai on 或在设置中开启）");
     // 所有脚本调用都集中到 worker 单线程（BeanShell 解释器锁不可重入跨线程，独立定时线程会阻塞 worker）
     wcaiWorkerThread = new Thread(new Runnable() {
@@ -276,18 +276,26 @@ void wcaiOnHandleMsg(Object m) {
             log("[EMOJI] rawLen=" + emojiRaw.length() + " md5=" + imageMd5
                 + " urlLen=" + imageUrl.length() + " urlHost=" + wcaiUrlHost(imageUrl));
         }
-        // 语音 ASR（2026-11-29）：从原始 XML 提取 bufid（定位 voice2 文件）与 voicelength（时长 ms）；
-        // worker 内读 SILK → silkToMp3 → base64 上报（事件可选字段 voice_b64/voice_ms/voice_bufid）。
+        // WA 在真实语音消息上通过 getImgPath() 提供 voice2 文件标识。
+        // 兼容同时提供 bufid 和时长的 XML 宿主，文件归属由 worker 核对。
         String voiceBufid = "";
+        String voiceHostId = "";
+        String voiceAccount = "";
         long voiceMs = 0L;
         if (isVoiceMsg) {
             String voiceRaw = "";
             try { voiceRaw = m.getContent(); } catch (Throwable t) {}
             if (voiceRaw == null) voiceRaw = "";
-            voiceBufid = wcaiExtractXmlAttr(voiceRaw, "bufid");
-            String vl = wcaiExtractXmlAttr(voiceRaw, "voicelength");
+            org.w3c.dom.Element voice = wcaiMediaElement(voiceRaw, "voicemsg");
+            voiceBufid = voice == null ? "" : voice.getAttribute("bufid");
+            try { voiceHostId = m.getImgPath(); } catch (Throwable t) {}
+            if (voiceHostId == null) voiceHostId = "";
+            voiceAccount = wcaiSafeLoginWxid();
+            if (voiceAccount == null) voiceAccount = "";
+            String vl = voice == null ? "" : voice.getAttribute("voicelength");
             try { if (vl != null && vl.length() > 0) voiceMs = Long.parseLong(vl); } catch (Throwable t) {}
-            log("[VOICE] rawLen=" + voiceRaw.length() + " bufid=" + voiceBufid + " voicelength=" + voiceMs);
+            wcaiTrace("[VOICE] rawLen=" + voiceRaw.length() + " bufidLen=" + voiceBufid.length()
+                + " imgPathLen=" + voiceHostId.length());
         }
         JSONObject job = new JSONObject();
         job.put("kind", "event");
@@ -301,6 +309,8 @@ void wcaiOnHandleMsg(Object m) {
         if (imageKey.length() > 0) job.put("image_key", imageKey);
         if (imageLocalPath.length() > 0) job.put("image_local_path", imageLocalPath);
         if (voiceBufid.length() > 0) job.put("voice_bufid", voiceBufid);
+        if (voiceHostId.length() > 0) job.put("voice_host_id", voiceHostId);
+        if (voiceAccount.length() > 0) job.put("voice_account", voiceAccount);
         if (voiceMs > 0) job.put("voice_ms", voiceMs);
         job.put("is_group", isGroup);
         job.put("is_at_me", isGroup && wcaiSafeIsAtMe(m));
@@ -350,12 +360,18 @@ void wcaiWorker(JSONObject job) {
         // 语音 ASR（2026-11-29）：worker 内读 voice2 SILK → silkToMp3 → base64（同 B1 模式：文件字节仅在微信进程内处理）
         String voiceB64 = "";
         long voiceMs = job.optLong("voice_ms", 0L);
-        if ("voice".equals(msgType)) {
-            String silkPath = wcaiResolveVoiceFile(job.optString("voice_bufid", ""));
+        String voiceAccount = job.optString("voice_account", "");
+        if ("voice".equals(msgType) && job.optLong("msg_id", 0L) > 0L
+            && wcaiSameVoiceAccount(voiceAccount)) {
+            String silkPath = wcaiResolveVoiceFile(job.optString("voice_bufid", ""),
+                job.optString("voice_host_id", ""));
             if (silkPath.length() > 0) {
                 voiceB64 = wcaiConvertVoiceToMp3Base64(silkPath);
-                if (voiceB64.length() > 0) {
-                    log("WeChatAI 语音本地命中转码: " + silkPath + " · b64Len=" + voiceB64.length());
+                if (!wcaiSameVoiceAccount(voiceAccount)) {
+                    voiceB64 = "";
+                    log("WeChatAI 语音转码期间账号已切换（回落占位）");
+                } else if (voiceB64.length() > 0) {
+                    log("WeChatAI 语音文件精确匹配并转码: b64Len=" + voiceB64.length());
                 } else {
                     log("WeChatAI 语音转码失败（回落占位）");
                 }
@@ -408,14 +424,15 @@ String wcaiMicroMsgRoot(boolean probeCandidates) {
             if (files != null) {
                 java.io.File dataDir = files.getParentFile();
                 if (dataDir != null) {
-                    java.io.File mm = new java.io.File(dataDir, "MicroMsg");
-                    if (mm.isDirectory()) return mm.getAbsolutePath();
+                    java.io.File mm = new java.io.File(probeCandidates ? dataDir : dataDir.getCanonicalFile(), "MicroMsg");
+                    if (mm.isDirectory() && (probeCandidates || mm.equals(mm.getCanonicalFile()))) return mm.getAbsolutePath();
                 }
             }
         }
     } catch (Throwable t) {
         wcaiTrace("microMsgRoot context failed: " + t);
     }
+    if (!probeCandidates && hostContext != null) return "";
     // 2/3) 注入目录 + 候选探测（不写死 userId）
     try {
         String[] cands = new String[] {
@@ -487,18 +504,49 @@ String wcaiMd5Hex(String src) {
     }
 }
 
-/** 用消息的 bufid 精确匹配宿主 voice2 路径；无匹配或账号间有歧义时回落占位。 */
-String wcaiResolveVoiceFile(String bufid) {
+/** 用当前微信进程打开的消息数据库绑定账号目录。多库或无法读取时回落占位。 */
+java.io.File wcaiVoiceAccountRoot(java.io.File mm) {
+    java.io.File[] descriptors = new java.io.File("/proc/self/fd").listFiles();
+    if (descriptors == null) return null;
+    java.io.File active = null;
+    for (int i = 0; i < descriptors.length; i++) {
+        try {
+            String target = android.system.Os.readlink(descriptors[i].getAbsolutePath());
+            if (!target.endsWith("/EnMicroMsg.db")) continue;
+            java.io.File db = new java.io.File(target).getCanonicalFile();
+            java.io.File account = db.getParentFile();
+            if (account == null || !mm.equals(account.getParentFile()) || !db.isFile()) continue;
+            if (active != null && !active.equals(account)) return null;
+            active = account;
+        } catch (Throwable t) {}
+    }
+    return active;
+}
+
+boolean wcaiSameVoiceAccount(String queuedAccount) {
+    return queuedAccount.length() > 0 && queuedAccount.equals(wcaiSafeLoginWxid());
+}
+
+/** 精确推导的文件需在整个宿主用户内唯一，且属于当前打开的微信账号。 */
+String wcaiResolveVoiceFile(String bufid, String hostId) {
     try {
-        if (bufid == null || !bufid.matches("[A-Za-z0-9_-]{4,128}")) return "";
-        String h = wcaiMd5Hex(bufid);
+        String id = bufid;
+        if (hostId.length() > 0) {
+            id = hostId.endsWith(".amr") ? hostId.substring(0, hostId.length() - 4) : hostId;
+            if (id.startsWith("msg_")) id = id.substring(4);
+            if (bufid.length() > 0 && !id.equals(bufid)) return "";
+        }
+        if (!id.matches("[A-Za-z0-9_-]{4,128}")) return "";
+        String h = wcaiMd5Hex(id);
         if (h.length() < 4) return "";
         String root = wcaiMicroMsgRoot(false);
         if (root.length() == 0) return "";
         java.io.File mm = new java.io.File(root).getCanonicalFile();
+        java.io.File account = wcaiVoiceAccountRoot(mm);
+        if (account == null) return "";
         java.io.File[] dirs = mm.listFiles();
         if (dirs == null) return "";
-        String relative = "voice2/" + h.substring(0, 2) + "/" + h.substring(2, 4) + "/msg_" + bufid + ".amr";
+        String relative = "voice2/" + h.substring(0, 2) + "/" + h.substring(2, 4) + "/msg_" + id + ".amr";
         java.io.File match = null;
         for (int i = 0; i < dirs.length; i++) {
             java.io.File f = new java.io.File(dirs[i], relative);
@@ -506,9 +554,10 @@ String wcaiResolveVoiceFile(String bufid) {
             if (match != null) return "";
             match = f;
         }
-        if (match != null && match.length() > 0) return match.getAbsolutePath();
+        java.io.File expected = new java.io.File(account, relative);
+        if (expected.equals(match) && match.length() > 0) return match.getAbsolutePath();
     } catch (Throwable t) {
-        wcaiTrace("resolve voice failed: " + t);
+        wcaiTrace("语音文件定位失败");
     }
     return "";
 }
@@ -618,6 +667,24 @@ String wcaiReadImageBase64(String path) {
 }
 
 // ===== Phase C：表情包消息解析（探针/后续功能） =====
+/** 只读取期望元素的属性，禁用带声明的 XML 输入（包括 DTD）。 */
+org.w3c.dom.Element wcaiMediaElement(String xml, String tag) {
+    try {
+        if (xml == null || xml.length() == 0 || xml.length() > 16384 || xml.indexOf("<!") >= 0) return null;
+        javax.xml.parsers.DocumentBuilder builder = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder();
+        builder.setErrorHandler(new org.xml.sax.helpers.DefaultHandler());
+        org.xml.sax.InputSource source = new org.xml.sax.InputSource(new java.io.StringReader(xml));
+        org.w3c.dom.Element root = builder.parse(source).getDocumentElement();
+        if (tag.equals(root.getTagName())) return root;
+        if (!"msg".equals(root.getTagName())) return null;
+        org.w3c.dom.NodeList nodes = root.getElementsByTagName(tag);
+        if (nodes.getLength() != 1 || nodes.item(0).getParentNode() != root) return null;
+        return (org.w3c.dom.Element) nodes.item(0);
+    } catch (Throwable t) {
+        return null;
+    }
+}
+
 /** 从 XML 字符串里取属性值（容忍 name = "value" 中 '=' 两侧的空格；简单扫描，不依赖正则） */
 String wcaiExtractXmlAttr(String xml, String name) {
     try {

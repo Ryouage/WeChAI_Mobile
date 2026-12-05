@@ -42,6 +42,7 @@ public class MockHost {
     public volatile int silkToMp3Calls = 0;
     public volatile String lastEventBody = "";
     public volatile String loginWxid = "wxid_self";
+    public volatile String loginWxidAfterVoiceConversion;
     public volatile String hostVer = "8.0.71";
     public volatile String triggerMode = "all";
     public volatile String groupTriggerMode = "at_me";
@@ -276,6 +277,7 @@ public class MockHost {
             try (FileOutputStream fos = new FileOutputStream(mp3Path)) {
                 fos.write(bos.toByteArray());
             }
+            if (loginWxidAfterVoiceConversion != null) loginWxid = loginWxidAfterVoiceConversion;
             return 0;
         } catch (Exception e) {
             return -2;
