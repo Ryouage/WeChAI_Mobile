@@ -90,7 +90,7 @@ class PromptBuilderTest {
         memories = emptyList(),
         toolDocs = "（无可用工具）",
         now = 1_700_000_000_000L,
-        ctx = PromptContext(contactName = "张三", isGroup = false, msgType = "voice", voiceTranscript = transcript),
+        ctx = PromptContext(contactName = "张三", isGroup = false, msgType = "voice", hasVoiceTranscript = !transcript.isNullOrBlank()),
         maxToolRounds = 2,
     )
 
@@ -99,7 +99,7 @@ class PromptBuilderTest {
         val prompt = systemWithVoice("明天下午三点开会")
         assertTrue("应有语音的媒体说明", prompt.contains("语音"))
         assertTrue("应说明 ASR 已转写", prompt.contains("语音识别") || prompt.contains("ASR"))
-        assertTrue("应注入转写结果", prompt.contains("明天下午三点开会"))
+        assertFalse("系统提示词不得包含转写原文", prompt.contains("明天下午三点开会"))
         assertFalse("有转写时不应说听不到", prompt.contains("听不到语音内容"))
     }
 

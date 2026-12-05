@@ -7,6 +7,7 @@ import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.core.model.PersonaState
 import com.wechatai.app.core.model.StoredMessage
 import com.wechatai.app.core.model.ToolAudit
+import com.wechatai.app.core.model.validMessageTimestamp
 
 /** 纯内存实现：用于 JVM 单元测试与"无数据库"降级 */
 class InMemoryAgentStore : AgentStore {
@@ -23,11 +24,12 @@ class InMemoryAgentStore : AgentStore {
 
     override fun appendMessages(items: List<StoredMessage>) {
         synchronized(messages) {
+            val now = System.currentTimeMillis()
             for (m in items) {
                 messages.add(
                     m.copy(
                         id = msgSeq++,
-                        createTime = if (m.createTime > 0) m.createTime else System.currentTimeMillis()
+                        createTime = validMessageTimestamp(m.createTime, now).takeIf { it > 0 } ?: now
                     )
                 )
             }
@@ -155,6 +157,12 @@ class InMemoryAgentStore : AgentStore {
     }
 
     /** P1-4c：内存实现按插入顺序（LinkedHashMap）保留最近 keep 条 vision_desc_* */
+    override fun pruneDailyReplies(cutoffDay: String): Int = synchronized(metas) {
+        val before = metas.size
+        metas.keys.removeAll { KvRetention.DAILY_REPLY_KEY.matches(it) && it < "replies_" + cutoffDay }
+        before - metas.size
+    }
+
     override fun trimVisionDescs(keep: Int): Int {
         if (keep <= 0) return 0
         val keys = metas.keys.filter { KvRetention.isVisionDescKey(it) }

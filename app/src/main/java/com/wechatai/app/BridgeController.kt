@@ -10,6 +10,8 @@ import com.wechatai.app.core.bridge.HttpRouter
 import com.wechatai.app.core.config.PluginTriggerConfig
 import com.wechatai.app.core.config.SettingsRedaction
 import com.wechatai.app.core.util.Json
+import com.wechatai.app.core.llm.RequestBudget
+import java.net.SocketTimeoutException
 import org.json.JSONObject
 import java.net.URLDecoder
 
@@ -110,54 +112,70 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
     }
 
     fun handlePluginEvent(eventJson: JSONObject): JSONObject {
-        val cfg = container.settings.current()
-        val eventId = eventJson.optString("event_id", "")
-        val message = eventJson.optJSONObject("message")
-            ?: return BridgeJson.errorResponse("bad_request", "message required")
-        val talker = message.optString("talker", "")
-        val trigger = cfg.triggers
-        val muted = container.db.meta("mute_" + talker) == "1"
-        if (muted) return skip(EventGate.SKIP_CONTACT_MUTED)
         return try {
-            val event = BridgeJson.parseEvent(eventJson.toString())
-            // P2-1：去重预检前移到扣限频/媒体解析之前（重复事件不再二次扣额度、重复下载、后移重发指针）；
-            // 引擎内仍保留权威的去重写入（幂等），文本链路行为不变。
-            val admission = EventGate.admit(
-                event = event,
-                muted = false,
-                isDuplicate = EventGate.isDuplicate(container.db, event.eventId),
-                allowRate = { container.allowRate(talker, trigger.rateLimitPerMin) },
-                resolveMedia = { container.resolveMedia(it) },
-                resolveVoice = { container.resolveVoice(it) },
-            )
-            if (admission is EventGate.Admission.Skip) return skip(admission.reason)
-            val inbound = (admission as EventGate.Admission.Proceed).event
-            synchronized(container.contactLock(talker)) {
+            val event = BridgeJson.parseEvent(eventJson)
+            val talker = event.talker
+            container.withContact(talker) {
+                RequestBudget.checkCurrent()
+                val cfg = container.settings.current()
+                if (cfg.paused || !cfg.agent.autoReplyEnabled || !cfg.triggers.enabled) return@withContact skip("paused")
+                if (event.isGroup && (!cfg.agent.groupReplyEnabled || !cfg.triggers.groupEnabled)) {
+                    return@withContact skip("group_disabled")
+                }
+                if (!cfg.provider.isConfigured()) {
+                    return@withContact BridgeJson.replyResponse(container.engine.handleEvent(event, cfg))
+                }
+                fun isActive(): Boolean {
+                    val current = container.settings.current()
+                    return !current.paused && current.agent.autoReplyEnabled && current.triggers.enabled &&
+                        (!event.isGroup || (current.agent.groupReplyEnabled && current.triggers.groupEnabled)) &&
+                        current.provider == cfg.provider && container.db.meta("mute_" + talker) != "1"
+                }
+                val admission = EventGate.admit(
+                    event = event,
+                    muted = container.db.meta("mute_" + talker) == "1",
+                    isDuplicate = EventGate.isDuplicate(container.db, event),
+                    allowRate = { container.allowRate(talker, cfg.triggers.rateLimitPerMin) },
+                    resolveMedia = { container.resolveMedia(it, ::isActive) },
+                    resolveVoice = { if (isActive()) container.resolveVoice(it) else null },
+                )
+                if (admission is EventGate.Admission.Skip) return@withContact skip(admission.reason)
+                val inbound = (admission as EventGate.Admission.Proceed).event
+                RequestBudget.checkCurrent()
+                val latest = container.settings.current()
+                if (latest.paused || !latest.agent.autoReplyEnabled || !latest.triggers.enabled) return@withContact skip("paused")
+                if (event.isGroup && (!latest.agent.groupReplyEnabled || !latest.triggers.groupEnabled)) {
+                    return@withContact skip("group_disabled")
+                }
                 val start = System.currentTimeMillis()
-                container.log("INFO", "收到消息: " + inbound.senderName + " → " + inbound.text.take(60))
-                val reply = container.engine.handleEvent(inbound, cfg)
+                container.log("INFO", "收到消息: type=${inbound.msgType} · ${inbound.text.length} 字")
+                if (!isActive()) return@withContact skip("paused")
+                val reply = container.engine.handleEvent(inbound, latest, ::isActive)
+                if (reply.action == "reply" && !isActive()) return@withContact skip("paused")
                 val latency = System.currentTimeMillis() - start
                 when (reply.action) {
                     "reply" -> {
                         container.updateState {
                             it.copy(lastEventAt = System.currentTimeMillis(), lastReplyAt = System.currentTimeMillis(), lastLatencyMs = latency)
                         }
-                        container.log("INFO", "回复(" + reply.provider + "/" + reply.model + ", " + latency + "ms): " + reply.parts.joinToString(" ").take(80))
+                        container.log("INFO", "回复完成: ${reply.parts.size} 段 · ${latency}ms")
                         container.scheduleConsolidation(talker, inbound.senderName)
                         BridgeJson.replyResponse(reply)
                     }
                     "skip" -> skip(reply.reason ?: "skipped")
                     else -> {
-                        container.log("ERROR", "处理失败: " + (reply.message ?: ""))
+                        container.log("ERROR", "处理失败: ${reply.code ?: "unknown_error"}")
                         BridgeJson.replyResponse(reply)
                     }
                 }
             }
+        } catch (_: SocketTimeoutException) {
+            BridgeJson.errorResponse("timeout", "事件超过处理期限")
         } catch (e: BridgeJson.BadRequest) {
             BridgeJson.errorResponse("bad_request", e.message ?: "bad request")
         } catch (e: Exception) {
-            container.log("ERROR", "桥接处理异常: " + e.message)
-            BridgeJson.errorResponse("internal_error", e.message ?: "internal error")
+            container.log("ERROR", "桥接处理异常: ${e.javaClass.simpleName}")
+            BridgeJson.errorResponse("internal_error", "处理事件失败")
         }
     }
 
@@ -168,7 +186,7 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
             hostVer = o?.optString("host_ver", "") ?: "",
             pluginVer = o?.optString("plugin_version", "") ?: "",
         )
-        container.log("INFO", "插件心跳: " + (o?.optString("host_ver", "?") ?: "?"))
+        container.log("INFO", "收到插件心跳")
         return json(200, JSONObject().put("ok", true).put("server_time", System.currentTimeMillis()))
     }
 
@@ -241,7 +259,7 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
         }
         val audits = org.json.JSONArray()
         container.db.listToolAudit(30).forEach { a ->
-            audits.put(JSONObject().put("tool", a.tool).put("ok", a.ok).put("summary", a.resultSummary))
+            audits.put(JSONObject().put("tool", a.tool).put("ok", a.ok).put("duration_ms", a.durationMs))
         }
         val stats = container.db.stats()
         val state = container.stateSnapshot()
@@ -296,9 +314,9 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
                     .put("code", "memory_disabled")
                     .put("message", "该会话已关闭记忆写入"))
             }
-            val report = synchronized(container.contactLock(talker)) {
-                container.engine.consolidator.consolidate(talker, name, container.settings.current())
-            }
+            val report = container.consolidateNow(talker, name)
+            val unavailable = report.errors.firstOrNull { it in CONSOLIDATION_SKIPS }
+            if (unavailable != null) return json(200, BridgeJson.errorResponse(unavailable, "巩固未执行"))
             json(200, JSONObject().put("ok", true)
                 .put("summarized", report.summarized)
                 .put("memories_added", report.memoriesAdded)
@@ -306,16 +324,16 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
                 .put("reflected", report.reflected)
                 .put("errors", org.json.JSONArray(report.errors)))
         } catch (e: Exception) {
-            json(500, BridgeJson.errorResponse("internal_error", e.message ?: "error"))
+            json(500, BridgeJson.errorResponse("internal_error", "巩固失败"))
         }
     }
 
     private fun debugReflect(): HttpResponseData {
         return try {
-            val ok = container.engine.consolidator.reflect(container.settings.current())
+            val ok = container.reflectNow()
             json(200, JSONObject().put("ok", true).put("evolved", ok))
         } catch (e: Exception) {
-            json(500, BridgeJson.errorResponse("internal_error", e.message ?: "error"))
+            json(500, BridgeJson.errorResponse("internal_error", "反思失败"))
         }
     }
 
@@ -333,7 +351,7 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
             val talker = o.optString("talker", "").trim().ifEmpty { null }
             val limit = o.optInt("limit", 5).coerceIn(1, 20)
             val force = o.optBoolean("force", false)
-            val report = container.engine.reanalyzeMedia(talker, limit, cfg, force)
+            val report = RequestBudget.limit(60_000) { container.engine.reanalyzeMedia(talker, limit, cfg, force) }
             container.log(
                 "INFO",
                 "历史媒体重识别: scanned=" + report.scanned + " processed=" + report.processed +
@@ -353,6 +371,7 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
             json(200, JSONObject()
                 .put("ok", true)
                 .put("scanned", report.scanned)
+                .put("timed_out", report.timedOut)
                 .put("processed", report.processed)
                 .put("cache_hits", report.cachedHits)
                 .put("api_calls", report.apiCalls)
@@ -361,7 +380,7 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
                 .put("force", force)
                 .put("items", items))
         } catch (e: Exception) {
-            json(500, BridgeJson.errorResponse("internal_error", e.message ?: "error"))
+            json(500, BridgeJson.errorResponse("internal_error", "历史媒体重识别失败"))
         }
     }
 
@@ -391,6 +410,7 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
 
     private companion object {
         val MEDIA_TYPES = setOf("image", "emoji", "voice")
+        val CONSOLIDATION_SKIPS = setOf("memory_disabled", "work_unavailable", "work_canceled", "llm_not_configured")
     }
 
     private fun json(code: Int, obj: JSONObject): HttpResponseData = HttpResponseData(code, obj.toString())

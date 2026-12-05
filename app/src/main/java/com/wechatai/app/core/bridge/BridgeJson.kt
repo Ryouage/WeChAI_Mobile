@@ -2,6 +2,7 @@ package com.wechatai.app.core.bridge
 
 import com.wechatai.app.core.config.PluginTriggerConfig
 import com.wechatai.app.core.model.AgentReply
+import com.wechatai.app.core.media.MediaCache
 import com.wechatai.app.core.model.ChatEvent
 import com.wechatai.app.core.model.HistoryItem
 import com.wechatai.app.core.model.normalizeTimestampMs
@@ -27,8 +28,10 @@ object BridgeJson {
         return if (t in KNOWN_MSG_TYPES) t else ChatEvent.MSG_TYPE_TEXT
     }
 
-    fun parseEvent(body: String): ChatEvent {
-        val root = Json.obj(body) ?: throw BadRequest("invalid json")
+    fun parseEvent(body: String): ChatEvent =
+        parseEvent(Json.obj(body) ?: throw BadRequest("invalid json"))
+
+    fun parseEvent(root: JSONObject): ChatEvent {
         val protocol = root.optInt("protocol", 1)
         if (protocol != 1) throw BadRequest("unsupported protocol: " + protocol)
         val eventId = root.optString("event_id", "").trim()
@@ -47,16 +50,14 @@ object BridgeJson {
             }
         }
         if (text.isBlank()) throw BadRequest("text required")
-        // 协议 v1 仍接受可选 media_path，但桥接端提供的路径不能用于本地读文件。
-        message.optString("media_path", "")
         // Phase B1：插件可选上报的图片载荷（缺失/空白视为 null；超长按协议上限丢弃）
         val imageMd5 = message.optString("image_md5", "").trim().ifEmpty { null }?.takeIf { it.length <= 128 }
         val imageUrl = message.optString("image_url", "").trim().ifEmpty { null }?.takeIf { it.length <= 4096 }
         val imageKey = message.optString("image_key", "").trim().ifEmpty { null }?.takeIf { it.length <= 128 }
-        val imageB64 = message.optString("image_b64", "").trim().ifEmpty { null }?.takeIf { it.length <= 1_600_000 }
+        val imageB64 = message.optString("image_b64", "").trim().ifEmpty { null }?.takeIf { it.length <= MediaCache.MAX_BASE64_CHARS }
         val imageMime = message.optString("image_mime", "").trim().ifEmpty { null }
-        // 语音 ASR（2026-11-29）：可选 voice_b64（mp3 base64，上限 2,000,000 字符）/ voice_ms
-        val voiceB64 = message.optString("voice_b64", "").trim().ifEmpty { null }?.takeIf { it.length <= 2_000_000 }
+        // 语音 MP3 上限与 MediaCache 对齐（1,200,000 字节 → 1,600,000 Base64 字符）。
+        val voiceB64 = message.optString("voice_b64", "").trim().ifEmpty { null }?.takeIf { it.length <= MediaCache.MAX_BASE64_CHARS }
         val voiceMs = message.optLong("voice_ms", 0L).takeIf { it in 1..600_000 } ?: 0L
         val historyArr = root.optJSONArray("history")
         val history = ArrayList<HistoryItem>()
@@ -73,6 +74,7 @@ object BridgeJson {
                         text = ht,
                         // 归一化到毫秒：微信侧单位不保证（见 normalizeTimestampMs 注释）
                         createTime = normalizeTimestampMs(h.optLong("create_time", 0L)),
+                        msgId = h.optLong("msg_id", 0L),
                     )
                 )
             }

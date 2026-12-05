@@ -181,7 +181,7 @@ class WebSearchTool : AgentTool {
                 else -> ToolResult.error("不支持的搜索服务: " + cfg.provider)
             }
         } catch (e: Exception) {
-            ToolResult.error("搜索失败: " + e.message)
+            ToolResult.error("搜索请求失败")
         }
     }
 
@@ -255,30 +255,33 @@ class ToolRegistry(private val store: AgentStore) {
         return sb.toString()
     }
 
+    fun safeToolName(name: String): String = if (byName.containsKey(name)) name else "unknown_tool"
+
     fun execute(
         name: String,
         args: JSONObject,
         permissions: ToolPermissions,
         ctx: ToolContext,
     ): ToolResult {
-        val tool = byName[name] ?: return ToolResult.error("未知工具: " + name)
+        val tool = byName[name] ?: return ToolResult.error("未知工具")
+        val shape = "fields=${args.length()}, chars=${args.toString().length}"
         val allowed = permissions.isAllowed(name) || (ctx.reflection && name == "persona_note")
         if (!allowed) {
-            audit(ctx, name, args.toString(), "未授权", false, 0)
+            audit(ctx, name, shape, "未授权", false, 0)
             return ToolResult.error("工具 " + name + " 未授权")
         }
         if (!rateLimit(name, ctx.now)) {
-            audit(ctx, name, args.toString(), "限频", false, 0)
+            audit(ctx, name, shape, "限频", false, 0)
             return ToolResult.error("工具 " + name + " 触发限频，请稍后再试")
         }
         val t0 = System.currentTimeMillis()
         return try {
             val result = tool.run(ctx, args)
-            audit(ctx, name, args.toString(), result.summary, result.ok, System.currentTimeMillis() - t0)
+            audit(ctx, name, shape, "输出 ${result.output.length} 字", result.ok, System.currentTimeMillis() - t0)
             result
         } catch (e: Exception) {
-            audit(ctx, name, args.toString(), "异常: " + e.message, false, System.currentTimeMillis() - t0)
-            ToolResult.error("工具执行异常: " + e.message)
+            audit(ctx, name, shape, "执行异常", false, System.currentTimeMillis() - t0)
+            ToolResult.error("工具执行异常")
         }
     }
 

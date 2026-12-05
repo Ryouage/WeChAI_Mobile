@@ -50,7 +50,7 @@
 3. **态度更新**：LLM 输出 `{"affinity_delta","trust_delta","patience_delta","stance","narrative","reason"}`，交给有界应用器；
 4. 计数 +1，达到反思阈值时进入反思。
 
-失败策略：任一步 JSON 解析失败/网络失败只记录错误并跳过该步，不破坏已有数据。
+任一步 JSON 解析或网络失败时跳过该步。每个会话同时只运行一个巩固任务。有效结果和游标在同一事务内提交，相关的删除或权限变化会使在途结果失效。
 
 ## 4. 反思与人格演化（可选功能）
 
@@ -105,6 +105,8 @@
 10. 回复风格要求（简短、口语化、不暴露 AI、拒绝越界请求）
 11. 当前时间
 
+语音识别结果以带标签的转写文本加入当前用户消息。系统提示词解释来源和占位降级。总字符预算覆盖系统提示词、历史、当前消息及工具内容，优先保留回复格式、隐私约束、时间与当前输入。
+
 历史消息作为对话消息传入（群聊带发送者昵称），再附当前消息；历史中的图片/表情包同样以占位文本出现。当前图片/表情包的二进制/Base64 **不会**直接放进主模型请求（主模型只接收视觉模型产出的文字描述），只有配置了视觉模型时才会发起单独的一次视觉请求（图片来自 `image_b64`；表情包来自 `image_b64` 或通过白名单下载的 `cdnurl`）。
 
 Phase C3 的重发媒体不改动上述顺序：只有当用户明确要求重发、且本会话存在最近缓存媒体时，App 才在**回复阶段**（而不是提示词阶段）把最近一张图片/表情的字节塞进给插件的 `reply.media`；提示词只多一段「可以重发」的说明。重发成功与否都不影响本轮文字回复，也不写 L0/L1。
@@ -136,7 +138,7 @@ Phase B 已实现"图片消息 + 视觉模型"两段式，Phase C1 在此基础�
 4. **主模型回复**：主模型仍使用 App「模型」页配置的原 provider 与人格/记忆/工具链路，只多了"系统已经看到画面/图案"的媒体说明；模型不能直接看到图片字节。
 5. **失败降级**：视觉未配置/未同意/媒体缺失/下载失败/HTTP 错误/空描述，任何一步失败都回落 Phase A 占位提示词（"看不到画面、不要编造"文案不变），不阻塞回复、不报错。动图/GIF 表情以原始字节交视觉 API，部分 provider 可能不支持 → 按失败降级。
 6. **媒体回发（C3，新增）**：当用户明确要求"再发一遍/重发刚才那张图或表情"时，App 读取**本会话最近一次**成功缓存的图片/表情（`media_last_<talker>` 指针指向的私有缓存文件），把字节随回复 `reply.media` 交给插件，由插件写入自身缓存目录并调用 WA `sendImage` 发出；文字先发、约 300ms 后再发媒体，一次最多 1 张、源文件 ≤500KB。模型输出 `resend_last_media:true`，或用户文本命中「再发/重发/复读/再来一次/再来一张」的兜底判断，都会触发。重发的是**本机已缓存的原图字节**，不联网、不重新下载、不经过第三方视觉 API；不会重发未缓存或更早的历史媒体，缓存被 trim/清理后回落纯文字；失败只记日志，不影响文字回复。
-7. **视觉描述缓存与成本统计（C4.1 + C4.3，新增）**：视觉识别成功后，按图片内容标识（优先插件上报的 `image_md5`；缺失时用本地媒体文件 SHA-256 前 32 hex）把描述与元信息写入 DB `kv` 的 `vision_desc_*`（desc/provider 类型/BaseURL/model/耗时/prompt+completion tokens/时间；DB 仍为 v1，不新增表）。**命中条件**要求 provider 类型 + BaseURL + model 与当前视觉配置一致（换模型/换服务商/换 BaseURL 自动失效）；命中直接复用描述、**不调用视觉 API**（日志 `视觉描述缓存命中: …`）；识别失败/空描述不缓存；缓存读写异常静默忽略，不影响回复与占位降级。用量与耗时通过 `VisionOutcome(hit|miss|fail, latencyMs, promptTokens, completionTokens)` 汇总到 `AppContainer.EngineState`，由 `/v1/debug/state.vision` 暴露（requests/cache_hits/api_calls/failures/latency_ms_total/prompt_tokens/completion_tokens），App 重启后计数清零、缓存仍在。
+7. **视觉描述缓存与成本统计（C4.1 + C4.3，新增）**：视觉识别成功后，按实际媒体文件的完整 SHA-256 把描述与元信息写入 DB `kv` 的 `vision_desc_*`（desc/provider 类型/BaseURL/model/耗时/prompt+completion tokens/时间；当前 DB 为 v2，视觉描述复用 kv 表）。**命中条件**要求 provider 类型 + BaseURL + model 与当前视觉配置一致（换模型/换服务商/换 BaseURL 自动失效）；命中直接复用描述、**不调用视觉 API**（日志 `视觉描述缓存命中: …`）；识别失败/空描述不缓存；缓存读写异常静默忽略，不影响回复与占位降级。用量与耗时通过 `VisionOutcome(hit|miss|fail, latencyMs, promptTokens, completionTokens)` 汇总到 `AppContainer.EngineState`，由 `/v1/debug/state.vision` 暴露（requests/cache_hits/api_calls/failures/latency_ms_total/prompt_tokens/completion_tokens），App 重启后计数清零、缓存仍在。
 
 8. **媒体落库与历史重识别（C4.2 + C4.4，新增）**：图片/表情包消息的媒体元信息（`msg_type/media_path/media_md5`）随 L0 写入 DB（**DB v1→v2 迁移**：只 ADD COLUMN，旧数据 `msg_type` 默认 `text`、`media_*` 为 NULL，不丢数据；媒体字节仍在 `cache/media/` 不入库）。历史媒体重识别为**按需 debug 能力**（`POST /v1/debug/media/reanalyze`，可用 `talker/limit/force`）：读取最近带媒体的历史消息 → 文件仍在则走视觉链路刷新 C4.1 描述缓存（`force=false` 优先命中缓存不调 API，`force=true` 强制重新识别）→ 返回 `scanned/processed/cache_hits/api_calls/failures/missing` 汇总；**不触发主模型回复**、不写 L1/L2，被 trim/清理的文件计入 `missing` 跳过。`GET /v1/debug/media/history` 可查看已落库媒体（msg_type/media_path/media_md5）。**降级说明**：≤1.4.0 旧版 App 没有 DB v2 的 onDowngrade 处理，回装旧版会因数据库版本降级抛错（需清除 App 数据才能回退）；1.5.0 起实现 onDowngrade 保留数据，未来从更高版本回退到 ≥1.5.0 可安全共存。
 
@@ -144,5 +146,5 @@ Phase B 已实现"图片消息 + 视觉模型"两段式，Phase C1 在此基础�
 
 - App「模型」页 →「视觉模型（图片理解）」区（**1.7.7 改版**）：第一级=配置摘要行（点击进入「编辑视觉模型」二级页）+「启用视觉」合并开关+「复用语言模型配置」；二级页=接口类型、Base URL、API Key、名称备注、「获取模型列表」勾选单个模型、最大 Tokens（默认 900）、「DeepSeek Flash 预设」、「保存配置」、「测试视觉」（用内联 PNG 验证请求格式）。
 - **DeepSeek `deepseek-chat` 不支持图片**；视觉模型建议 `deepseek-flash`（支持 text+image，有 reasoning，`maxTokens` 建议 ≥900，否则 content 可能为空）/ Qwen-VL / GPT-4o-mini / Gemini Flash。
-- **隐私**：图片/表情包会上传到你填写的视觉 API，费用与第三方隐私政策由用户承担；**表情包图片本身先从腾讯 CDN 下载到本机私有缓存（仅表情包、仅白名单域名），不经过第三方**，上传只发生在视觉双开关打开时。API Key 只保存在设备 shared_prefs，不进仓库/文档/日志；本机不打印完整 `cdnurl`/Key（插件日志只打 host 与长度）；debug 接口 `/v1/debug/state` 对**四个**密钥字段做掩码：`provider.apiKey`、`vision.provider.apiKey`、`search.apiKey`、`bridge.token`（统一由 `SettingsRedaction` 处理，P1-1）。Phase C3 的重发媒体只读取本机私有的已缓存图片/表情并交给微信发送，不新增任何上传/联网路径。
+- **隐私**：图片/表情包会上传到你填写的视觉 API，费用与第三方隐私政策由用户承担；**表情包图片本身先从腾讯 CDN 下载到本机私有缓存（仅表情包、仅白名单域名），不经过第三方**，上传只发生在视觉双开关打开时。API Key 只保存在设备 shared_prefs，不进仓库/文档/日志；本机不打印完整 `cdnurl`/Key（插件媒体诊断只包含字段长度、类型和状态）；debug 接口 `/v1/debug/state` 对主模型、视觉、搜索、桥接、模型配置库及 ASR 六组凭证做掩码（统一由 `SettingsRedaction` 处理，P1-1）。Phase C3 的重发媒体只读取本机私有的已缓存图片/表情并交给微信发送，不新增任何上传/联网路径。
 - 当前限制：图片消息只使用微信缩略图（约 120~180px），大图/文字截图识别质量受限。微信原图是 wxgf 私有 HEVC 容器，**Phase C2 经 0 号实验后暂停**（2026-11-27）：原图只在设备使用者点开大图时由微信瞬时落盘（实测点开瞬间 <0.5s），而插件收图后 <1s 就处理事件，**事件处理时原图必然不存在**；真实路径为 `image2/<缩略图 hash>/<缩略图 hash>.jpg`（不是 `<image_md5>.jpg`）。结论与 12 个离线样本见 `docs/06-testing.md` §15。表情包使用 `cdnurl` 下载的明文 PNG/JPEG/GIF（cdnurl 有时效性、失败即回落占位；GIF 是否被视觉 provider 支持取决于服务商）。图片消息的 `image_url` 是 CDN key 不是 URL，未做下载/AES 解密。详见 `docs/07-limitations.md` §4.1/§4.2。

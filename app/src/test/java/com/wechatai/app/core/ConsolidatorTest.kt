@@ -56,6 +56,36 @@ class ConsolidatorTest {
     }
 
     @Test
+    fun invalidationAfterModelCallsDiscardsTheEntireConsolidation() {
+        val store = InMemoryAgentStore()
+        val talker = "wxid_isolated"
+        store.appendMessages(listOf(StoredMessage(
+            talker = talker, sender = talker, senderName = "测试", isSelf = false,
+            text = "我家猫叫团团", createTime = 1_700_000_000_000L,
+        )))
+        val transport = smartTransport()
+        val responder = requireNotNull(transport.responder)
+        var canceled = false
+        transport.responder = ScriptedTransport.Responder { url, body ->
+            responder.respond(url, body).also { if (body.contains("关系状态分析器")) canceled = true }
+        }
+        val consolidator = Consolidator(store, Clock { 1_700_000_100_000L }, transport)
+        val guard = com.wechatai.app.core.agent.MemoryWorkGuard(
+            isCurrent = { !canceled },
+            commit = { write ->
+                if (canceled) false else { write(); true }
+            },
+        )
+        val result = consolidator.consolidate(talker, "测试", settings(), guard)
+        assertEquals(listOf("work_canceled"), result.errors)
+        assertEquals(3, transport.requests.size)
+        assertEquals(null, store.getSummary(talker))
+        assertEquals(null, store.getAttitude(talker))
+        assertTrue(store.memoriesFor(talker, 20).isEmpty())
+        assertEquals(null, store.meta("last_consolidated_" + talker))
+    }
+
+    @Test
     fun extractPromptOnlyUsesPeerMessages() {
         val store = InMemoryAgentStore()
         val transport = smartTransport()

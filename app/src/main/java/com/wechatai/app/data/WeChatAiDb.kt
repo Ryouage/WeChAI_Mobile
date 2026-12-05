@@ -16,6 +16,7 @@ import com.wechatai.app.core.model.PersonaState
 import com.wechatai.app.core.model.StoredMessage
 import com.wechatai.app.core.model.ToolAudit
 import com.wechatai.app.core.model.TraitVector
+import com.wechatai.app.core.model.validMessageTimestamp
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -49,9 +50,8 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
 
     override fun appendMessages(messages: List<StoredMessage>) {
         if (messages.isEmpty()) return
-        val db = writableDatabase
-        db.beginTransaction()
-        try {
+        inTransaction { db ->
+            val now = System.currentTimeMillis()
             for (m in messages) {
                 val cv = ContentValues().apply {
                     put("msg_id", m.msgId)
@@ -60,7 +60,7 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
                     put("sender_name", m.senderName)
                     put("is_self", if (m.isSelf) 1 else 0)
                     put("text", m.text)
-                    put("create_time", if (m.createTime > 0) m.createTime else System.currentTimeMillis())
+                    put("create_time", validMessageTimestamp(m.createTime, now).takeIf { it > 0 } ?: now)
                     put("event_id", m.eventId)
                     put("msg_type", m.msgType)
                     put("media_path", m.mediaPath)
@@ -68,18 +68,14 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
                 }
                 db.insert("messages", null, cv)
             }
-            db.setTransactionSuccessful()
-        } finally {
-            db.endTransaction()
+            trimMessages(db, messages.map { it.talker }.distinct())
         }
-        trimMessages(messages.map { it.talker }.distinct())
     }
 
-    private fun trimMessages(talkers: List<String>) {
-        val db = writableDatabase
+    private fun trimMessages(db: SQLiteDatabase, talkers: List<String>) {
         for (t in talkers) {
             db.execSQL(
-                "DELETE FROM messages WHERE talker=? AND _id NOT IN (SELECT _id FROM messages WHERE talker=? ORDER BY create_time DESC LIMIT 120)",
+                "DELETE FROM messages WHERE talker=? AND _id NOT IN (SELECT _id FROM messages WHERE talker=? ORDER BY ${DbSchema.MESSAGE_ORDER} LIMIT 120)",
                 arrayOf(t, t)
             )
         }
@@ -88,7 +84,7 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
     override fun recentMessages(talker: String, limit: Int): List<StoredMessage> {
         val out = ArrayList<StoredMessage>()
         readableDatabase.rawQuery(
-            "SELECT _id,msg_id,talker,sender,sender_name,is_self,text,create_time,event_id,msg_type,media_path,media_md5 FROM messages WHERE talker=? ORDER BY create_time DESC LIMIT ?",
+            "SELECT _id,msg_id,talker,sender,sender_name,is_self,text,${DbSchema.MESSAGE_TIME},event_id,msg_type,media_path,media_md5 FROM messages WHERE talker=? ORDER BY ${DbSchema.MESSAGE_ORDER} LIMIT ?",
             arrayOf(talker, limit.coerceAtLeast(1).toString())
         ).use { c ->
             while (c.moveToNext()) out.add(readMessage(c))
@@ -101,14 +97,14 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
     override fun messagesWithMedia(talker: String?, limit: Int): List<StoredMessage> {
         val out = ArrayList<StoredMessage>()
         val lim = limit.coerceIn(1, 200)
-        val base = "SELECT _id,msg_id,talker,sender,sender_name,is_self,text,create_time,event_id,msg_type,media_path,media_md5 " +
+        val base = "SELECT _id,msg_id,talker,sender,sender_name,is_self,text,${DbSchema.MESSAGE_TIME},event_id,msg_type,media_path,media_md5 " +
             "FROM messages WHERE msg_type IN ('image','emoji') AND media_path IS NOT NULL AND media_path <> '' "
         if (talker.isNullOrBlank()) {
-            readableDatabase.rawQuery(base + "ORDER BY create_time DESC LIMIT ?", arrayOf(lim.toString())).use { c ->
+            readableDatabase.rawQuery(base + "ORDER BY ${DbSchema.MESSAGE_ORDER} LIMIT ?", arrayOf(lim.toString())).use { c ->
                 while (c.moveToNext()) out.add(readMessage(c))
             }
         } else {
-            readableDatabase.rawQuery(base + "AND talker=? ORDER BY create_time DESC LIMIT ?", arrayOf(talker, lim.toString())).use { c ->
+            readableDatabase.rawQuery(base + "AND talker=? ORDER BY ${DbSchema.MESSAGE_ORDER} LIMIT ?", arrayOf(talker, lim.toString())).use { c ->
                 while (c.moveToNext()) out.add(readMessage(c))
             }
         }
@@ -116,7 +112,7 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
     }
 
     override fun lastMessageTime(talker: String): Long {
-        readableDatabase.rawQuery("SELECT MAX(create_time) FROM messages WHERE talker=?", arrayOf(talker)).use { c ->
+        readableDatabase.rawQuery("SELECT MAX(${DbSchema.MESSAGE_TIME}) FROM messages WHERE talker=?", arrayOf(talker)).use { c ->
             return if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
         }
     }
@@ -526,67 +522,49 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
         )
     }
 
-    override fun clearContactData(contactId: String) {
-        val db = writableDatabase
+    override fun clearContactData(contactId: String) = inTransaction { db ->
         db.delete("messages", "talker=?", arrayOf(contactId))
         db.delete("memories", "contact_id=?", arrayOf(contactId))
         db.delete("summaries", "contact_id=?", arrayOf(contactId))
         db.delete("attitudes", "contact_id=?", arrayOf(contactId))
         db.delete("evolutions", "target=?", arrayOf("attitude:" + contactId))
-        // P1-4a：清空该联系人的 kv 指针（键名在 Kotlin 侧拼好、只作为参数绑定，防注入）。
-        // 不清会让「已清空」的联系人仍保留 media_last_<talker>（重发命中残留媒体）、
-        // last_consolidated_<talker> 与 mute_<talker> 沉默开关。
         for (key in KvRetention.contactKeys(contactId)) {
             db.delete("kv", "key=?", arrayOf(key))
         }
     }
 
-    /**
-     * P1-4b：删除过期的 `seen_event_*` 去重键（value 为 13 位毫秒时间戳，等宽字符串比较成立）。
-     * 用 rawQuery 先数再删，便于调用方记录日志；异常由调用方捕获（清理失败不影响主链路）。
-     */
-    override fun pruneSeenEvents(cutoff: Long): Int {
-        val db = writableDatabase
-        var removed = 0
-        db.rawQuery(
-            "DELETE FROM kv WHERE key LIKE '" + KvRetention.SEEN_EVENT_PREFIX + "%' AND value < ?",
-            arrayOf(cutoff.toString()),
-        ).use {
-            it.moveToFirst()
-            removed = it.getInt(0)
-        }
-        return removed
+    override fun setMetaIfAbsent(key: String, value: String): Boolean {
+        val entry = ContentValues().apply { put("key", key); put("value", value) }
+        return writableDatabase.insertWithOnConflict("kv", null, entry, SQLiteDatabase.CONFLICT_IGNORE) != -1L
     }
 
-    /**
-     * P1-4c：`vision_desc_*` 条数上限（默认 500）。
-     *
-     * kv 是 rowid 表，CONFLICT_REPLACE 会按新 rowid 重写，因此 rowid 近似写入时间；
-     * 保留 rowid 最大的 [keep] 条（= 最近写入），删除其余。异常由调用方捕获。
-     *
-     * @return 实际删除的条数（≥0）
-     */
+    override fun pruneSeenEvents(cutoff: Long): Int =
+        writableDatabase.delete("kv", DbSchema.PRUNE_SEEN_EVENTS, arrayOf(cutoff.toString()))
+
+    override fun pruneDailyReplies(cutoffDay: String): Int =
+        writableDatabase.delete("kv", DbSchema.PRUNE_DAILY_REPLIES, arrayOf("replies_" + cutoffDay))
+
+    /** 按写入顺序保留指定数量的视觉描述，返回实际删除行数。 */
     override fun trimVisionDescs(keep: Int): Int {
         if (keep <= 0) return 0
-        val db = writableDatabase
-        var removed = 0
-        db.rawQuery(
-            "DELETE FROM kv WHERE key LIKE '" + KvRetention.VISION_DESC_PREFIX + "%' AND key NOT IN " +
-                "(SELECT key FROM kv WHERE key LIKE '" + KvRetention.VISION_DESC_PREFIX +
-                "%' ORDER BY rowid DESC LIMIT ?)",
-            arrayOf(keep.toString()),
-        ).use {
-            it.moveToFirst()
-            removed = it.getInt(0)
-        }
-        return removed
+        return writableDatabase.delete("kv", DbSchema.TRIM_VISION_DESCS, arrayOf(keep.toString()))
     }
 
-    /** 清空全部数据（保留数据库结构） */
-    fun clearAll() {
-        val db = writableDatabase
+    fun clearAll() = inTransaction { db ->
         listOf("messages", "memories", "summaries", "persona", "evolutions", "attitudes", "tool_audit", "kv").forEach {
             db.delete(it, null, null)
+        }
+    }
+
+    fun <T> inTransaction(block: (SQLiteDatabase) -> T): T {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val result = block(db)
+            db.setTransactionSuccessful()
+            return result
+        } finally {
+            db.endTransaction()
         }
     }
 

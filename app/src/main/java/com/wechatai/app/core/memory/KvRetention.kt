@@ -10,6 +10,7 @@ object KvRetention {
 
     /** 事件去重键前缀（写入 = 13 位毫秒时间戳字符串） */
     const val SEEN_EVENT_PREFIX = "seen_event_"
+    const val SCOPED_EVENT_PREFIX = "seen_scoped_event_"
 
     /** 视觉描述缓存键前缀 */
     const val VISION_DESC_PREFIX = "vision_desc_"
@@ -24,6 +25,9 @@ object KvRetention {
 
     /** seen_event_* 清理节流窗口：引擎内存字段控制，避免每个事件都全表扫 */
     const val SEEN_EVENT_PRUNE_INTERVAL_MS = 24L * 60 * 60 * 1000
+
+    /** 日计数仅用于近期统计，历史日键与事件去重标记采用同一保留期。 */
+    val DAILY_REPLY_KEY = Regex("replies_[0-9]{8}")
 
     /** vision_desc_* 条数上限（决策点 4 默认值） */
     const val VISION_DESC_MAX = 500
@@ -41,7 +45,8 @@ object KvRetention {
     fun isContactKey(key: String, contactId: String): Boolean = contactKeys(contactId).contains(key)
 
     /** 是否为事件去重键 */
-    fun isSeenEventKey(key: String): Boolean = key.startsWith(SEEN_EVENT_PREFIX)
+    fun isSeenEventKey(key: String): Boolean =
+        key.startsWith(SEEN_EVENT_PREFIX) || key.startsWith(SCOPED_EVENT_PREFIX)
 
     /** 是否为视觉描述缓存键 */
     fun isVisionDescKey(key: String): Boolean = key.startsWith(VISION_DESC_PREFIX)

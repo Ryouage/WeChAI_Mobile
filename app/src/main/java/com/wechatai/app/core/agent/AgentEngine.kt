@@ -1,5 +1,6 @@
 package com.wechatai.app.core.agent
 
+import com.wechatai.app.core.bridge.EventGate
 import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.llm.AsrClient
 import com.wechatai.app.core.llm.LlmClient
@@ -7,6 +8,8 @@ import com.wechatai.app.core.llm.LlmClientFactory
 import com.wechatai.app.core.llm.LlmException
 import com.wechatai.app.core.llm.LlmMessage
 import com.wechatai.app.core.llm.LlmRequest
+import com.wechatai.app.core.llm.RequestBudget
+import java.net.SocketTimeoutException
 import com.wechatai.app.core.llm.LlmResponse
 import com.wechatai.app.core.llm.LlmTransport
 import com.wechatai.app.core.llm.UrlConnectionTransport
@@ -16,6 +19,7 @@ import com.wechatai.app.core.media.ImageDescriber
 import com.wechatai.app.core.media.MediaCache
 import com.wechatai.app.core.media.VisionDescCache
 import com.wechatai.app.core.media.VisionDescResult
+import com.wechatai.app.core.media.VisionAttempt
 import com.wechatai.app.core.memory.AgentStore
 import com.wechatai.app.core.memory.KvRetention
 import com.wechatai.app.core.memory.MemoryPolicy
@@ -28,13 +32,12 @@ import com.wechatai.app.core.model.PersonaState
 import com.wechatai.app.core.model.ReplyMedia
 import com.wechatai.app.core.model.StoredMessage
 import com.wechatai.app.core.model.ToolTrace
-import com.wechatai.app.core.model.normalizeTimestampMs
+import com.wechatai.app.core.model.validMessageTimestamp
 import com.wechatai.app.core.persona.PersonaEngine
 import com.wechatai.app.core.tools.MemorySaveTool
 import com.wechatai.app.core.tools.ToolContext
 import com.wechatai.app.core.tools.ToolRegistry
 import java.io.File
-import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Base64
 import java.util.Date
@@ -57,6 +60,7 @@ data class VisionOutcome(
     val promptTokens: Int = 0,
     val completionTokens: Int = 0,
     val descChars: Int = 0,
+    val apiAttempted: Boolean = kind == KIND_MISS,
 ) {
     companion object {
         const val KIND_HIT = "hit"
@@ -93,6 +97,7 @@ data class MediaReanalysisReport(
     val failures: Int = 0,
     val missing: Int = 0,
     val items: List<MediaReanalysisItem> = emptyList(),
+    val timedOut: Boolean = false,
 )
 
 /** 语音 ASR 转写器接口（2026-11-29）：读 mp3 文件 → 返回转写文本；实现见 AppContainer 注入 AsrClient 适配。maxSeconds 为 ASR 配置的单条语音上限（供解码 PCM 预算）。 */
@@ -117,6 +122,8 @@ class AgentEngine(
     /** 语音 ASR 转写器（未注入/未配置时语音消息走占位提示词） */
     private val asrTranscriber: AsrTranscriber? = null,
     private val mediaCache: MediaCache? = null,
+    private val allowVisionUpload: (com.wechatai.app.core.config.VisionConfig) -> Boolean = { true },
+    private val liveSettings: (() -> AppSettings)? = null,
 ) {
     private val toolRegistry = ToolRegistry(store)
     val consolidator: Consolidator = Consolidator(store, clock, transport)
@@ -130,10 +137,10 @@ class AgentEngine(
      */
     private var lastSeenEventPruneAt: Long = 0L
 
-    fun handleEvent(event: ChatEvent, settings: AppSettings): AgentReply {
+    fun handleEvent(event: ChatEvent, settings: AppSettings, canReply: () -> Boolean = { true }): AgentReply {
         val now = clock.now()
         val requestId = "req-" + now + "-" + UUID.randomUUID().toString().take(8)
-        if (settings.paused || !settings.agent.autoReplyEnabled) {
+        if (settings.paused || !settings.agent.autoReplyEnabled || !canReply()) {
             return AgentReply(requestId, "skip", reason = "paused", provider = settings.provider.name, model = settings.provider.model)
         }
         if (!settings.provider.isConfigured()) {
@@ -142,11 +149,10 @@ class AgentEngine(
                 message = "请先在 App 中配置大模型 API Key 与模型", provider = settings.provider.name, model = settings.provider.model
             )
         }
-        val dedupeKey = "seen_event_" + event.eventId
-        if (event.eventId.isNotBlank() && store.meta(dedupeKey) != null) {
+        val dedupeKey = EventGate.dedupeKey(event)
+        if (event.eventId.isNotBlank() && (EventGate.isDuplicate(store, event) || !store.setMetaIfAbsent(dedupeKey, now.toString()))) {
             return AgentReply(requestId, "skip", reason = "duplicate", provider = settings.provider.name, model = settings.provider.model)
         }
-        if (event.eventId.isNotBlank()) store.setMeta(dedupeKey, now.toString())
         store.setMeta("last_event_at", now.toString())
         // P1-4b：写去重键处顺带清理过期条目（7 天 TTL；24h 节流；失败不影响主链路）
         maybePruneSeenEvents(now)
@@ -166,6 +172,8 @@ class AgentEngine(
         val summary = store.getSummary(contactId)
 
         val mediaFile = mediaCache?.readableFile(event.mediaPath)
+        val rowEventId = event.eventId.ifBlank { requestId }
+        val eventTime = validMessageTimestamp(event.createTime, now).takeIf { it > 0 } ?: now
         // L0：写入当前入站消息
         store.appendMessages(
             listOf(
@@ -176,8 +184,8 @@ class AgentEngine(
                     senderName = event.senderName,
                     isSelf = false,
                     text = event.text,
-                    createTime = if (event.createTime > 0) event.createTime else now,
-                    eventId = event.eventId,
+                    createTime = eventTime,
+                    eventId = rowEventId,
                     // C4.2（DB v2）：媒体元信息落库，供 C4.4 历史媒体重识别（不含图片字节）
                     msgType = event.msgType,
                     mediaPath = mediaFile?.path,
@@ -186,16 +194,21 @@ class AgentEngine(
             )
         )
 
-        val history = mergeHistory(store.recentMessages(event.talker, settings.agent.maxHistoryMessages), event.history, settings.agent.maxHistoryMessages, event)
+        val historyLimit = settings.agent.maxHistoryMessages.coerceIn(0, 120)
+        val history = mergeHistory(store.recentMessages(event.talker, historyLimit + 1), event.history, historyLimit, event, rowEventId, now)
         val memQuery = (event.text + " " + history.takeLast(3).joinToString(" ") { it.text }).take(600)
         val memories = MemoryRetrieval.retrieve(store, contactId, memQuery, settings.agent.memoryTopK, now)
         val toolDocs = toolRegistry.toolDocs(settings.tools, false)
-        val imageDescription = resolveImageDescription(event, settings, mediaFile)
-        val voiceTranscript = resolveVoiceTranscript(event, settings, mediaFile)
+        RequestBudget.checkCurrent()
+        if (!canReply()) return AgentReply(requestId, "skip", reason = "paused")
+        val imageDescription = resolveImageDescription(event, settings, mediaFile, canReply = canReply)?.description
+        val voiceTranscript = if (canReply()) resolveVoiceTranscript(event, settings, mediaFile) else null
+        val promptBudget = settings.agent.maxPromptChars.takeIf { it > 0 }?.coerceAtMost(120_000) ?: 12_000
+        val systemBudget = (promptBudget - (promptBudget / 3).coerceAtMost(3_500)).coerceAtLeast(1)
         // Phase C3：本会话最近一张已缓存媒体（仅在模型明确要求重发时使用）
         val lastMedia = lastMediaProvider?.invoke(event.talker)
         val systemPrompt = PromptBuilder.buildSystem(
-            config = settings.agent,
+            config = settings.agent.copy(maxPromptChars = systemBudget),
             agentName = agentName,
             persona = persona,
             attitude = attitude,
@@ -212,7 +225,7 @@ class AgentEngine(
                 msgType = event.msgType,
                 mediaPath = mediaFile?.path,
                 imageDescription = imageDescription,
-                voiceTranscript = voiceTranscript,
+                hasVoiceTranscript = !voiceTranscript.isNullOrBlank(),
                 hasCachedMedia = lastMedia != null,
             ),
             maxToolRounds = settings.agent.maxToolRounds,
@@ -226,13 +239,19 @@ class AgentEngine(
         // 当前消息文本附带视觉识别结果，避免主模型把历史里的 [图片] 占位误当成「图没加载出来」
         val currentText = when {
             !imageDescription.isNullOrBlank() -> event.text + "（图片内容：" + imageDescription.trim().take(800) + "）"
-            !voiceTranscript.isNullOrBlank() -> event.text + "（语音内容：" + voiceTranscript.trim().take(800) + "）"
+            !voiceTranscript.isNullOrBlank() -> event.text + "\n[语音转写] " + org.json.JSONObject.quote(voiceTranscript.trim().take(800))
             else -> event.text
         }
         val currentLabel = if (event.isGroup) displayName + "：" + currentText else currentText
+        val currentIndex = messages.size
         messages.add(LlmMessage(LlmMessage.USER, currentLabel))
 
         val client = clientFor(settings)
+        fun chat(): LlmResponse = client.chat(LlmRequest(
+            PromptBuilder.boundMessages(messages, currentIndex, promptBudget - systemPrompt.length),
+            systemPrompt, settings.provider.temperature, settings.provider.maxTokens,
+            settings.provider.thinkingParam, settings.provider.reasoningEffort,
+        ))
         val traces = ArrayList<ToolTrace>()
         var finalText = ""
         var pendingResend = false
@@ -241,7 +260,10 @@ class AgentEngine(
         try {
             var rounds = 0
             while (true) {
-                val resp = client.chat(LlmRequest(messages.toList(), systemPrompt, settings.provider.temperature, settings.provider.maxTokens, settings.provider.thinkingParam, settings.provider.reasoningEffort))
+                RequestBudget.checkCurrent()
+                if (!canReply()) return AgentReply(requestId, "skip", reason = "paused")
+                val resp = chat()
+                if (!canReply()) return AgentReply(requestId, "skip", reason = "paused")
                 latency += resp.latencyMs
                 when (val parsed = ToolProtocol.parse(resp.text)) {
                     is ParsedOutput.Reply -> {
@@ -262,7 +284,9 @@ class AgentEngine(
                                     "已达到工具调用上限，请不要再调用工具，直接输出最终 reply JSON。"
                                 )
                             )
-                            val last = client.chat(LlmRequest(messages.toList(), systemPrompt, settings.provider.temperature, settings.provider.maxTokens, settings.provider.thinkingParam, settings.provider.reasoningEffort))
+                            RequestBudget.checkCurrent()
+                            if (!canReply()) return AgentReply(requestId, "skip", reason = "paused")
+                            val last = chat()
                             latency += last.latencyMs
                             finalText = when (val lp = ToolProtocol.parse(last.text)) {
                                 is ParsedOutput.Reply -> {
@@ -274,30 +298,33 @@ class AgentEngine(
                             }
                             break
                         }
+                        val toolSettings = liveSettings?.invoke() ?: settings
                         val ctx = ToolContext(
                             requestId = requestId,
                             talker = event.talker,
                             contactId = contactId,
                             isGroup = event.isGroup,
                             now = now,
-                            search = settings.search,
+                            search = toolSettings.search,
                             transport = transport,
                             store = store,
                             // P2-4：会话级记忆写入开关（全局 off 时 isAllowed 已为 false）
-                            memoryWriteAllowed = memoryWritingAllowed(event.talker, settings),
+                            memoryWriteAllowed = memoryWritingAllowed(event.talker, toolSettings),
                         )
-                        val result = toolRegistry.execute(parsed.tool, parsed.args, settings.tools, ctx)
-                        traces.add(ToolTrace(parsed.tool, result.ok, parsed.args.toString(), result.summary))
+                        val result = toolRegistry.execute(parsed.tool, parsed.args, toolSettings.tools, ctx)
+                        traces.add(ToolTrace(toolRegistry.safeToolName(parsed.tool), result.ok, summary = "结果 ${result.output.length} 字"))
                         messages.add(LlmMessage(LlmMessage.ASSISTANT, resp.text))
-                        messages.add(LlmMessage(LlmMessage.USER, "[tool_result:" + parsed.tool + "]\n" + result.output))
+                        messages.add(LlmMessage(LlmMessage.USER, "[tool_result:" + toolRegistry.safeToolName(parsed.tool) + "]\n" + result.output))
                         rounds++
                     }
                 }
             }
+        } catch (e: SocketTimeoutException) {
+            lastErr = LlmException("timeout", "事件超过处理期限", cause = e)
         } catch (e: LlmException) {
             lastErr = e
         } catch (e: Exception) {
-            lastErr = LlmException("internal_error", e.message ?: "未知错误", 0, e)
+            lastErr = LlmException("internal_error", "处理模型回复失败", 0, e)
         }
         if (lastErr != null) {
             return AgentReply(
@@ -311,6 +338,8 @@ class AgentEngine(
                 toolCalls = traces,
             )
         }
+        RequestBudget.checkCurrent()
+        if (!canReply()) return AgentReply(requestId, "skip", reason = "paused")
         val parts = ReplySanitizer.sanitize(finalText, settings.agent.maxReplyChars, settings.agent.maxReplyParts)
         if (parts.isEmpty()) {
             return AgentReply(
@@ -336,9 +365,10 @@ class AgentEngine(
         bumpReplyStats(now)
         val delayMs = (260L + parts.joinToString("").length * 14L + Random().nextInt(400)).coerceAtMost(2600L)
         // Phase C3：优先模型标记；模型未输出标记但用户明确要求重发时，兜底附加最近媒体（保证「说了就发」）
-        val autoResend = !pendingResend && lastMedia != null && wantsResendMedia(event.text)
+        val resendRequested = lastMedia != null && wantsResendMedia(voiceTranscript ?: event.text, pendingResend)
+        val autoResend = resendRequested && !pendingResend
         if (autoResend) logger?.invoke("命中重发意图（模型未加标记，兜底附加媒体）")
-        val media = if (pendingResend || autoResend) buildResendMedia(lastMedia) else emptyList()
+        val media = if (resendRequested) buildResendMedia(lastMedia) else emptyList()
         return AgentReply(
             requestId = requestId,
             action = "reply",
@@ -368,11 +398,13 @@ class AgentEngine(
     }
 
     /** Phase C3：用户文本是否明确要求重发最近媒体（模型未输出 JSON 标记时的兜底判断） */
-    private fun wantsResendMedia(text: String): Boolean {
-        val t = text.trim()
-        if (t.isEmpty()) return false
-        val keywords = listOf("再发", "重发", "复读", "再来一次", "再来一张")
-        return keywords.any { t.contains(it) }
+    private fun wantsResendMedia(text: String, modelRequested: Boolean): Boolean {
+        val utterance = text.trim().take(300)
+        if (utterance.isEmpty() || RESEND_NEGATION.containsMatchIn(utterance)) return false
+        val action = RESEND_ACTION.containsMatchIn(utterance)
+        val referencesMedia = MEDIA_REFERENCE.containsMatchIn(utterance)
+        return (action && (referencesMedia || SHORT_RESEND.matches(utterance))) ||
+            (modelRequested && referencesMedia && RESEND_REQUEST.containsMatchIn(utterance))
     }
 
     /**
@@ -483,7 +515,14 @@ class AgentEngine(
         var api = 0
         var failures = 0
         var missing = 0
+        var timedOut = false
         for (m in msgs) {
+            try {
+                RequestBudget.checkCurrent()
+            } catch (_: SocketTimeoutException) {
+                timedOut = true
+                break
+            }
             val file = mediaCache?.readableFile(m.mediaPath)
             if (file == null) {
                 missing++
@@ -503,27 +542,19 @@ class AgentEngine(
                 mediaPath = file.path,
                 imageMd5 = m.mediaMd5,
             )
-            val key = visionCacheKey(ev, file)
-            val hitBefore = !force && key != null && visionCache != null && try {
-                visionCache.get(key, settings.vision.provider) != null
-            } catch (e: Exception) {
-                false
-            }
-            val desc = resolveImageDescription(ev, settings, file, ignoreCache = force)
+            val result = resolveImageDescription(ev, settings, file, ignoreCache = force)
             processed++
+            if (result?.outcome?.apiAttempted == true) api++
             val outcome = when {
-                desc == null -> {
+                result?.description == null -> {
                     failures++
                     MediaReanalysisItem.OUTCOME_FAIL
                 }
-                hitBefore -> {
+                result.outcome.kind == VisionOutcome.KIND_HIT -> {
                     hits++
                     MediaReanalysisItem.OUTCOME_HIT
                 }
-                else -> {
-                    api++
-                    MediaReanalysisItem.OUTCOME_API
-                }
+                else -> MediaReanalysisItem.OUTCOME_API
             }
             items.add(MediaReanalysisItem(m.msgId, m.msgType, outcome, file.path))
         }
@@ -535,16 +566,10 @@ class AgentEngine(
             failures = failures,
             missing = missing,
             items = items,
+            timedOut = timedOut,
         )
     }
 
-    /**
-     * 图片/表情包消息 + 视觉模型已配置 + 本地媒体文件存在时，生成描述：
-     * - C4.1：先查本地描述缓存（image_md5 优先，缺失时用文件内容 SHA-256），命中则跳过视觉 API；
-     * - C4.3：命中/API 成功/失败都会回调统计（耗时与 token 用量）；
-     * - 失败不写缓存；任何失败（未配置/无路径/识别失败/异常）返回 null（回落占位）。
-     * @param ignoreCache C4.4：true 时跳过缓存查询、强制重新识别（成功后仍会覆盖缓存）
-     */
     /** 语音 ASR（2026-11-29）：voice 事件 → 落盘 mp3 → ASR 转写；未配置/失败/超时长返回 null（占位两段式） */
     private fun resolveVoiceTranscript(event: ChatEvent, settings: AppSettings, file: File?): String? {
         if (event.msgType != ChatEvent.MSG_TYPE_VOICE) return null
@@ -559,104 +584,91 @@ class AgentEngine(
         val t0 = System.currentTimeMillis()
         val transcript = try {
             transcriber.transcribe(file.path, settings.asr.provider, maxSec)
-        } catch (t: Throwable) {
+        } catch (_: Exception) {
             null
         }
+        if (liveSettings?.invoke()?.asr?.let { !it.isConfigured() || it.provider != settings.asr.provider } == true) return null
         return if (!transcript.isNullOrBlank()) {
-            logger?.invoke("语音转写成功(" + (System.currentTimeMillis() - t0) + "ms): " + transcript.take(80))
+            logger?.invoke("语音转写成功: ${transcript.length} 字 · ${System.currentTimeMillis() - t0}ms")
             transcript
         } else {
-            logger?.invoke("语音转写失败（回落占位）")
+            logger?.invoke("语音转写失败（回落占位） · ${System.currentTimeMillis() - t0}ms")
             null
         }
     }
+
+    private data class VisionResolution(val description: String?, val outcome: VisionOutcome)
 
     private fun resolveImageDescription(
         event: ChatEvent,
         settings: AppSettings,
         file: File?,
         ignoreCache: Boolean = false,
-    ): String? {
+        canReply: () -> Boolean = { true },
+    ): VisionResolution? {
         if (event.msgType != ChatEvent.MSG_TYPE_IMAGE && event.msgType != ChatEvent.MSG_TYPE_EMOJI) return null
-        if (!settings.vision.isConfigured() || file == null) return null
-        val path = file.path
+        if (!settings.vision.isConfigured() || file == null || !allowVisionUpload(settings.vision) || !canReply()) return null
         val describer = visionDescriber ?: return null
         val provider = settings.vision.provider
-        val cacheKey = visionCacheKey(event, file)
-
-        // C4.1：命中缓存直接复用描述（不调用视觉 API，省钱、降延迟；C4.4 force 时跳过）
-        if (!ignoreCache && visionCache != null && cacheKey != null) {
-            val cached = try {
-                visionCache.get(cacheKey, provider)
-            } catch (e: Exception) {
-                null
-            }
+        val key = mediaCache?.contentKey(file)
+        if (!ignoreCache && key != null) {
+            val cached = visionCache?.get(key, provider)
             if (cached != null) {
-                logger?.invoke("视觉描述缓存命中: " + cached.desc.take(100))
-                notifyVision(
-                    VisionOutcome(
-                        kind = VisionOutcome.KIND_HIT,
-                        latencyMs = cached.latencyMs,
-                        promptTokens = cached.promptTokens,
-                        completionTokens = cached.completionTokens,
-                        descChars = cached.desc.length,
-                    )
+                val outcome = VisionOutcome(
+                    VisionOutcome.KIND_HIT, cached.latencyMs, cached.promptTokens, cached.completionTokens, cached.desc.length,
                 )
-                return cached.desc
+                logger?.invoke("视觉描述缓存命中: ${cached.desc.length} 字")
+                notifyVision(outcome)
+                return VisionResolution(cached.desc, outcome)
             }
         }
 
-        val startedAt = System.currentTimeMillis()
-        val result: VisionDescResult? = try {
-            if (describer is DetailedImageDescriber) {
-                describer.describeDetailed(path, settings.vision)
-            } else {
-                // 旧式 ImageDescriber（含测试 lambda）：引擎自行计时，用量记 0
-                describer.describe(path, settings.vision)?.takeIf { it.isNotBlank() }?.let {
-                    VisionDescResult(it, System.currentTimeMillis() - startedAt)
-                }
-            }
-        } catch (e: Exception) {
-            logger?.invoke("视觉识别异常: " + (e.message ?: "unknown"))
-            null
-        }
-        val elapsed = System.currentTimeMillis() - startedAt
-        if (result == null || result.description.isBlank()) {
-            logger?.invoke("视觉识别失败（回落占位）")
-            notifyVision(VisionOutcome(kind = VisionOutcome.KIND_FAIL, latencyMs = elapsed))
-            return null
-        }
-        val latency = if (result.latencyMs > 0L) result.latencyMs else elapsed
-        logger?.invoke("视觉识别成功: " + result.description.take(100))
-        notifyVision(
-            VisionOutcome(
-                kind = VisionOutcome.KIND_MISS,
-                latencyMs = latency,
-                promptTokens = result.promptTokens,
-                completionTokens = result.completionTokens,
-                descChars = result.description.length,
-            )
-        )
-        // 只缓存成功且非空的描述（失败不缓存）
-        if (visionCache != null && cacheKey != null) {
+        fun mayUpload() = canReply() && allowVisionUpload(settings.vision)
+        val startedAt = System.nanoTime()
+        val attempt = if (describer is DetailedImageDescriber) {
             try {
-                visionCache.put(cacheKey, provider, result, clock.now())
-            } catch (e: Exception) {
-                // 缓存写失败不影响本次识别
+                describer.describeAttempt(file.path, settings.vision, ::mayUpload)
+            } catch (_: Exception) {
+                VisionAttempt(apiAttempted = true)
             }
+        } else if (mayUpload()) {
+            val text = try { describer.describe(file.path, settings.vision) } catch (_: Exception) { null }
+            VisionAttempt(apiAttempted = true, result = text?.let { VisionDescResult(it) })
+        } else VisionAttempt()
+        val result = attempt.result
+        val description = result?.description?.takeIf { it.isNotBlank() && mayUpload() }
+        val latency = result?.latencyMs?.takeIf { it > 0 } ?: ((System.nanoTime() - startedAt) / 1_000_000)
+        val outcome = VisionOutcome(
+            kind = if (description == null) VisionOutcome.KIND_FAIL else VisionOutcome.KIND_MISS,
+            latencyMs = if (attempt.apiAttempted) latency else 0,
+            promptTokens = result?.promptTokens ?: 0,
+            completionTokens = result?.completionTokens ?: 0,
+            descChars = description?.length ?: 0,
+            apiAttempted = attempt.apiAttempted,
+        )
+        notifyVision(outcome)
+        if (description != null) {
+            logger?.invoke("视觉识别成功: ${description.length} 字 · ${latency}ms")
+            if (key != null) visionCache?.put(key, provider, requireNotNull(result), clock.now())
+        } else {
+            logger?.invoke("视觉识别未返回描述 · ${latency}ms")
         }
-        return result.description
+        return VisionResolution(description, outcome)
     }
 
     /**
      * P1-4b：按 24h 节流清理过期的事件去重键（7 天前的 seen_event_*）。
-     * kv 表的 value 是 13 位毫秒时间戳字符串，等宽比较成立；清理异常静默（不影响回复）。
+     * 去重标记和历史日计数共用一次节流，清理失败不影响回复。
      */
     private fun maybePruneSeenEvents(now: Long) {
-        if (now - lastSeenEventPruneAt < KvRetention.SEEN_EVENT_PRUNE_INTERVAL_MS) return
-        lastSeenEventPruneAt = now
+        synchronized(this) {
+            if (lastSeenEventPruneAt != 0L && now - lastSeenEventPruneAt < KvRetention.SEEN_EVENT_PRUNE_INTERVAL_MS) return
+            lastSeenEventPruneAt = now
+        }
         try {
-            val removed = store.pruneSeenEvents(KvRetention.seenEventCutoff(now))
+            val cutoff = KvRetention.seenEventCutoff(now)
+            val removed = store.pruneSeenEvents(cutoff)
+            store.pruneDailyReplies(replyDay(cutoff))
             if (removed > 0) logger?.invoke("已清理过期事件去重键: " + removed + " 条")
         } catch (e: Exception) {
             // 清理失败不影响主流程
@@ -672,39 +684,15 @@ class AgentEngine(
         }
     }
 
-    /**
-     * C4.1 缓存 key：优先插件上报的 image_md5（表情包为资源 md5，跨消息稳定）；
-     * 缺失时退化为本地媒体文件内容的 SHA-256 前 32 hex（内容寻址）；都不可得返回 null（不缓存）。
-     */
-    private fun visionCacheKey(event: ChatEvent, file: File): String? {
-        val md5 = event.imageMd5?.trim()?.lowercase(Locale.ROOT)
-        if (!md5.isNullOrEmpty() && md5.length in 8..64) return md5
-        return try {
-            if (!file.isFile || file.length() <= 0L || file.length() > MAX_VISION_HASH_BYTES) return null
-            val digest = MessageDigest.getInstance("SHA-256")
-            file.inputStream().use { input ->
-                val buf = ByteArray(8192)
-                while (true) {
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    if (n > 0) digest.update(buf, 0, n)
-                }
-            }
-            val sb = StringBuilder(32)
-            for (b in digest.digest()) {
-                sb.append(HEX_CHARS[(b.toInt() shr 4) and 0x0F]).append(HEX_CHARS[b.toInt() and 0x0F])
-                if (sb.length >= 32) break
-            }
-            sb.toString()
-        } catch (e: Exception) {
-            null
-        }
-    }
-
     private companion object {
-        val HEX_CHARS = "0123456789abcdef".toCharArray()
+        val RESEND_ACTION = Regex("再发|重发|复读|再来一次|再来一张")
+        val RESEND_NEGATION = Regex("(别|不要|不用|不必|拒绝|禁止).{0,12}(发|复读|再来)")
+        val MEDIA_REFERENCE = Regex("图片|那张图|刚才.*图|上张图|照片|表情|那个图")
+        val SHORT_RESEND = Regex("(请|麻烦)?(再发(一次|一遍|一张)?|重发(一次|一遍)?|复读|再来一次|再来一张)[嘛吧啦啊哦哈。！？!?～~ ]*")
+        val RESEND_REQUEST = Regex("发.{0,8}(给我|看看)|给我.{0,6}(发|看)|给我看看")
     }
 
+    @Synchronized
     private fun clientFor(settings: AppSettings): LlmClient {
         val key = settings.provider.type + "|" + settings.provider.baseUrl + "|" + settings.provider.model + "|" + settings.provider.apiKey
         val cached = warmClient
@@ -725,52 +713,57 @@ class AgentEngine(
         pluginHistory: List<HistoryItem>,
         limit: Int,
         event: ChatEvent,
+        rowEventId: String,
+        now: Long,
     ): List<StoredMessage> {
-        /**
-         * 当前消息在这里必须被排除：它已由调用方单独追加为最后一条 user 消息。
-         * 若同时留在 history 里，模型会看到同一句话出现两次（现象：用户只说了一句，
-         * 模型却说「你发了两声」）。两个来源都要过滤：
-         *  - stored：入站消息在读取 history 之前已落库，因此一定包含当前这条；
-         *  - pluginHistory：插件按 msgId 排除当前消息，但部分消息 getMsgId() 可能为 0 而漏排。
-         * 判断依据优先 msgId（可靠），退化到「相同文本 + 时间相近（<2s）」。
-         */
-        fun isCurrentMessage(msgId: Long, text: String, createTime: Long): Boolean {
-            if (event.msgId > 0L && msgId > 0L && msgId == event.msgId) return true
-            if (text != event.text) return false
-            val evTime = event.createTime
-            if (evTime <= 0L || createTime <= 0L) return false
-            return Math.abs(createTime - evTime) < 2000L
+        val currentTime = validMessageTimestamp(event.createTime, now)
+        val validStored = stored.filterNot { row ->
+            !row.isSelf && (row.eventId == rowEventId || (event.msgId > 0 && row.msgId == event.msgId))
+        }
+        val pluginRows = pluginHistory.map { h ->
+            StoredMessage(
+                msgId = h.msgId, talker = event.talker, sender = h.sender, senderName = h.senderName,
+                isSelf = h.isSelf, text = h.text, createTime = validMessageTimestamp(h.createTime, now),
+            )
         }
 
-        val out = ArrayList<StoredMessage>()
-        for (s in stored) {
-            if (!s.isSelf && isCurrentMessage(s.msgId, s.text, normalizeTimestampMs(s.createTime))) continue
-            out.add(s)
+        fun matches(first: StoredMessage, second: StoredMessage): Boolean {
+            if (first.isSelf != second.isSelf) return false
+            if (first.msgId > 0 && second.msgId > 0) return first.msgId == second.msgId
+            if (first.sender != second.sender || first.text != second.text) return false
+            if (first.createTime <= 0 || second.createTime <= 0) return false
+            return kotlin.math.abs(first.createTime - second.createTime) < 2_000
         }
-        for (h in pluginHistory) {
-            if (!h.isSelf && isCurrentMessage(0L, h.text, normalizeTimestampMs(h.createTime))) continue
-            val exists = out.any {
-                it.text == h.text &&
-                    Math.abs(normalizeTimestampMs(it.createTime) - normalizeTimestampMs(h.createTime)) < 2000
-            }
-            if (!exists) {
-                out.add(
-                    StoredMessage(
-                        talker = event.talker,
-                        sender = h.sender,
-                        senderName = h.senderName,
-                        isSelf = h.isSelf,
-                        text = h.text,
-                        createTime = h.createTime,
-                    )
-                )
-            }
+
+        val current = StoredMessage(
+            msgId = event.msgId, talker = event.talker, sender = event.sender, senderName = event.senderName,
+            isSelf = false, text = event.text, createTime = currentTime,
+        )
+        val hasExplicitCurrent = current.msgId > 0 && pluginRows.any { !it.isSelf && it.msgId == current.msgId }
+        val inferredCurrent = if (hasExplicitCurrent) null else pluginRows.indices.reversed()
+            .filter { matches(current, pluginRows[it]) }
+            .minByOrNull { kotlin.math.abs(currentTime - pluginRows[it].createTime) }
+
+        val used = BooleanArray(validStored.size)
+        val missing = ArrayList<StoredMessage>()
+        val seenPluginIds = HashSet<Pair<Boolean, Long>>()
+        for ((index, row) in pluginRows.withIndex()) {
+            if (index == inferredCurrent || (!row.isSelf && current.msgId > 0 && row.msgId == current.msgId)) continue
+            if (row.msgId > 0 && !seenPluginIds.add(row.isSelf to row.msgId)) continue
+            // 每条本地历史最多匹配一条插件历史。先匹配相同正 ID，再用最近的同来源消息。
+            val match = validStored.indices.filter { !used[it] && matches(validStored[it], row) }
+                .minWithOrNull(compareBy<Int> { row.msgId <= 0 || validStored[it].msgId != row.msgId }
+                    .thenBy { kotlin.math.abs(validStored[it].createTime - row.createTime) })
+            if (match == null) missing.add(row) else used[match] = true
         }
-        return out.sortedBy { normalizeTimestampMs(it.createTime) }.takeLast(limit)
+        return (validStored + missing).sortedBy { it.createTime }.takeLast(limit.coerceAtLeast(0))
     }
 
+    private fun replyDay(time: Long): String = SimpleDateFormat("yyyyMMdd", Locale.CHINA).format(Date(time))
+
+    @Synchronized
     private fun bumpReplyStats(now: Long) {
-        val day = SimpleDateFormat("yyyyMMdd", Locale.CHINA).format(Date(now))
+        val day = replyDay(now)
         val key = "replies_" + day
         val cur = store.meta(key)?.toIntOrNull() ?: 0
         store.setMeta(key, (cur + 1).toString())
@@ -781,6 +774,3 @@ class AgentEngine(
 
 /** Phase C3：重发媒体单文件字节上限（base64 约 667K 字符，低于协议 700,000 上限） */
 private const val MAX_RESEND_BYTES = 500_000L
-
-/** C4.1：无 image_md5 时用文件内容哈希做缓存 key 的最大读取字节数（媒体缓存上限 1.2MB，留余量） */
-private const val MAX_VISION_HASH_BYTES = 1_500_000L

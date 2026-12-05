@@ -333,13 +333,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val result = withContext(Dispatchers.IO) {
                 try {
-                    container.engine.respondToText(
-                        talker = SIM_TALKER,
-                        senderName = SIM_NAME,
-                        text = text,
-                        isGroup = false,
-                        settings = settings.value,
-                    )
+                    container.withContact(SIM_TALKER) {
+                        container.engine.respondToText(
+                            talker = SIM_TALKER, senderName = SIM_NAME, text = text,
+                            isGroup = false, settings = container.settings.current(),
+                        )
+                    }
                 } catch (e: Exception) {
                     null
                 }
@@ -368,15 +367,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun triggerConsolidation(talker: String, displayName: String) {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
+            val report = withContext(Dispatchers.IO) {
                 try {
-                    container.engine.consolidator.consolidate(talker, displayName, settings.value)
+                    container.consolidateNow(talker, displayName)
                 } catch (e: Exception) {
-                    container.log("WARN", "手动巩固失败: " + e.message)
+                    container.log("WARN", "手动巩固失败: " + e.javaClass.simpleName)
+                    null
                 }
             }
             refresh()
-            showToast("记忆巩固已执行")
+            val message = when {
+                report == null -> "记忆巩固失败"
+                "memory_disabled" in report.errors -> "该会话已关闭记忆写入"
+                "work_unavailable" in report.errors -> "该会话已有巩固任务在运行"
+                "work_canceled" in report.errors -> "记忆巩固已取消"
+                "llm_not_configured" in report.errors -> "请先配置语言模型"
+                report.summarized || report.memoriesAdded > 0 || report.attitudeUpdated -> "记忆巩固已完成"
+                else -> "本次巩固未产生更新"
+            }
+            showToast(message)
         }
     }
 
@@ -384,7 +393,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {
                 try {
-                    container.engine.consolidator.reflect(settings.value)
+                    container.reflectNow()
                 } catch (e: Exception) {
                     false
                 }
@@ -426,12 +435,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setMemoryState(talker: String, state: String) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val value = MemoryPolicy.valueFor(state)
-                if (value == null) {
-                    container.db.deleteMeta(MemoryPolicy.keyFor(talker))
-                } else {
-                    container.db.setMeta(MemoryPolicy.keyFor(talker), value)
-                }
+                container.setMemoryState(talker, state)
                 showToast("已更新：" + MemoryPolicy.describe(state))
                 loadContactDetail(talker)
             } catch (e: Exception) {
@@ -442,7 +446,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearContact(talker: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            container.db.clearContactData(talker)
+            container.clearContactData(talker)
             refresh()
             loadContactDetail(talker)
             showToast("该联系人的数据已清空")

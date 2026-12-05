@@ -29,6 +29,17 @@ class EventGateTest {
     )
 
     @Test
+    fun dedupeKeysAreScopedAndCannotBeReadAsLegacyKeys() {
+        val first = ChatEvent(eventId = "same", talker = "contact_a", text = "一")
+        val second = first.copy(talker = "contact_b")
+        val store = InMemoryAgentStore()
+        store.setMeta(EventGate.dedupeKey(first), "1700000000000")
+        assertTrue(EventGate.isDuplicate(store, first))
+        assertFalse(EventGate.isDuplicate(store, second))
+        assertFalse(EventGate.isDuplicate(store, EventGate.dedupeKey(first).removePrefix("seen_event_")))
+    }
+
+    @Test
     fun duplicateSkipsBeforeRateLimitAndMediaResolution() {
         val store = InMemoryAgentStore()
         val resolverCalls = ArrayList<String>()

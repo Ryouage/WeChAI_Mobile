@@ -73,6 +73,51 @@ class DbMigrationSqliteTest {
     }
 
     @Test
+    fun legacySecondsAreSortedBeforeLimitingAndTrimming() {
+        openMemoryDb().use { conn ->
+            createV1Database(conn)
+            upgradeV1ToV2(conn)
+            exec(conn, "INSERT INTO messages(talker,msg_id,create_time) VALUES ('wxid_friend',100,1700000001),('wxid_friend',101,1700000001000),('wxid_friend',102,9223372036854775807)")
+            fun selected(): List<Long> = conn.createStatement().use { statement ->
+                statement.executeQuery("SELECT msg_id FROM messages WHERE talker='wxid_friend' ORDER BY ${DbSchema.MESSAGE_ORDER} LIMIT 2")
+                    .use { rows -> buildList { while (rows.next()) add(rows.getLong(1)) } }
+            }
+            assertEquals(listOf(101L, 100L), selected())
+            exec(conn, "DELETE FROM messages WHERE talker='wxid_friend' AND _id NOT IN (SELECT _id FROM messages WHERE talker='wxid_friend' ORDER BY ${DbSchema.MESSAGE_ORDER} LIMIT 2)")
+            assertEquals(2, count(conn, "messages"))
+            assertEquals(listOf(101L, 100L), selected())
+            conn.createStatement().use {
+                it.executeQuery("SELECT MAX(${DbSchema.MESSAGE_TIME}) FROM messages").use { result ->
+                    assertTrue(result.next())
+                    assertEquals(1_700_000_001_000L, result.getLong(1))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun kvMaintenanceUsesExactPrefixesAndReportsActualRows() {
+        openMemoryDb().use { conn ->
+            exec(conn, "CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT)")
+            exec(conn, "INSERT INTO kv VALUES ('seen_event_old','9'),('seen_scoped_event_old','9'),('seenXeYent_old','1'),('seen_event_recent','111'),('seen_event_invalid','unparsed'),('vision_desc_a','a'),('vision_desc_b','b'),('visionXdesc_c','c'),('replies_20260101','1'),('replies_20261204','2'),('replies_total','3')")
+            fun delete(where: String, bind: String): Int = conn.prepareStatement("DELETE FROM kv WHERE $where").use {
+                it.setString(1, bind)
+                it.executeUpdate()
+            }
+            assertEquals(2, delete(DbSchema.PRUNE_SEEN_EVENTS, "10"))
+            assertEquals(0, delete(DbSchema.PRUNE_SEEN_EVENTS, "10"))
+            assertEquals(1, delete(DbSchema.TRIM_VISION_DESCS, "1"))
+            assertEquals(1, delete(DbSchema.PRUNE_DAILY_REPLIES, "replies_20261127"))
+            conn.createStatement().use {
+                it.executeQuery("SELECT key FROM kv ORDER BY key").use { result ->
+                    val remaining = buildList { while (result.next()) add(result.getString(1)) }
+                    assertEquals(listOf("replies_20261204", "replies_total", "seenXeYent_old", "seen_event_invalid", "seen_event_recent", "visionXdesc_c", "vision_desc_b"), remaining)
+                }
+            }
+        }
+    }
+
+    @Test
     fun v1ToV2MigrationKeepsAllOldRowsAndAddsColumns() {
         openMemoryDb().use { conn ->
             createV1Database(conn)

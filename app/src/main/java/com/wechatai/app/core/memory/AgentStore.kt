@@ -63,6 +63,12 @@ interface AgentStore {
     fun meta(key: String): String?
     fun setMeta(key: String, value: String)
 
+    fun setMetaIfAbsent(key: String, value: String): Boolean = synchronized(this) {
+        if (meta(key) != null) return@synchronized false
+        setMeta(key, value)
+        true
+    }
+
     /** 删除单个 kv 键（nullable 语义：不存在时静默）；默认空实现供旧/测试实现兼容。 */
     fun deleteMeta(key: String) {
         // 默认实现：用空值近似删除（真实实现见 WeChatAiDb/InMemoryAgentStore）
@@ -72,12 +78,13 @@ interface AgentStore {
     /**
      * P1-4b：清理过期的事件去重键（`seen_event_*`）。
      *
-     * value 是 13 位毫秒时间戳字符串，等宽字符串比较成立；只删 `value < cutoff` 的条目。
+     * 按数值清理能解析为时间戳且早于截止时间的条目。
      * 默认空实现（旧/测试实现无需强制修改）；由引擎按内存节流（24h 一次）调用。
      *
      * @return 实际删除的条数（≥0）
      */
     fun pruneSeenEvents(cutoff: Long): Int = 0
+    fun pruneDailyReplies(cutoffDay: String): Int = 0
 
     /**
      * P1-4c：把 `vision_desc_*` 缓存裁剪到最多 [keep] 条（按写入先后近似，保留最近的）。

@@ -21,14 +21,27 @@ class SettingsRepository(context: Context) {
         }
     }
 
+    private var memoryWorkRevision = 0L
+
     fun current(): AppSettings = _settings.value
 
+    @Synchronized
+    fun <T> withMemoryWorkSettings(block: (AppSettings, Long) -> T): T =
+        block(_settings.value, memoryWorkRevision)
+
+    @Synchronized
     fun save(value: AppSettings) {
         val withToken = ensureToken(value)
+        val previous = _settings.value
+        if (previous.paused != withToken.paused || previous.provider != withToken.provider ||
+            previous.tools.modeOf("memory_save") != withToken.tools.modeOf("memory_save") ||
+            previous.agent.evolutionEnabled != withToken.agent.evolutionEnabled
+        ) memoryWorkRevision++
         prefs.edit().putString(KEY, withToken.toJson().toString()).apply()
         _settings.value = withToken
     }
 
+    @Synchronized
     fun update(block: (AppSettings) -> AppSettings): AppSettings {
         val next = block(_settings.value)
         save(next)

@@ -15,8 +15,14 @@ package com.wechatai.app.core.model
  */
 fun normalizeTimestampMs(raw: Long): Long {
     if (raw <= 0L) return raw
-    return if (raw < 100_000_000_000L) raw * 1000L else raw
+    return if (raw < MESSAGE_SECONDS_THRESHOLD) raw * 1000L else raw
 }
+
+const val MESSAGE_SECONDS_THRESHOLD = 100_000_000_000L
+const val MESSAGE_FUTURE_SKEW_MS = 24L * 60 * 60 * 1000
+
+fun validMessageTimestamp(raw: Long, now: Long): Long =
+    normalizeTimestampMs(raw).takeIf { it in MESSAGE_SECONDS_THRESHOLD..(now + MESSAGE_FUTURE_SKEW_MS) } ?: 0L
 
 /** 插件上报的一条历史消息 */
 data class HistoryItem(
@@ -25,6 +31,7 @@ data class HistoryItem(
     val isSelf: Boolean = false,
     val text: String = "",
     val createTime: Long = 0L,
+    val msgId: Long = 0L,
 )
 
 /** 插件上报的入站消息事件 */

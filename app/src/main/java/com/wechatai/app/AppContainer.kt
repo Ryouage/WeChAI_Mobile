@@ -3,13 +3,15 @@ package com.wechatai.app
 import android.content.Context
 import com.wechatai.app.core.agent.AgentEngine
 import com.wechatai.app.core.agent.Clock
-import com.wechatai.app.core.agent.Consolidator
+import com.wechatai.app.core.agent.ConsolidationReport
+import com.wechatai.app.core.agent.MemoryWorkGuard
 import com.wechatai.app.core.agent.VisionOutcome
 import com.wechatai.app.core.bridge.HttpRequest
 import com.wechatai.app.core.bridge.HttpResponseData
 import com.wechatai.app.core.bridge.LocalHttpServer
 import com.wechatai.app.core.bridge.RateLimiter
 import com.wechatai.app.core.config.AppSettings
+import com.wechatai.app.core.llm.LlmTransport
 import com.wechatai.app.core.llm.ModelMetaClient
 import com.wechatai.app.core.llm.RequestBudget
 import com.wechatai.app.core.llm.UrlConnectionTransport
@@ -21,6 +23,7 @@ import com.wechatai.app.core.media.MediaCache
 import com.wechatai.app.core.media.VisionDescCache
 import com.wechatai.app.core.media.VisionDescStore
 import com.wechatai.app.core.memory.KvRetention
+import com.wechatai.app.core.memory.MemoryPolicy
 import com.wechatai.app.core.model.ChatEvent
 import com.wechatai.app.data.WeChatAiDb
 import com.wechatai.app.data.SettingsRepository
@@ -30,6 +33,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
@@ -37,7 +41,9 @@ import java.text.SimpleDateFormat
 import java.util.ArrayDeque
 import java.util.Date
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 data class LogEntry(val time: Long, val level: String, val message: String) {
     fun line(): String {
@@ -77,10 +83,9 @@ data class EngineState(
 )
 
 /** 应用级依赖容器：数据库、设置、引擎、桥接服务、日志 */
-class AppContainer(val context: Context) {
+class AppContainer(val context: Context, val transport: LlmTransport = UrlConnectionTransport()) {
     val db = WeChatAiDb(context)
     val settings = SettingsRepository(context)
-    val transport = UrlConnectionTransport()
     // 模型页改版：聚合模型元数据源（OpenRouter 公开目录，内存缓存；失败静默降级预置表）
     val modelMetaClient = ModelMetaClient(transport)
     // Phase B2：视觉模型（图片理解）；未配置时引擎自动回落 Phase A 占位提示词
@@ -96,8 +101,10 @@ class AppContainer(val context: Context) {
 
         override fun put(key: String, value: String) {
             try {
-                db.setMeta(key, value)
-                db.trimVisionDescs(KvRetention.VISION_DESC_MAX)
+                db.inTransaction {
+                    db.setMeta(key, value)
+                    db.trimVisionDescs(KvRetention.VISION_DESC_MAX)
+                }
             } catch (e: Exception) {
                 // 缓存写失败/裁剪失败不影响主流程
             }
@@ -123,6 +130,8 @@ class AppContainer(val context: Context) {
         // C4.1 描述缓存 + C4.3 调用统计
         visionCache = visionCache,
         visionStats = { outcome -> onVisionOutcome(outcome) },
+        allowVisionUpload = { vision -> settings.current().vision == vision },
+        liveSettings = settings::current,
         // 语音 ASR（2026-11-29）：AsrClient 适配（读落盘 mp3 → MediaCodec 解码转 WAV → 上传；
         // 实测 SiliconFlow 对 WA silkToMp3 产出的低采样率 mp3 服务端解码 500，WAV 正常）
         asrTranscriber = transcribe@{ mp3Path, provider, maxSeconds ->
@@ -158,7 +167,8 @@ class AppContainer(val context: Context) {
 
     private val logs = ArrayDeque<LogEntry>()
     private val logLock = Any()
-    private val contactLocks = ConcurrentHashMap<String, Any>()
+    private val contactLocks = Array(128) { Any() }
+    private val dataLock = ReentrantReadWriteLock(true)
     private val rateLimiter = RateLimiter()
 
     private var http: LocalHttpServer? = null
@@ -175,7 +185,7 @@ class AppContainer(val context: Context) {
     fun stateSnapshot(): EngineState = _state.value
 
     fun updateState(block: (EngineState) -> EngineState) {
-        _state.value = block(_state.value)
+        _state.update(block)
     }
 
     @Synchronized
@@ -186,10 +196,10 @@ class AppContainer(val context: Context) {
         val ok = server.start(cfg.port)
         if (ok) {
             http = server
-            _state.value = _state.value.copy(bridgeRunning = true, port = server.boundPort, lastError = null)
+            updateState { it.copy(bridgeRunning = true, port = server.boundPort, lastError = null) }
             log("INFO", "桥接服务已启动: 127.0.0.1:" + server.boundPort)
         } else {
-            _state.value = _state.value.copy(bridgeRunning = false, lastError = "端口 " + cfg.port + " 启动失败")
+            updateState { it.copy(bridgeRunning = false, lastError = "端口 " + cfg.port + " 启动失败") }
             log("ERROR", "桥接服务启动失败，端口 " + cfg.port)
         }
         return ok
@@ -205,13 +215,15 @@ class AppContainer(val context: Context) {
     fun stopBridge() {
         http?.stop()
         http = null
-        _state.value = _state.value.copy(bridgeRunning = false, port = 0)
+        updateState { it.copy(bridgeRunning = false, port = 0) }
         log("INFO", "桥接服务已停止")
     }
 
     fun bridgeRunning(): Boolean = http?.isRunning == true
 
-    fun contactLock(talker: String): Any = contactLocks.getOrPut(talker) { Any() }
+    fun <T> withContact(talker: String, work: () -> T): T = dataLock.read {
+        synchronized(contactLocks[Math.floorMod(talker.hashCode(), contactLocks.size)], work)
+    }
 
     /** 服务端限频：每分钟每会话最大次数（实现见 RateLimiter，便于并发/窗口单测） */
     fun allowRate(talker: String, maxPerMin: Int): Boolean =
@@ -223,12 +235,10 @@ class AppContainer(val context: Context) {
      * 解析事件里的媒体载荷（图片 base64 / 表情包 base64 或 http url）并写入私有缓存：
      * 成功返回本地绝对路径，失败返回 null（回落占位）。
      */
-    fun resolveMedia(event: ChatEvent): String? {
-        val stored = try {
-            mediaResolver.resolve(event)
-        } catch (e: Exception) {
-            null
-        }
+    fun resolveMedia(event: ChatEvent, isActive: () -> Boolean): String? {
+        if (!isActive()) return null
+        val stored = mediaResolver.resolve(event)
+        if (!isActive()) return null
         val isEmoji = event.msgType == ChatEvent.MSG_TYPE_EMOJI
         if (stored != null) {
             updateState {
@@ -240,9 +250,9 @@ class AppContainer(val context: Context) {
                 )
             }
             if (isEmoji) {
-                log("INFO", "表情包缓存成功: " + stored.path + " · " + stored.bytes + "B · " + stored.ext)
+                log("INFO", "表情包缓存成功: ${stored.bytes}B · ${stored.ext}")
             } else {
-                log("INFO", "图片缓存成功: " + stored.path + " · " + stored.bytes + "B · " + stored.ext)
+                log("INFO", "图片缓存成功: ${stored.bytes}B · ${stored.ext}")
             }
             // Phase C3：记录该会话最近一张已缓存媒体（供 AI 明确要求时重发；失败忽略）
             rememberLastMedia(event, stored)
@@ -306,60 +316,154 @@ class AppContainer(val context: Context) {
             st.copy(
                 visionRequests = st.visionRequests + 1,
                 visionCacheHits = st.visionCacheHits + (if (outcome.kind == VisionOutcome.KIND_HIT) 1L else 0L),
-                visionApiCalls = st.visionApiCalls + (if (outcome.kind == VisionOutcome.KIND_MISS) 1L else 0L),
+                visionApiCalls = st.visionApiCalls + (if (outcome.apiAttempted) 1L else 0L),
                 visionFailures = st.visionFailures + (if (outcome.kind == VisionOutcome.KIND_FAIL) 1L else 0L),
-                visionLatencyMs = st.visionLatencyMs + (if (outcome.kind == VisionOutcome.KIND_MISS) outcome.latencyMs else 0L),
-                visionPromptTokens = st.visionPromptTokens + (if (outcome.kind == VisionOutcome.KIND_MISS) outcome.promptTokens.toLong() else 0L),
-                visionCompletionTokens = st.visionCompletionTokens + (if (outcome.kind == VisionOutcome.KIND_MISS) outcome.completionTokens.toLong() else 0L),
+                visionLatencyMs = st.visionLatencyMs + (if (outcome.apiAttempted) outcome.latencyMs else 0L),
+                visionPromptTokens = st.visionPromptTokens + (if (outcome.apiAttempted) outcome.promptTokens.toLong() else 0L),
+                visionCompletionTokens = st.visionCompletionTokens + (if (outcome.apiAttempted) outcome.completionTokens.toLong() else 0L),
                 lastVisionAt = now,
                 lastVisionLatencyMs = outcome.latencyMs,
             )
         }
     }
 
-    fun scheduleConsolidation(talker: String, displayName: String) {
-        val cfg = settings.current()
-        // P2-4（方案 B）：该会话关闭记忆写入时，连自动巩固也跳过——否则「我关了记忆，它还自己记」。
-        // 对话本身不受影响（回复照常），只是不再产生 L1/L2 写入。
+    private data class MemoryJob(
+        val talker: String?,
+        val config: AppSettings,
+        val revision: Long,
+        var invalidated: Boolean = false,
+    )
 
-        // P2-4（方案 B）：该会话关闭记忆写入时，连自动巩固也跳过——否则「我关了记忆，它还自己记」。
-        // 对话本身不受影响（回复照常），只是不再产生 L1/L2 写入。
-        // P2-4（方案 B）：该会话关闭记忆写入时，连自动巩固也跳过——否则「我关了记忆，它还自己记」。
-        // 对话本身不受影响（回复照常），只是不再产生 L1/L2 写入。
-        // 注意：本守卫位于 Android 侧（AppContainer 依赖 Context），当前只有策略层单测覆盖（MemoryPolicyTest/
-        // AgentEngineTest），没有容器级测试；改动此处必须同步确认 memoryWritingAllowed 的契约仍成立。
-        if (!engine.memoryWritingAllowed(talker, cfg)) {
-            log("INFO", "该会话记忆写入已关闭，跳过巩固: " + talker)
-            return
+    private val memoryWorkLock = Any()
+    private val memoryJobs = HashMap<String?, MemoryJob>()
+
+    private fun beginMemoryWork(talker: String?, auto: Boolean): MemoryJob? = synchronized(memoryWorkLock) {
+        if (memoryJobs.containsKey(talker)) return null
+        settings.withMemoryWorkSettings { cfg, revision ->
+            if (auto && cfg.paused) return@withMemoryWorkSettings null
+            if (talker != null && !engine.memoryWritingAllowed(talker, cfg)) return@withMemoryWorkSettings null
+            if (auto && talker != null && !engine.consolidator.shouldConsolidate(talker, cfg.agent.consolidationEveryMessages)) {
+                return@withMemoryWorkSettings null
+            }
+            if (auto && talker == null && !engine.consolidator.shouldReflect(cfg)) return@withMemoryWorkSettings null
+            MemoryJob(talker, cfg, revision).also { memoryJobs[talker] = it }
         }
-        if (!engine.consolidator.shouldConsolidate(talker, cfg.agent.consolidationEveryMessages)) return
+    }
+
+    private fun finishMemoryWork(job: MemoryJob) = synchronized(memoryWorkLock) {
+        if (memoryJobs[job.talker] === job) memoryJobs.remove(job.talker)
+    }
+
+    private fun memoryGuard(job: MemoryJob): MemoryWorkGuard {
+        fun isValid(cfg: AppSettings, revision: Long): Boolean =
+            !job.invalidated && job.revision == revision &&
+                (job.talker == null || engine.memoryWritingAllowed(job.talker, cfg))
+
+        fun commit(write: () -> Unit): Boolean = synchronized(memoryWorkLock) {
+            RequestBudget.checkCurrent()
+            settings.withMemoryWorkSettings { cfg, revision ->
+                if (!isValid(cfg, revision)) return@withMemoryWorkSettings false
+                db.inTransaction { write() }
+                true
+            }
+        }
+
+        return MemoryWorkGuard(
+            isCurrent = {
+                synchronized(memoryWorkLock) {
+                    settings.withMemoryWorkSettings(::isValid)
+                }
+            },
+            commit = { write ->
+                val talker = job.talker
+                if (talker == null) commit(write) else withContact(talker) { commit(write) }
+            },
+        )
+    }
+
+    fun consolidateNow(talker: String, displayName: String): ConsolidationReport {
+        val cfg = settings.current()
+        if (!engine.memoryWritingAllowed(talker, cfg)) {
+            return ConsolidationReport(talker, errors = listOf("memory_disabled"))
+        }
+        val job = beginMemoryWork(talker, auto = false)
+            ?: return ConsolidationReport(talker, errors = listOf("work_unavailable"))
+        return runConsolidation(job, talker, displayName)
+    }
+
+    private fun runConsolidation(job: MemoryJob, talker: String, displayName: String): ConsolidationReport {
+        val report = try {
+            RequestBudget.limit(90_000) {
+                engine.consolidator.consolidate(talker, displayName, job.config, memoryGuard(job), reflectAfter = false)
+            }
+        } finally {
+            finishMemoryWork(job)
+        }
+        if ("work_canceled" !in report.errors && engine.consolidator.shouldReflect(settings.current())) {
+            return report.copy(reflected = reflectNow(auto = true))
+        }
+        return report
+    }
+
+    fun scheduleConsolidation(talker: String, displayName: String) {
+        val job = beginMemoryWork(talker, auto = true) ?: return
         scope.launch {
             try {
-                val report = engine.consolidator.consolidate(talker, displayName, settings.current())
-                _state.value = _state.value.copy(
-                    consolidations = _state.value.consolidations + 1,
-                    reflections = _state.value.reflections + (if (report.reflected) 1 else 0),
-                )
-                log("INFO", "记忆巩固完成: 摘要=" + report.summarized + " 新记忆=" + report.memoriesAdded + " 态度=" + report.attitudeUpdated + " 反思=" + report.reflected)
+                val report = runConsolidation(job, talker, displayName)
+                if ("work_canceled" !in report.errors) {
+                    updateState { it.copy(consolidations = it.consolidations + 1) }
+                    log("INFO", "记忆巩固完成: 摘要=${report.summarized} 新记忆=${report.memoriesAdded}")
+                }
             } catch (e: Exception) {
-                log("WARN", "记忆巩固失败: " + e.message)
+                log("WARN", "记忆巩固失败: ${e.javaClass.simpleName}")
             }
+        }.invokeOnCompletion { finishMemoryWork(job) }
+    }
+
+    fun reflectNow(auto: Boolean = false): Boolean {
+        val job = beginMemoryWork(null, auto) ?: return false
+        return runReflection(job)
+    }
+
+    private fun runReflection(job: MemoryJob): Boolean {
+        return try {
+            RequestBudget.limit(60_000) {
+                engine.consolidator.reflect(job.config, guard = memoryGuard(job))
+            }.also { ok ->
+                if (ok) {
+                    updateState { it.copy(reflections = it.reflections + 1) }
+                    log("INFO", "人格反思完成，人格版本已更新")
+                }
+            }
+        } finally {
+            finishMemoryWork(job)
         }
     }
 
     fun scheduleReflectionIfDue() {
-        val cfg = settings.current()
-        if (!engine.consolidator.shouldReflect(cfg)) return
+        val job = beginMemoryWork(null, auto = true) ?: return
         scope.launch {
             try {
-                val ok = engine.consolidator.reflect(cfg)
-                if (ok) {
-                    _state.value = _state.value.copy(reflections = _state.value.reflections + 1)
-                    log("INFO", "人格反思完成，人格版本已更新")
-                }
+                runReflection(job)
             } catch (e: Exception) {
-                log("WARN", "人格反思失败: " + e.message)
+                log("WARN", "人格反思失败: ${e.javaClass.simpleName}")
             }
+        }.invokeOnCompletion { finishMemoryWork(job) }
+    }
+
+    fun setMemoryState(talker: String, state: String) = synchronized(memoryWorkLock) {
+        val key = MemoryPolicy.keyFor(talker)
+        val value = MemoryPolicy.valueFor(state)
+        if (value == null) db.deleteMeta(key) else db.setMeta(key, value)
+        memoryJobs[talker]?.invalidated = true
+        memoryJobs[null]?.invalidated = true
+    }
+
+    fun clearContactData(talker: String) = withContact(talker) {
+        synchronized(memoryWorkLock) {
+            db.clearContactData(talker)
+            memoryJobs[talker]?.invalidated = true
+            memoryJobs[null]?.invalidated = true
         }
     }
 
@@ -368,19 +472,22 @@ class AppContainer(val context: Context) {
     }
 
     fun markPluginSeen(loginWxid: String, hostVer: String, pluginVer: String) {
-        _state.value = _state.value.copy(
+        updateState { it.copy(
             pluginLastSeenAt = System.currentTimeMillis(),
             pluginLoginWxid = loginWxid,
             pluginHostVer = hostVer,
             pluginVer = pluginVer,
-        )
+        ) }
         loginWxid.takeIf { it.isNotBlank() }?.let { db.setMeta("plugin_login_wxid", it) }
         hostVer.takeIf { it.isNotBlank() }?.let { db.setMeta("plugin_host_ver", it) }
         pluginVer.takeIf { it.isNotBlank() }?.let { db.setMeta("plugin_ver", it) }
     }
 
-    fun resetAllData() {
-        db.clearAll()
+    fun resetAllData() = dataLock.write {
+        synchronized(memoryWorkLock) {
+            db.clearAll()
+            memoryJobs.values.forEach { it.invalidated = true }
+        }
         log("WARN", "全部记忆/人格数据已清空")
     }
 }

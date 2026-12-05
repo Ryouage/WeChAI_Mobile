@@ -1,5 +1,9 @@
 package com.wechatai.app.data
 
+import com.wechatai.app.core.memory.KvRetention
+import com.wechatai.app.core.model.MESSAGE_FUTURE_SKEW_MS
+import com.wechatai.app.core.model.MESSAGE_SECONDS_THRESHOLD
+
 /**
  * DB schema 的建表/建索引 SQL（纯 JVM 常量，可被测试拿到真实 SQLite 上执行）。
  *
@@ -7,6 +11,19 @@ package com.wechatai.app.data
  * 原来的契约单测只能断言 SQL 字符串形态。onCreate 与迁移测试共用同一份 SQL，避免两边漂移。
  */
 object DbSchema {
+    private const val NORMALIZED_TIME = "(CASE WHEN create_time > 0 AND create_time < $MESSAGE_SECONDS_THRESHOLD " +
+        "THEN create_time * 1000 ELSE coalesce(create_time, 0) END)"
+    const val MESSAGE_TIME = "(CASE WHEN $NORMALIZED_TIME BETWEEN $MESSAGE_SECONDS_THRESHOLD AND " +
+        "(CAST(strftime('%s', 'now') AS INTEGER) * 1000 + $MESSAGE_FUTURE_SKEW_MS) THEN $NORMALIZED_TIME ELSE 0 END)"
+    const val MESSAGE_ORDER = "$MESSAGE_TIME DESC, _id DESC"
+
+    const val PRUNE_SEEN_EVENTS = "(key GLOB '${KvRetention.SEEN_EVENT_PREFIX}*' OR " +
+        "key GLOB '${KvRetention.SCOPED_EVENT_PREFIX}*') AND " +
+        "value <> '' AND value NOT GLOB '*[^0-9]*' AND CAST(value AS INTEGER) < CAST(? AS INTEGER)"
+    const val PRUNE_DAILY_REPLIES = "key GLOB 'replies_[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]' AND key < ?"
+    const val TRIM_VISION_DESCS = "key GLOB '${KvRetention.VISION_DESC_PREFIX}*' AND rowid NOT IN " +
+        "(SELECT rowid FROM kv WHERE key GLOB '${KvRetention.VISION_DESC_PREFIX}*' ORDER BY rowid DESC LIMIT ?)"
+
 
     /** v2（当前）messages 建表语句（含 C4.2 的 msg_type/media_path/media_md5） */
     const val MESSAGES_V2 = "CREATE TABLE messages (_id INTEGER PRIMARY KEY AUTOINCREMENT, msg_id INTEGER, talker TEXT NOT NULL, sender TEXT, sender_name TEXT, is_self INTEGER, text TEXT, create_time INTEGER, event_id TEXT, msg_type TEXT DEFAULT 'text', media_path TEXT, media_md5 TEXT)"

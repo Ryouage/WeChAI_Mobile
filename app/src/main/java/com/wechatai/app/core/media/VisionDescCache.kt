@@ -65,7 +65,7 @@ interface VisionDescStore {
 
 /**
  * C4.1 视觉描述缓存：
- * - key = "vision_desc_" + 图片内容标识（插件 image_md5 优先；缺失时由引擎用本地文件 SHA-256 前 32 hex）；
+ * - key = "vision_desc_" + 实际媒体文件的 SHA-256 标识；
  * - 命中条件：provider 类型 / BaseURL / model 与当前视觉配置完全一致，避免换模型后复用旧描述；
  * - 只缓存非空描述；失败不写；任何存储异常静默忽略（缓存永远不影响主流程）。
  */

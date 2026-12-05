@@ -22,6 +22,11 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+class MemoryWorkGuard(
+    val isCurrent: () -> Boolean = { true },
+    val commit: (() -> Unit) -> Boolean = { write -> write(); true },
+)
+
 data class ConsolidationReport(
     val contactId: String,
     val summarized: Boolean = false,
@@ -56,139 +61,144 @@ class Consolidator(
         return turns >= settings.agent.reflectionEveryTurns.coerceAtLeast(3)
     }
 
-    fun consolidate(talker: String, displayName: String, settings: AppSettings): ConsolidationReport {
+    fun consolidate(
+        talker: String,
+        displayName: String,
+        settings: AppSettings,
+        guard: MemoryWorkGuard = MemoryWorkGuard(),
+        reflectAfter: Boolean = true,
+    ): ConsolidationReport {
         val now = clock.now()
         val errors = ArrayList<String>()
+        val canceled = ConsolidationReport(talker, errors = listOf("work_canceled"))
         if (!settings.provider.isConfigured()) {
             return ConsolidationReport(talker, errors = listOf("llm_not_configured"))
         }
+        if (!guard.isCurrent()) return canceled
         val since = store.meta(lastKey(talker))?.toLongOrNull() ?: 0L
         val msgs = store.recentMessages(talker, 80).filter { it.createTime > since }
         if (msgs.isEmpty()) return ConsolidationReport(talker)
         val previous = store.getSummary(talker)
-        var summarized = false
-        var memoriesAdded = 0
-        var attitudeUpdated = false
 
-        // 1) L2 摘要
         val summaryObj = chatJson(
             settings.provider,
             "你是微信聊天记忆管理器。你只输出 JSON，不输出其他内容。",
             buildSummaryPrompt(previous, msgs, displayName),
         )
-        if (summaryObj != null) {
-            val summaryText = summaryObj.optString("summary", "").trim()
-            if (summaryText.isNotEmpty()) {
-                val topics = Json.strList(summaryObj, "topics").take(8)
-                store.upsertSummary(
-                    ContactSummary(
-                        contactId = talker,
-                        displayName = displayName,
-                        summary = summaryText.take(800),
-                        topics = topics,
-                        messageCount = (previous?.messageCount ?: 0) + msgs.size,
-                        updatedAt = now,
-                    )
-                )
-                summarized = true
-            }
-        } else {
-            errors.add("summary_failed")
-        }
+        if (!guard.isCurrent()) return canceled
 
-        // 2) L1 情景记忆提取（只从对方消息提取，避免把 AI 自己的话/自我介绍记成事实）
-        //
-        //    媒体消息（msgType != text）**一律**不进 L1——不论有没有 mediaPath、有没有视觉描述：
-        //    · 视觉描述只用于当轮提示词，从不写入 L0.text（见 AgentEngine 的 L0 写入与 currentText），
-        //      因此这里不存在「把模型描述固化成事实」的通道；
-        //    · 用 msg_type 判定而不是「文本是否等于占位串」，避免插件文案漂移（如「[图片] 」带空格、
-        //      新增 [视频]）时媒体消息被当成正常文本喂进提取器；
-        //    · 纯占位文本的判定保留，作为旧数据（msg_type=text）与手工输入字面量 "[图片]" 的兜底，
-        //      方向仍然保守。
+        // L1 仅从对方的文本消息提取事实。占位过滤也兼容 v1 的历史数据。
         val peerMsgs = msgs.filter { !it.isSelf && !isMediaMessage(it) && !isMediaPlaceholderOnly(it.text) }
         val extractObj = if (peerMsgs.isEmpty()) null else chatJson(
             settings.provider,
             "你是一个长期记忆提取器。你只输出 JSON，不输出其他内容。",
             buildExtractPrompt(peerMsgs, displayName),
         )
-        if (extractObj != null) {
-            val arr = extractObj.optJSONArray("memories")
-            if (arr != null) {
-                val existing = store.memoriesFor(talker, 300)
-                for (i in 0 until minOf(arr.length(), 8)) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val text = o.optString("text", "").trim()
-                    if (text.length < 3 || text.length > 300) continue
-                    val kind = o.optString("kind", MemoryKind.FACT).let { if (it in MemoryKind.ALL) it else MemoryKind.FACT }
-                    val importance = Json.clampInt(o.optInt("importance", 5), 1, 10)
-                    val candidate = MemoryItem(
-                        contactId = talker,
-                        kind = kind,
-                        text = text,
-                        importance = importance,
-                        tags = Json.strList(o, "tags").take(6),
-                        source = "extract",
-                        createdAt = now,
-                        confidence = 0.8,
-                    )
-                    val merged = MemoryRetrieval.dedupe(existing, candidate)
-                    if (merged != null) {
-                        store.updateMemory(merged)
-                    } else {
-                        store.insertMemory(candidate)
-                        memoriesAdded++
-                    }
-                }
-            }
-        } else {
-            errors.add(if (peerMsgs.isEmpty()) "extract_skipped_no_peer_message" else "extract_failed")
-        }
+        if (!guard.isCurrent()) return canceled
 
-        // 3) L3 态度更新（有界）
         val attitude = store.getAttitude(talker) ?: PersonaEngine.initialAttitude(talker, displayName, now)
         val attitudeObj = chatJson(
             settings.provider,
             "你是一个关系状态分析器。你只输出 JSON，不输出其他内容。",
             buildAttitudePrompt(attitude, msgs, displayName),
         )
-        if (attitudeObj != null) {
-            val delta = PersonaEngine.parseAttitudeDelta(attitudeObj)
-            if (delta != null) {
-                val updated = PersonaEngine.applyAttitudeDelta(
-                    attitude, delta, now,
-                    evidence = msgs.size,
-                    rate = settings.agent.evolutionRate,
-                )
-                store.saveAttitude(updated)
-                store.addEvolution(
-                    EvolutionRecord(
-                        target = "attitude:" + talker,
-                        version = updated.interactionCount,
-                        beforeText = describeAttitude(attitude),
-                        afterText = describeAttitude(updated),
-                        reason = delta.reason.take(300),
-                        createdAt = now,
+        var summarized = false
+        var memoriesAdded = 0
+        var attitudeUpdated = false
+        val committed = guard.commit {
+            if (summaryObj != null) {
+                val summaryText = summaryObj.optString("summary", "").trim()
+                if (summaryText.isNotEmpty()) {
+                    val topics = Json.strList(summaryObj, "topics").take(8)
+                    store.upsertSummary(
+                        ContactSummary(
+                            contactId = talker,
+                            displayName = displayName,
+                            summary = summaryText.take(800),
+                            topics = topics,
+                            messageCount = (previous?.messageCount ?: 0) + msgs.size,
+                            updatedAt = now,
+                        )
                     )
-                )
-                attitudeUpdated = true
+                    summarized = true
+                }
+            } else {
+                errors.add("summary_failed")
             }
-        } else {
-            errors.add("attitude_failed")
-        }
 
-        store.setMeta(lastKey(talker), now.toString())
-        val turns = (store.meta(KEY_TURNS)?.toIntOrNull() ?: 0) + 1
-        store.setMeta(KEY_TURNS, turns.toString())
+            if (extractObj != null) {
+                val arr = extractObj.optJSONArray("memories")
+                if (arr != null) {
+                    val existing = store.memoriesFor(talker, 300)
+                    for (i in 0 until minOf(arr.length(), 8)) {
+                        val o = arr.optJSONObject(i) ?: continue
+                        val text = o.optString("text", "").trim()
+                        if (text.length < 3 || text.length > 300) continue
+                        val kind = o.optString("kind", MemoryKind.FACT).let { if (it in MemoryKind.ALL) it else MemoryKind.FACT }
+                        val importance = Json.clampInt(o.optInt("importance", 5), 1, 10)
+                        val candidate = MemoryItem(
+                            contactId = talker,
+                            kind = kind,
+                            text = text,
+                            importance = importance,
+                            tags = Json.strList(o, "tags").take(6),
+                            source = "extract",
+                            createdAt = now,
+                            confidence = 0.8,
+                        )
+                        val merged = MemoryRetrieval.dedupe(existing, candidate)
+                        if (merged != null) {
+                            store.updateMemory(merged)
+                        } else {
+                            store.insertMemory(candidate)
+                            memoriesAdded++
+                        }
+                    }
+                }
+            } else {
+                errors.add(if (peerMsgs.isEmpty()) "extract_skipped_no_peer_message" else "extract_failed")
+            }
 
-        var reflected = false
-        if (shouldReflect(settings)) {
-            reflected = reflect(settings, errors)
+            if (attitudeObj != null) {
+                val delta = PersonaEngine.parseAttitudeDelta(attitudeObj)
+                if (delta != null) {
+                    val updated = PersonaEngine.applyAttitudeDelta(
+                        attitude, delta, now,
+                        evidence = msgs.size,
+                        rate = settings.agent.evolutionRate,
+                    )
+                    store.saveAttitude(updated)
+                    store.addEvolution(
+                        EvolutionRecord(
+                            target = "attitude:" + talker,
+                            version = updated.interactionCount,
+                            beforeText = describeAttitude(attitude),
+                            afterText = describeAttitude(updated),
+                            reason = delta.reason.take(300),
+                            createdAt = now,
+                        )
+                    )
+                    attitudeUpdated = true
+                }
+            } else {
+                errors.add("attitude_failed")
+            }
+            store.setMeta(lastKey(talker), msgs.last().createTime.toString())
+            val turns = (store.meta(KEY_TURNS)?.toIntOrNull() ?: 0) + 1
+            store.setMeta(KEY_TURNS, turns.toString())
         }
+        if (!committed) return canceled
+        val reflected = reflectAfter && shouldReflect(settings) && reflect(settings, errors, guard)
         return ConsolidationReport(talker, summarized, memoriesAdded, attitudeUpdated, reflected, errors)
     }
 
     /** L3 人格反思：有界演化，写入演化历史 */
-    fun reflect(settings: AppSettings, errors: MutableList<String> = ArrayList()): Boolean {
+    fun reflect(
+        settings: AppSettings,
+        errors: MutableList<String> = ArrayList(),
+        guard: MemoryWorkGuard = MemoryWorkGuard(),
+    ): Boolean {
+        if (!guard.isCurrent()) return false
         if (!settings.agent.evolutionEnabled) return false
         if (!settings.provider.isConfigured()) return false
         val now = clock.now()
@@ -216,20 +226,22 @@ class Consolidator(
             evidence = turns,
         )
         if (updated === persona || updated.version == persona.version) return false
-        store.savePersona(updated)
-        store.addEvolution(
-            EvolutionRecord(
-                target = "persona",
-                version = updated.version,
-                beforeText = persona.selfNarrative.take(300) + " | " + persona.traits.toText(),
-                afterText = updated.selfNarrative.take(300) + " | " + updated.traits.toText(),
-                reason = evo.reason.take(300),
-                createdAt = now,
+        return guard.commit {
+            val pending = store.meta(KEY_TURNS)?.toIntOrNull() ?: turns
+            store.savePersona(updated)
+            store.addEvolution(
+                EvolutionRecord(
+                    target = "persona",
+                    version = updated.version,
+                    beforeText = persona.selfNarrative.take(300) + " | " + persona.traits.toText(),
+                    afterText = updated.selfNarrative.take(300) + " | " + updated.traits.toText(),
+                    reason = evo.reason.take(300),
+                    createdAt = now,
+                )
             )
-        )
-        store.setMeta(KEY_TURNS, "0")
-        store.setMeta(KEY_LAST_REFLECTION, now.toString())
-        return true
+            store.setMeta(KEY_TURNS, (pending - turns).coerceAtLeast(0).toString())
+            store.setMeta(KEY_LAST_REFLECTION, now.toString())
+        }
     }
 
     private fun buildSummaryPrompt(previous: ContactSummary?, msgs: List<StoredMessage>, displayName: String): String {

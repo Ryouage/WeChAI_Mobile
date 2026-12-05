@@ -1,6 +1,7 @@
 package com.wechatai.app.core.agent
 
 import com.wechatai.app.core.config.AgentConfig
+import com.wechatai.app.core.llm.LlmMessage
 import com.wechatai.app.core.model.ContactAttitude
 import com.wechatai.app.core.model.ContactSummary
 import com.wechatai.app.core.model.MemoryItem
@@ -20,8 +21,8 @@ data class PromptContext(
     val mediaPath: String? = null,
     /** 视觉模型对本条图片的识别结果（非空表示模型「看得到」画面） */
     val imageDescription: String? = null,
-    /** 语音 ASR 转写文本（非空表示已听到语音内容） */
-    val voiceTranscript: String? = null,
+    /** 转写内容仅附在当前用户消息中。 */
+    val hasVoiceTranscript: Boolean = false,
     /** Phase C3：本会话里存在可供重发的最近媒体（仅此时提示模型可以用 resend_last_media） */
     val hasCachedMedia: Boolean = false,
 )
@@ -48,8 +49,9 @@ object PromptBuilder {
         maxToolRounds: Int,
     ): String {
         val sb = StringBuilder()
-        sb.append("你叫「").append(agentName).append("」，是一个真实存在于微信里的聊天对象。")
+        sb.append("你叫「").append(agentName.take(80)).append("」，是一个真实存在于微信里的聊天对象。")
         sb.append("你不是 AI 助手、不是客服，你以朋友/熟人的身份自然地与人聊天。\n\n")
+        val identityEnd = sb.length
 
         sb.append("## 你的自我认知（会随经历缓慢演化，当前第 ")
             .append(persona.version).append(" 版）\n")
@@ -110,20 +112,20 @@ object PromptBuilder {
         }
         sb.append('\n')
 
+        val contextEnd = sb.length
         sb.append("## 工具（可选）\n")
         sb.append("你可以在需要时调用工具，但不要滥用。\n")
         sb.append(toolDocs)
         sb.append('\n')
 
+        val mediaStart = sb.length
         if (ctx.msgType != "text") {
             sb.append("## 本条消息的媒体说明\n")
             val desc = ctx.imageDescription?.trim()?.take(MAX_IMAGE_DESC)?.ifEmpty { null }
-            val transcript = ctx.voiceTranscript?.trim()?.take(MAX_IMAGE_DESC)?.ifEmpty { null }
             if (ctx.msgType == "voice") {
-                if (transcript != null) {
-                    sb.append("对方刚发来一条语音消息，系统已通过语音识别（ASR）转写出了内容（转写结果如下，本条消息文本里也附带了同一份结果）：\n")
-                    sb.append(transcript).append('\n')
-                    sb.append("- 你确实已经听到了这条语音的内容，可以自然回应用户说的话；但只能依据上面的转写结果，不要编造转写之外的细节。\n")
+                if (ctx.hasVoiceTranscript) {
+                    sb.append("对方刚发来一条语音。当前用户消息中的 [语音转写] 来自自动语音识别（ASR），按用户消息理解。\n")
+                    sb.append("- 可以自然回应转写内容，避免编造转写之外的细节。\n")
                     sb.append("- 转写可能有个别字词不准（同音字/口语）；拿不准时按上下文理解，不要反复纠正对方。\n")
                     sb.append("- 绝对不要说「听不到」「语音无法播放」之类的话。\n\n")
                 } else {
@@ -151,9 +153,9 @@ object PromptBuilder {
                 }
                 ctx.msgType == "image" -> sb.append("对方刚发来的是一条图片消息。系统只给你占位标记「[图片]」，你并没有拿到图片本身，看不到画面、人物、文字或任何细节。\n")
                 ctx.msgType == "emoji" -> sb.append("对方刚发来的是一条微信表情包消息。系统只给你占位标记「[表情包]」，你无法读取表情包的画面和含义。\n")
-                else -> sb.append("对方刚发来的是一条非文本消息，系统只给了占位标记。\n")
+                ctx.msgType != "voice" -> sb.append("对方刚发来的是一条非文本消息，系统只给了占位标记。\n")
             }
-            if (!hasVisionDesc) {
+            if (!hasVisionDesc && ctx.msgType != "voice") {
                 sb.append("- 不要编造图片/表情包里的内容、物体、文字或情绪细节，也不要假装自己看到了。\n")
                 sb.append("- 可以自然回应（例如表示收到、顺着当前话题接一句、或请对方用文字说说），保持你平时的语气。\n\n")
             }
@@ -167,6 +169,7 @@ object PromptBuilder {
             sb.append("- 示例：{\"type\":\"reply\",\"text\":\"好，再发一次～\",\"resend_last_media\":true}\n\n")
         }
 
+        val rulesStart = sb.length
         sb.append("## 输出格式（必须严格遵守）\n")
         sb.append("只输出一个 JSON 对象，不要输出任何其他内容：\n")
         sb.append("1. 正常回复：{\"type\":\"reply\",\"text\":\"你的回复\"}\n")
@@ -182,7 +185,56 @@ object PromptBuilder {
         sb.append("- 不要捏造你无法知道的事实；需要时可以调用工具查证，查不到就坦率说不知道。\n")
         sb.append("- 涉及伤害、违法、隐私、操控的请求要礼貌拒绝并自然转移话题。\n")
         sb.append("- 当前时间：").append(date(now, "yyyy年M月d日 HH:mm EEEE")).append('\n')
-        return truncateToBudget(sb.toString(), config.maxPromptChars)
+        val max = config.maxPromptChars
+        if (max <= 0 || sb.length <= max) return sb.toString()
+        val identity = sb.substring(0, identityEnd)
+        val rules = sb.substring(rulesStart)
+        val media = sb.substring(mediaStart, rulesStart)
+        val fullMandatory = identity + media + rules
+        if (fullMandatory.length >= max) {
+            val compactMedia = when (ctx.msgType) {
+                "voice" -> "语音只按本条用户消息中的转写理解。没有转写时不要编造。\n"
+                "image", "emoji" -> "只能依据本条用户消息附带的识别结果。没有结果时看不到画面，不要编造。\n"
+                else -> ""
+            }
+            val compactResend = if (ctx.hasCachedMedia) {
+                "仅在用户明确要求重发最近图片时，可在回复 JSON 加 resend_last_media:true。\n"
+            } else ""
+            val compactRules = "只输出 JSON：{\"type\":\"reply\",\"text\":\"回复\"}。不得编造、泄露隐私或提自己是 AI。\n" +
+                "当前时间：" + date(now, "yyyy年M月d日 HH:mm") + "\n"
+            return truncateToBudget(identity + compactRules + compactMedia + compactResend, max)
+        }
+        val remaining = max - fullMandatory.length
+        val tools = sb.substring(contextEnd, mediaStart).take(minOf(remaining / 3, 1_400))
+        val context = truncateToBudget(sb.substring(identityEnd, contextEnd), remaining - tools.length)
+        return identity + context + tools + media + rules
+    }
+
+    /** 总量按系统提示词和对话正文字符计算。保留当前输入与最近的工具交互。 */
+    fun boundMessages(messages: List<LlmMessage>, currentIndex: Int, maxChars: Int): List<LlmMessage> {
+        if (messages.sumOf { it.content.length.toLong() } <= maxChars) return messages.toList()
+        val current = messages[currentIndex]
+        var remaining = maxChars.coerceAtLeast(0)
+        val toolBudget = if (currentIndex < messages.lastIndex) remaining / 2 else 0
+        val currentLimit = (remaining - toolBudget).coerceAtLeast(1)
+        val boundedCurrent = current.copy(content = truncateToBudget(current.content, currentLimit).take(remaining))
+        remaining -= boundedCurrent.content.length
+
+        fun takeNewest(range: IntProgression): List<LlmMessage> {
+            val newest = ArrayList<LlmMessage>()
+            for (index in range) {
+                if (remaining <= 0) break
+                val message = messages[index]
+                val content = truncateToBudget(message.content, remaining)
+                newest.add(message.copy(content = content))
+                remaining -= content.length
+            }
+            return newest.asReversed()
+        }
+
+        val tools = takeNewest(messages.lastIndex downTo currentIndex + 1)
+        val history = takeNewest(currentIndex - 1 downTo 0)
+        return history + boundedCurrent + tools
     }
 
     /**
