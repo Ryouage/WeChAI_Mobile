@@ -78,9 +78,11 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 ./gradlew :app:testDebugUnitTest
 # 插件 JVM 仿真（Mock WA API + Mock App 桥接）
 bash test/plugin-harness/run.sh
-# 真机端到端（需要连接手机；会自动启 mock LLM 与 App 联调）
-python tools/e2e_test.py
+# E2E 主机回归（模拟 ADB 与 App，本机回环）
+python -m unittest discover -s test/e2e-host -v
 ```
+
+设备 E2E 使用没有微信和既有资料的独立 Android 次用户。参数和准备条件见 [测试报告 §18.19](docs/06-testing.md#1819-12-06-隔离-e2e-主机验证)。
 
 ## 仓库结构
 
@@ -93,6 +95,7 @@ app/                     Android App（Kotlin + Compose）
   src/test/              JVM 单元测试
 plugin/WeChatAI/         WAuxiliary 插件（info.prop + main.java + src/*.java）
 test/plugin-harness/     插件 JVM 仿真测试（BeanShell + Mock WA API）
+test/e2e-host/           隔离 E2E 主机回归（Python unittest）
 tools/                   构建、Mock LLM、E2E 测试脚本
 docs/                    架构/协议/安装/记忆人格/工具安全/测试/限制
 ```

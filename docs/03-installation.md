@@ -27,9 +27,9 @@
 
 ## 2. 安装 App
 
-> 当前交付版本：**App 1.8.0（versionCode 30，debug）/ 插件 1.4.1（语音 ASR）**；桥接协议仍为 **v1**（Phase B/C1/C3 与语音 ASR 新增字段全部可选，向后兼容）。
+> 仓库源码为 App **1.8.1**（versionCode 31，debug）和插件 **1.4.4**，桥接协议为 **v1**。`dist/` 保存 12-04 的 App 1.8.1 历史交付构建，内置插件 **1.4.3**。对照当前源码构建时，App 会把源码插件 1.4.4 同步到 APK。
 > App 1.5.0 支持 Phase B（图片消息本地缩略图 Base64 上报、私有媒体缓存、视觉两段式识别与失败降级）、**Phase C1「表情包语义」**（插件从原始 XML 解析表情 `md5`/`cdnurl` 上报，App 仅对白名单腾讯 CDN 下载表情图片 → 私有缓存 → 视觉模型识别图案含义 → 主模型自然回应；下载/识别失败回落占位；插件全程不下载、不联网、不调用 WA `downloadImg`）与 **Phase C3「AI 主动重发媒体」**：用户明确要求「再发一遍/重发刚才那张图或表情」时，App 把本会话最近一次缓存的图片/表情随回复 `reply.media` 下发给插件，插件写缓存后调用 WA `sendImage` 再发一次（一次最多 1 张、源文件 ≤500KB；失败只记日志、不影响文字回复）。App 1.4.0 另新增 **Phase C4.1「视觉描述缓存」与 C4.3「成本/延迟统计」**：按 `image_md5`（缺失时用本地文件内容 SHA-256）把视觉识别结果缓存到 DB `kv`（key `vision_desc_*`，含 provider/model/耗时/token/时间；换 provider/model/BaseURL 自动失效；命中不调视觉 API、失败不缓存），并在 `/v1/debug/state.vision` 暴露 requests/cache_hits/api_calls/failures/latency/tokens 统计；**DB 仍为 v1，插件零改动**。App 1.5.0 再新增 **Phase C4.2「媒体落库（DB v2）」与 C4.4「历史媒体重识别」**：messages 表增加 `msg_type/media_path/media_md5`（`onUpgrade` v1→v2 只做 ADD COLUMN，旧数据默认 `text`/NULL，不丢数据；**降级说明**：≤1.4.0 旧版 App 遇到 v2 数据库会因版本降级抛错，需清除 App 数据才能回退；1.5.0 起新增 `onDowngrade` 保留数据，未来回退到 ≥1.5.0 可安全共存）；带媒体的历史消息可按需通过 debug 接口 `POST /v1/debug/media/reanalyze`（body `{"talker":"可选","limit":5,"force":false}`，仅 debug）重跑视觉链路、刷新 C4.1 描述缓存（`force=true` 强制重新识别），`GET /v1/debug/media/history` 可查看已落库媒体。
-> 历史产物仍保留：App 1.0.1 / 1.1.0 / 1.1.1 / 1.2.0，插件 1.0.8 / 1.1.2 / 1.2.3（Phase A/B/C1 验收记录见 `docs/06-testing.md` §10/§11/§12）；C1 的插件 1.2.1/1.2.2、C3 的插件 1.3.0/1.3.1 为开发中间版本，**最终交付为 App 1.5.0 + 插件 1.3.2**。
+> Phase A/B/C1 的早期产物与测试记录见 Git 历史及 `docs/06-testing.md` §10–§12。当前保留的产物见下表。
 
 ```bash
 adb install -r app/build/outputs/apk/debug/app-debug.apk
@@ -41,20 +41,21 @@ adb install -r dist/WeChatAI-App-1.8.1-debug.apk
 
 | 交付物 | sha256 | 说明 |
 |---|---|---|
-| `dist/WeChatAI-App-1.8.1-debug.apk` | `d5961b0cd5cc78485065babd958c531de0b69476651376d311cc2178db22b914` | 当前交付 |
-| `dist/WeChatAI-App-1.7.12-debug.apk` | `8ad1ab951b7169995b6c4e3278e59ddf2b7961a4a1143ccf056ac0a191ab665b` | 上一交付（回退用） |
-| `dist/WeChatAI-Plugin-1.4.2.zip` | `5cf82e2d3409ca64237e55029dac8feb01f319d8f94b20e63e1ca10b3b1db24a` | 当前交付 |
+| `dist/WeChatAI-App-1.8.1-debug.apk` | `545e8155dca447ebd57a0c093b4f142d1a39b67212c0bf2a6eb248d55f19c93b` | 12-04 历史交付构建，内置插件 1.4.3 |
+| `dist/WeChatAI-Plugin-1.4.3.zip` | `e41dd73a3d197601eeebbb0986504e8db4b07ce484bc0a20b80c9bd0996948f7` | 12-04 历史交付插件 |
+| `dist/WeChatAI-App-1.7.12-debug.apk` | `8ad1ab951b7169995b6c4e3278e59ddf2b7961a4a1143ccf056ac0a191ab665b` | 上一交付，内置插件 1.3.4 |
+| `dist/WeChatAI-Plugin-1.4.2.zip` | `5cf82e2d3409ca64237e55029dac8feb01f319d8f94b20e63e1ca10b3b1db24a` | 上一交付插件 |
 
 ```bash
 # Git Bash / Linux / macOS
-sha256sum dist/WeChatAI-App-1.8.1-debug.apk dist/WeChatAI-Plugin-1.4.2.zip
+sha256sum dist/WeChatAI-App-1.8.1-debug.apk dist/WeChatAI-Plugin-1.4.3.zip
 # Windows PowerShell
-Get-FileHash dist\WeChatAI-App-1.8.1-debug.apk -Algorithm SHA256
+Get-FileHash dist\WeChatAI-App-1.8.1-debug.apk, dist\WeChatAI-Plugin-1.4.3.zip -Algorithm SHA256
 ```
 
-> 校验值不一致时不要安装/部署。**`dist/` 仅保留 App 1.8.0（当前）、1.7.12（上一交付）与插件 1.4.1**；其余历史产物（App 1.0.1~1.5.6、1.7.7/1.7.8，插件 1.0.8/1.1.2/1.2.3/1.3.2/1.3.3；1.6.0~1.7.5 更早清理未保留）已按用户要求于 2026-11-28 删除，文件内容与 sha256 见 git 历史。版本变更说明见下方版本块；各阶段验收 sha256 见 git 历史和 `docs/06-testing.md` §10/§11/§12/§17/§18。
+> 安装前核对 SHA-256。表中 APK 与 ZIP 为本地历史产物，12-06 的插件桥接及备份规则提交尚未纳入这些产物。
 >
-> **App 1.8.0 + 插件 1.4.1（2026-11-29，当前）**：**语音 ASR**——语音消息自动转写：插件读微信 voice2 SILK（bufid 定位）→ WA silkToMp3 转 mp3 → voice_b64 上报 → App 落盘 → AsrClient（OpenAI 兼容 audio/transcriptions）转写 → 注入提示词（两段式；未配置/失败回落占位）。协议 v1 新增可选字段 voice_b64/voice_ms；模型页新增「语音识别（ASR）」卡片与编辑页；SettingsRedaction 第六组掩码。单测 307/307、harness 96/96；**真机实测（真实 SiliconFlow Key + 用户真实语音消息）完整端到端 PASS**：插件回退定位 voice2 最新 .amr → 转码上报 → App MediaCodec 解码 WAV（WA silkToMp3 产物为坏流，SiliconFlow/Android 解码器均拒绝，故改传 WAV）→ 真实转写 → 主模型回应内容。详见 docs/06 §18.8。**注意：整目录重推插件后 config.prop 会丢失（需恢复桥接 token）——本轮已踩坑，脚本重推后需从 App 同步或备份恢复。**
+> **App 1.8.0 + 插件 1.4.1（2026-11-29 历史验收）**：**语音 ASR**——语音消息自动转写：插件读微信 voice2 SILK（bufid 定位）→ WA silkToMp3 转 mp3 → voice_b64 上报 → App 落盘 → AsrClient（OpenAI 兼容 audio/transcriptions）转写 → 注入提示词（两段式；未配置/失败回落占位）。协议 v1 新增可选字段 voice_b64/voice_ms；模型页新增「语音识别（ASR）」卡片与编辑页；SettingsRedaction 第六组掩码。单测 307/307、harness 96/96；**真机实测（真实 SiliconFlow Key + 用户真实语音消息）完整端到端 PASS**：插件回退定位 voice2 最新 .amr → 转码上报 → App MediaCodec 解码 WAV（WA silkToMp3 产物为坏流，SiliconFlow/Android 解码器均拒绝，故改传 WAV）→ 真实转写 → 主模型回应内容。详见 docs/06 §18.8。**注意：整目录重推插件后 config.prop 会丢失（需恢复桥接 token）——本轮已踩坑，脚本重推后需从 App 同步或备份恢复。**
 > **App 1.7.12（2026-11-29，上一交付）**：**「设为使用/使用中」按钮固定宽度对齐**——语言模型列表各行的操作按钮宽度随内容收缩（4 字 vs 3 字不一致），加 `widthIn(min=92dp)` 统一最小宽度；真机实测两行按钮容器均 242px、右缘对齐。单行 UI 改动；单测不变 289。详见 docs/06 §18.6。
 > **App 1.7.11（2026-11-29，上一交付）**：**「启用视觉」改标准开关**——视觉卡片第一级的启用项由胶囊按钮改为 SwitchRow 标准开关（左标签+右 Material Switch，绿轨道=开），onCheckedChange 直调 setVisionEnabled（合并开关唯一写入口/双开红线零改动）；单文件 UI 改动；单测不变 289。详见 docs/06 §18.5。
 > **App 1.7.10（2026-11-29，上一交付）**：**选项按钮排版修复**——选中态按钮原用「● 」文字前缀表示，选中时文字变长在窄按钮里换行甩字（如 thinking 三选项 disabled 尾字符甩到第二行）；新增 `OptionButton` 组件，选中态改用颜色表达（绿底深字 SemiBold、未选中=透明底边框），文字恒定单行（`maxLines=1+ellipsis` 兜底）；effort 六快选项由硬塞一行改 `FlowRow` 按内容宽度自然排列、放不下整按钮换行。共替换 8 处「● 前缀」（两编辑页格式三选、thinking 三选、记忆权限三选、视觉启用开关、配置列表使用中）。纯 Compose UI 层，引擎/协议/DB 零改动；单测不变 289。详见 `docs/06-testing.md` §18.4。
@@ -81,9 +82,9 @@ Get-FileHash dist\WeChatAI-App-1.8.1-debug.apk -Algorithm SHA256
 >
 > **App 1.5.4（2026-11-28）**：**P2-4 记忆写入默认关闭 + 按会话单独控制**，无协议/DB 变更。`memory_save` 全局默认 **off**（防记忆投毒；`memory_search` 仍开启）；打开后仍可在「联系人档案 → 记忆权限」对单个联系人或群设为「允许/禁止/跟随全局」——禁止时该会话既不写入 `memory_save`、也不做自动巩固（对话与回复不受影响），已存记忆保留。群聊按会话独立设置。详见 `docs/06-testing.md` §17.11。
 >
-> **App 1.5.3（2026-11-27）**：**P1-3 备份加固**，无功能/协议/DB 变更。保留 `allowBackup=true`（换机仍可迁移人格与记忆），但新增两套备份排除规则（Android 12+ 的 `dataExtractionRules` 与 Android 11 及以下的 `fullBackupContent`），把**含 4 类密钥的 settings prefs**、数据库与缓存排除在云备份与设备迁移之外。**这不是 release 打包**（release/签名/关闭 debug 接口仍暂缓）；从 1.5.2 直接覆盖安装即可。详见 `docs/06-testing.md` §17.8。
+> **App 1.5.3（2026-11-27）**：**P1-3 备份加固**，无功能/协议/DB 变更。保留 `allowBackup=true`，但新增两套备份排除规则（Android 12+ 的 `dataExtractionRules` 与 Android 11 及以下的 `fullBackupContent`），把**含 4 类密钥的 settings prefs**、数据库与缓存排除在云备份与设备迁移之外。**这不是 release 打包**（release/签名/关闭 debug 接口仍暂缓）；从 1.5.2 直接覆盖安装即可。详见 `docs/06-testing.md` §17.8。源码补齐的旁路文件排除及 OEM 验证状态见 §18.18。
 >
-> 关于插件内置副本：**App 1.8.1 交付版 APK 的 assets 内置插件副本为 1.4.2**（preBuild 从仓库 `plugin/WeChatAI` 同步），与 `dist/WeChatAI-Plugin-1.4.2.zip` 一致；一键部署（§3 方式 A）与 zip/手动部署（方式 B/C）效果一致。P3-8 起一键部署写出的 `VERSION` 文件与「导出插件包」的 zip 文件名都读取该副本的 `info.prop` 实际版本（读不到回退 `unknown`），不再硬编码。
+> App 一键部署和导出插件包均使用当前安装 APK 的 assets。12-04 的 App 1.8.1 APK 所含 9 个插件文件与 `dist/WeChatAI-Plugin-1.4.3.zip` 逐字节一致。部署写出的 `VERSION` 和导出包文件名取自内置 `info.prop`。
 > **数据库升级提示**：从 App ≤1.4.0 升级到 1.5.0 时，首次启动会自动把 DB 从 v1 迁移到 v2（只加列、不丢数据）；已升级到 v2 后如临时回装旧版 App（≤1.4.0），旧版按显式列名读写仍可用（v2 多余列有默认值），但不要再回写不兼容的数据结构。
 
 首次打开 App 后：
@@ -103,9 +104,13 @@ Get-FileHash dist\WeChatAI-App-1.8.1-debug.apk -Algorithm SHA256
 
 ## 3. 部署 WAuxiliary 插件
 
+准备更新时，先核对目标 Android 用户、App APK 和插件来源。App 一键部署使用 APK 内置副本。手动复制、脚本推送和从源码导出的 ZIP 使用仓库对应修订。现有手机的部署与数据保护约束见 `HANDOVER_NEXT.md` §0.0-9 和 §3。
+
+最近一次真机记录中，App 为 **1.8.1**，机主插件为 **1.4.3**，分身插件为 **1.4.4**（构建标记 `20261205-voice-owner`）。当时分身自动 ASR 已关闭，机主 App 暂停且插件停用。离线提交后的部署状态待下次获批设备检查。
+
 先确认微信插件目录：`/storage/emulated/0/Android/media/com.tencent.mm/WAuxiliary/Plugin`（首次启用 WAuxiliary 后才会创建）。
 
-### 方式 A：App 一键部署（推荐；也可用 `tools/install_on_target.sh`）
+### 方式 A：App 一键部署
 
 App → 底部「设置」→「插件部署」：
 1. 点「去授权文件访问」，在系统设置中允许 WeChatAI「所有文件访问权限」（Android 11+ 需要 MANAGE_EXTERNAL_STORAGE 才能写入微信的外部插件目录）；
@@ -118,18 +123,18 @@ App → 底部「设置」→「插件部署」：
 ```
 /storage/emulated/0/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/
 ```
-目录内应包含 `info.prop`、`main.java`、`src/`、`readme.md`。
+目录内应包含 `info.prop`、`main.java`、`src/`、`readme.md`。对已有插件更新时先备份，逐文件覆盖这四处源码和元数据，保留 `config.prop`。
 
 ### 方式 C：zip 包
 
 ```bash
 python tools/build_plugin.py
-# 生成 dist/WeChatAI-Plugin-1.4.2.zip，解压后得到 WeChatAI/ 目录
+# 按源码 info.prop 生成 ZIP，解压后得到 WeChatAI/ 目录
 ```
 
 ## 4. 启用插件
 
-> **更新插件时注意**：WAuxiliary 会缓存已编译脚本。只改 `src/*.java` 不会生效；必须同时提升 `info.prop` 的 version、改一行 `main.java`（强制重编译）、**整目录重推**、强制停止并重启微信，最后在 `plugin.log` 里确认出现新版本号与心跳。当前插件版本 **1.4.1**（构建标记 `p32-prune`）；历史标记：1.3.3 `p31-sanitize`、1.3.2 `c3-media2`、1.2.3 `emoji-c1`、1.1.2 `image-b1c`。
+> WAuxiliary 会缓存脚本。更新后重启对应 Android 用户的微信，并在 `plugin.log` 核对加载版本、构建标记及配置同步。分身历史验收曾在版本号保持 1.4.4 时，通过更新入口构建标记和源码、重启微信加载新版。
 
 1. 微信 → 我 → 设置 → **WAuxiliary** → **插件管理**；
 2. 找到「WeChatAI 微信智能体」并启用（如没有，重启微信或重新载入插件列表）；
@@ -153,11 +158,7 @@ python tools/build_plugin.py
 
 分身微信的数据在 `/data/user/999/com.tencent.mm/MicroMsg`，而 `/data/data/com.tencent.mm` 指向 **user 0** 且对分身进程是 `Permission denied`。因此插件**不得硬编码** `/data/data/com.tencent.mm/MicroMsg`。
 
-`Service.java` 的 `wcaiMicroMsgRoot()` 按以下顺序解析（插件 1.4.2 起）：
-
-1. `hostContext.getFilesDir()` 的父目录 → `MicroMsg`（**最可靠**，天然跟随当前 userId）；
-2. 系统属性 `wcai.mock.micromsg.dir`（仅 JVM 仿真）；
-3. 候选探测：`/data/data/com.tencent.mm/MicroMsg`、`/data/user/0/...`、`/data/user/999/...`。
+`Service.java` 的 `wcaiMicroMsgRoot()` 使用宿主 `Context` 私有目录的 `MicroMsg`。目录不可用时回落媒体占位。系统属性 `wcai.mock.micromsg.dir` 供没有 Android Context 的 JVM 仿真使用。
 
 ### 4.0.3 部署步骤（实测流程）
 
@@ -165,15 +166,16 @@ python tools/build_plugin.py
 # 1) 装 App 到分身用户（同一包名可同时存在于多个 user）
 adb install -r --user 999 dist/WeChatAI-App-1.8.1-debug.apk
 
-# 2) 推插件到分身插件目录（/storage/emulated/999/...），config.prop 写入分身专属端口 + token
-adb push <本地插件目录>/WeChatAI /storage/emulated/999/Android/media/com.tencent.mm/WAuxiliary/Plugin/
+# 2) 按 §3 方式 B 把插件文件逐个复制到分身插件目录
+# /storage/emulated/999/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/
+# 对已有插件先备份，保留 config.prop。
 ```
 
 3) **在分身微信里打开开关（关键，必须手工）**：分身微信 → 我 → 设置 → WAuxiliary → **插件** 标签 →
    1. 打开「**插件总开关**」（提示「重启微信生效」，先重启一次分身微信）；
    2. 重启后再打开「**WeChatAI 微信智能体**」单项开关。
 
-   > **实测坑**：总开关打开后，单项开关在重启微信前处于不可用状态；两个开关都打开、且重启微信后，`plugin.log` 才会出现 `v1.4.2 已加载 · 桥接 127.0.0.1:18766`。
+   > 总开关打开后，单项开关在重启微信前处于不可用状态。重启后查看 `plugin.log` 的加载版本和 `127.0.0.1:18766` 桥接地址。
 
 4) 分身 App 侧设置：桥接端口改 **18766**（设置页「端口」→ 应用会重启桥接），令牌与 `config.prop` 的 `wcai_bridge_token` 一致；触发白名单填**给分身发消息的人**（不是分身自己的 wxid）。
 
@@ -183,10 +185,10 @@ adb push <本地插件目录>/WeChatAI /storage/emulated/999/Android/media/com.t
 
 ### 4.0.5 验收判据
 
-- `GET http://127.0.0.1:18766/v1/ping` 返回 `version=1.8.0`、`engine=ready`；
-- 分身 `plugin.log` 出现 `v1.4.2 已加载 · 桥接 127.0.0.1:18766 · 登录 <分身wxid>`；
+- `GET http://127.0.0.1:18766/v1/ping` App 1.8.1 返回 `version=1.8.1`、`engine=ready`；
+- 分身 `plugin.log` 显示预期版本和构建标记，桥接地址为 `127.0.0.1:18766`；
 - 主/分身端口**同时** LISTEN（`ss -ltnp | grep 1876`）；
-- `/v1/debug/state` 的 `plugin_last_seen_at` 非 0（插件心跳已到达）。
+- `/v1/debug/state` 的 `state.plugin_last_seen` 非 0（插件心跳已到达）。
 
 ## 4.1 目标设备快速安装（adb）
 
@@ -202,7 +204,7 @@ bash tools/check_target.sh
 
 ```bash
 bash tools/install_on_target.sh   # 安装 App 1.8.1 并推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.8.1-debug.apk）
-# 若脚本内置默认 APK 变量仍指向旧版本，用 APK=... 覆盖即可
+# 默认使用 dist APK 与当前源码插件。可用 APK=... 指定已核验的 APK
 ```
 
 脚本会：安装 App APK → 在目标设备创建插件目录 → 逐个 push 插件文件 → 打印 LSPosed/WAuxiliary 启用与验收清单。
@@ -219,7 +221,7 @@ bash tools/install_on_target.sh   # 安装 App 1.8.1 并推送插件（脚本默
 | 限频 | 每会话每分钟最多回复次数（App 与插件双重限频） |
 | 会话暂停 | 微信会话列表长按 →「WeChatAI 会话开关」；或发送 `/ai mute` |
 
-### 5.1 图片 / 表情包消息与媒体重发、视觉缓存、媒体落库（Phase B + C1 + C3 + C4.1/C4.3 + C4.2/C4.4 + 语音 ASR：插件 1.4.1 + App 1.8.0）
+### 5.1 图片 / 表情包消息与媒体重发、视觉缓存、媒体落库（Phase B + C1 + C3 + C4.1/C4.3 + C4.2/C4.4 + 语音 ASR）
 
 | 消息 | 是否触发 | 当前行为 |
 |---|---|---|
@@ -237,7 +239,7 @@ bash tools/install_on_target.sh   # 安装 App 1.8.1 并推送插件（脚本默
 - **视觉两段式（图片与表情包都适用）**：视觉已配置（启用+同意+provider 完整）时，App 读本地图片 → 视觉模型生成客观描述（提示词要求只描述看到的、不确定就说不确定）→ 描述注入主模型系统提示词，并同时附在当前消息文本（`[图片]（图片内容：…）` / `[表情包]（图片内容：…）`）；主模型仍用原 provider 与人格回复。任何失败（未配置/文件缺失/下载失败/HTTP 错误/空描述）回落 Phase A 占位提示词（"看不到画面/不要编造"文案不变）。
 - **触发后仍受静默时段、限频、会话静音、去重约束**；图片/表情包仍以占位文本写 L0、不进入 L1 记忆提取，视觉描述不落库。
 - **隐私**：表情包下载是**设备直接向腾讯 CDN 取图**（不经第三方视觉 API）；视觉识别仍受「启用视觉」+「同意上传图片」双开关约束，未同意不会上传任何图片。
-- **AI 主动重发最近媒体（Phase C3，App 1.3.0+（当前 1.8.0）+ 插件 1.4.1）**：App 成功缓存图片/表情后，把本会话最近一次媒体的指针（路径/kind/mime/md5/时间，不含字节）写入 DB `kv` 的 `media_last_<talker>`。用户明确要求重发时，系统提示词要求模型在 reply JSON 输出 `resend_last_media: true`；App 命中且本地缓存文件有效（`isFile`、0 < size ≤ 500KB）就把该文件 Base64 编入回复 `reply.media`（最多 1 项）。**意图兜底**：模型漏输出标记、但用户文本含「再发/重发/复读/再来一次/再来一张」时，App 也会自动附加最近媒体（日志 `命中重发意图（模型未加标记，兜底附加媒体）`）。插件（v1.3.2 起，当前 1.4.1）解析 `reply.media` → Base64 解码写插件 `cacheDir/wcai_send_<md5>.<ext>`（b64 ≤900,000 字符、解码后 ≤700,000 字节）→ 调用 WA `sendImage(talker, path)`；**文字先发，间隔 300ms 再发媒体**，一次最多 1 张。
+- **AI 主动重发最近媒体（Phase C3）**：App 成功缓存图片/表情后，把本会话最近一次媒体的指针（路径/kind/mime/md5/时间，不含字节）写入 DB `kv` 的 `media_last_<talker>`。用户明确要求重发时，系统提示词要求模型在 reply JSON 输出 `resend_last_media: true`；App 命中且本地缓存文件有效（`isFile`、0 < size ≤ 500KB）就把该文件 Base64 编入回复 `reply.media`（最多 1 项）。**意图兜底**：模型漏输出标记、但用户文本含「再发/重发/复读/再来一次/再来一张」时，App 也会自动附加最近媒体（日志 `命中重发意图（模型未加标记，兜底附加媒体）`）。插件（v1.3.2 起）解析 `reply.media` → Base64 解码写插件 `cacheDir/wcai_send_<md5>.<ext>`（b64 ≤900,000 字符、解码后 ≤700,000 字节）→ 调用 WA `sendImage(talker, path)`；**文字先发，间隔 300ms 再发媒体**，一次最多 1 张。
 - **重发只限本会话最近一张**：只重发当前会话最近一次成功缓存的图片/表情；`cache/media/` 被 trim（40 文件/32MB）或系统清理后无法重发，回落纯文字；不会重发未缓存或更早的历史媒体。重发内容来自本机私有缓存，不经第三方、不新增上传渠道。插件写文件/`sendImage` 失败只记日志、**不重试、不影响文字回复**；trace 埋点保留但默认关闭（`config.prop` 的 `wcai_trace_enabled=false`），开启会增加 sdcard I/O。
 - **插件大响应修复（v1.3.2）**：`Http.java` 原实现对 HTTP 响应逐字符解释执行，遇到约 188KB 的含媒体响应会卡死 worker（真实微信侧表现为完全不回复）；v1.3.2 改为分块字节读取（局部 `byte[16KB]`）+ 一次性 UTF-8 解码，188,439 字节响应约 90ms 读完，4MB 上限不变。
 
@@ -261,7 +263,7 @@ bash tools/install_on_target.sh   # 安装 App 1.8.1 并推送插件（脚本默
 - **插件不回复**：依次检查 WAuxiliary 是否启用、微信版本是否在适配范围、触发规则、静默时段、是否被加入黑名单、App 是否暂停。
 - **App 后台被杀**：允许自启动、关闭电池优化、锁定后台；App 重启后会自动恢复桥接与服务。
 - **没有回应但插件日志有错误**：查看 App「设置 → 运行日志」，或在微信插件设置中查看最近错误。
-- **图片消息 AI 只回一句、不描述画面**：先确认 App「模型」页视觉模型区已同时打开「启用视觉」+「同意上传图片」并保存、且 provider（BaseURL/Key/模型）完整；再确认插件日志有 `图片本地命中`、App 调试状态 `/v1/debug/state.media.last_ok=true`。视觉未配置/识别失败/图片未缓存都会按设计回落占位，不报错。
+- **图片消息 AI 只回一句、不描述画面**：先确认 App「模型」页视觉模型区已打开「启用视觉」合并开关并保存（同时更新启用和上传同意状态）、且 provider（BaseURL/Key/模型）完整；再确认插件日志有 `图片本地命中`、App 调试状态 `/v1/debug/state.media.last_ok=true`。视觉未配置/识别失败/图片未缓存都会按设计回落占位，不报错。
 - **视觉接口报错或返回空 content**：`deepseek-chat` 不支持图片，请改用 `deepseek-flash` 等视觉模型；`deepseek-flash` 有 reasoning，`maxTokens` 建议 ≥900（默认 900），过小可能只返回推理、content 为空。
 - **图片没有缓存成功（media_path 为空）**：常见原因是微信尚未把该聊天图片的缩略图写入本地缓存（可先打开该图片再重发）、聊天记录被清理、或缩略图文件超过 900KB 上限。插件 trace（`wcai_trace_enabled=true`）会记录 `[IMG]` 与 `图片本地未找到` 原因；App 侧会记 WARN `图片缓存失败（回落占位）`。
 - **历史消息里的图片仍显示占位**：DB v2 只落库媒体**元信息**（路径/类型/md5），字节仍在 `cache/media/`，历史图片/表情包消息仍以 `[图片]`/`[表情包]` 占位参与上下文；文件仍在时可用 debug 接口 `POST /v1/debug/media/reanalyze` 按需重识别（C4.4，不触发回复），这是已知限制（见 `docs/07-limitations.md` §4.1/§4.2）。

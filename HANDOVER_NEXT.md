@@ -1,14 +1,15 @@
-# WeChatAI 交接文档（App 1.8.1 / 插件 1.4.3；分身多用户已跑通；2026-12-03 审查 P1 修复已交付并真机验证）
+# WeChatAI 交接文档（App 1.8.1 / 插件源码 1.4.4）
 
-> **版本：2026-12-04**｜App **1.8.1**（versionCode 31）/ 插件 **1.4.3**（`build 20261203a`）/ 协议 v1 / DB v2
-> **用途**：新会话**唯一入口**。先读完本文，再按 §1.2 定点读代码；**不要遍历整个仓库**。
-> **开场提示词**：① 继续开发 → 直接读本文（§9 检查清单 + §7.2 方向）；② 完整代码审查 → 整段复制 `docs/prompts/code-review.md` 给新对话（见 §10）。
-> **不看**：`app/build/`、`.gradle/`、`.kotlin/`、`toolchain/`、`reports/`（本机证据，已 gitignore）、`research/`。
-> 分身语音归属与自动回复验收见 `docs/06-testing.md` §18.13–18.15。分身已验收常驻构建 `20261205-voice-owner`，当前自动 ASR 关闭，机主自动回复暂停。提交前补充的账号切换护栏尚未在设备部署。
+> **更新于 2026-12-06**｜App **1.8.1**（versionCode 31）/ 协议 v1 / DB v2
+> 当前工作区为 `D:/WeChatAI_Mobile` 的 `master`，最新提交 `85f5aa8`。四批已提交改动、全部未提交文件及后续优先级见 §0.0-13。设备操作约束见 §0.0-9。
+> 最近一次真机验收覆盖分身 **1.4.4** 常驻构建 `20261205-voice-owner`。分身自动 ASR 已关闭，机主 App 自动回复已暂停且插件停用。`92a0ab3` 中补充的账号切换护栏仅通过仿真，尚未部署真机。
+> 最近一次设备记录为同签名覆盖安装 App **1.8.1**，机主插件 **1.4.3**。源码插件为 **1.4.4**。`dist/` 保留 12-04 历史交付的 App 1.8.1 APK 和插件 1.4.3 ZIP，内置插件与 ZIP 的 9 个文件一致。
+> 新会话先读 §0.0-9/11/12/13，再按任务定点查看源码。续做项目直接复制 §9.1 的提示词，完整代码审查入口见 §10。
+> `reports/code-review-20261203.md` 是本轮原始审查报告。`.gradle/review-user/` 只在需要核查本机日志或构建证据时定点读取。
 
 ---
 
-## 0.0 最近一次会话做了什么（2026-11-29 ~ 12-04）
+## 0.0 近期会话记录（2026-11-29 ~ 12-06）
 
 **前两件事（§1~§4，11-29~12-03）已提交并真机验证；§5~§6（12-03/04）为代码审查 P1 修复与真机部署验证：**
 
@@ -59,7 +60,7 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 
 1. **P1-N1 语音跨会话错配**（插件 **1.4.3**，build 20261203a）：删除「全库扫最近 60 秒 .amr」的危险回退（可能把**其他会话的私密语音**上传转写）。现在只接受 bufid 精确推导的 voice2 路径，且多账号目录出现同名文件（歧义）时也拒绝，回落 `[语音]` 占位、不带 `voice_b64`。
    - **⚠️ 副作用（已知、用户已确认接受）**：真机语音 content 实测不含 XML（rawLen=4）→ bufid 拿不到 → **真机 ASR 暂时失效**（只有占位）。harness 113/113 是仿真注入 XML 的精确路径，不代表真机可用。
-   - **留给下个对话的任务**：写真机探针（收到语音时把 `msgInfoBean` 可用方法/返回值 dump 到 plugin.log），确认 WA 是否有 `getVoiceMsg()`/bufid 访问器（类比图片的 `getImageMsg().getMd5()`）；有则接入精确归属恢复 ASR，没有再评估「当前账号目录+短窗口+唯一文件」的收紧回退（审查报告 P1-N1 建议方向）。**不要直接恢复旧的全局最近文件回退。**
+   - 此处为 1.4.3 历史状态。后续在分身验收了 `getImgPath()` 的消息绑定路径和真实 ASR 闭环，见 §0.0-10/11。缺少可靠绑定时保持占位。
 2. **P1-N2 桥接 media_path 信任边界**（App）：`BridgeJson` 不再采信事件里的 `media_path`（保持协议 v1 解析兼容）；`EventGate` 强制先置 null 再只接受 App 解析器产物；新增 `MediaCache.readableFile()`（realPath + 目录包含校验），视觉/ASR/历史重识别/重发四条读取路径全部过闸，**旧 DB 脏路径也被拦**。
 3. **P1-N4 全局记忆检索**（App）：`memory_search` 工具服务端固定 `contactId=ctx.talker`，忽略模型传的 `scope:global`；显式共享记忆（contactId=null）仍可查；操作者/debug 入口不变。
 
@@ -79,10 +80,108 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 - gradle 新增 `testInstrumentationRunner` + 3 个 androidTest 依赖（JVM 单测不受影响，仍 322/322）。
 
 **⚠️ 重大事故（本轮引入，Key 已丢失，需用户手工重填）**：验证时误用 `./gradlew :app:connectedDebugAndroidTest`——该任务**跑完自动卸载 App**，把 **user0 与 user999 两侧 App 数据全部清空**：DeepSeek/视觉/ASR 的 **apiKey、modelProfiles（2 条）、会话历史与记忆 DB 全部丢失，无法恢复**（Key 只存在于设备上）。已被清空后恢复的：bridge.token（App 自动生成新值）、provider model/baseUrl、user999 端口 18766/whitelist/白名单主账号（root 写回 settings_json，已逐字段 diff 核对只有预期 3 处改动）。
-- **教训（红线级）**：设备上跑 instrumented 测试**永远不要用 `connectedDebugAndroidTest`**（跑完卸载清数据）。正确姿势 = `assembleDebugAndroidTest` + `adb install` 两个 APK + `adb shell am instrument -w -r com.wechatai.app.test/androidx.test.runner.AndroidJUnitRunner` + 跑完只 `adb uninstall com.wechatai.app.test`（不动主 App）。
+- **设备数据保护**：现有手机严禁运行 `connectedDebugAndroidTest`、卸载应用或清空数据。确需执行分身 Android 用例时，先用 `assembleDebugAndroidTest` 构建并核对签名，仅同签名覆盖分身测试 APK，使用 `am instrument --user 999` 和独立夹具。需要恢复旧测试 APK 时也只做同签名覆盖。
 - 其他真机环境事实：App 重装后 uid 会变（user0 现在是 **u0_a291**，文档旧值 u0_a181/u999_a181 已过时；root 改私有文件前先 `dumpsys package | grep appId` 确认）；`run-as` 的 `--user` 参数要放在包名后（`run-as com.wechatai.app --user 999`）；App 进程读不了 `/data/local/tmp`（SELinux），给 App 送夹具要走 root 拷进私有目录并 chown 对应 uid；`connectedDebugAndroidTest` 期间 App 被卸载会导致 `/sdcard/Android/data/<pkg>` 下 root 建的文件 App 读不了（FUSE）。
 - **当前设备状态（2026-12-04 验证完成，含真实账号验证 PASS）**：用户已重填 user999 的语言模型（DeepSeek `deepseek-flash`）与视觉配置（双开）；ASR 仍为空（可接受，真机 ASR 本就受 P1-N1 限制走占位）。**token 不匹配已修复**：数据清空后 App 重新生成了 bridge token，与插件 config.prop 里的旧 token 不一致 → 插件持续 401；已用 root 把 App 新 token 写回插件 config.prop（脚本比对通过，未回显），重启分身微信后插件 **v1.4.3 加载成功 + 「已从 App 同步配置」**。桥接 18766 LISTEN、`/v1/ping` = ok/ready。**合成事件端到端 PASS**：文本（真实 DeepSeek 1113ms，人格正常）；图片（视觉 API 真实调用 1 次 2755ms/751 tokens，媒体缓存成功，主模型回复正确描述图片内容，端到端 3.8s）。**真实账号验证 PASS（用户确认，2026-12-04）**：主账号→分身「渚」真实微信消息全链路（插件采集→桥接→模型→sendText）验证通过。`plugin_last_seen_at=0` 是 App 重启清零内存态 + 微信后台心跳 tick 未轮到，插件→App 通道已由「配置同步成功」证实。验证结束后设备已从 adb 断开。
 - **本轮踩坑补充**：① ColorOS 会冻结分身 App（`do_freezer_trap`→端口消失），force-stop + `am start` 拉前台即恢复；② `adb exec-out run-as cat` 取二进制会被截断（4714B→85B），要 su 拷到 /sdcard 再 pull；③ 分身 App 数据清空后 cache/media 目录整个消失，属预期；④ App 的 settings XML 里 token 是 `&quot;` 转义形态，设备端 grep 要用 `&quot;token&quot;:&quot;` 模式。
+
+---
+
+### 7. 12-04 审查遗留修复（离线工作区）
+
+以 `c1af236` 为基线处理 12-03 审查的未修复事项。四项 P1-N 已由前批修复，P1-R1 由用户排除。
+
+- 桥接按规范会话身份串行准入，再去重、限频和解析媒体。接入有总读取期限、有限队列，模型和维护请求各有处理池，停机关闭活动及排队连接。事件自接受连接起最多 150 秒。
+- 历史按正消息 ID 和当前落库事件标识匹配。缺 ID 的比较考虑发送者、角色、文本和时间。旧库在截窗、裁剪和取最后消息时间之前统一秒/毫秒，DB 仍为 v2。
+- 媒体和视觉描述按完整内容 SHA-256 标识，新媒体原子发布。视觉统计区分缓存命中和 API 尝试。表情下载逐跳验证域名与公网地址，连接已校验的地址并校验 HTTPS 证书。语音控制原始 MP3 和事件体积，转写只进入当前用户消息。
+- 巩固每个会话同时只运行一项，结果事务提交。关闭写入、删除联系人和清空数据会作废相关在途结果。提示词预算覆盖系统正文、当前消息、历史和工具结果。
+- 记忆巩固、反思、联系人清理和权限开关使用统一入口。手动巩固按结果提示完成、取消、跳过或失败。SQLite 和内存实现统一清理键语义，原生 SQLite 验证了精确删除行数。
+- 桥接鉴权在读取正文前执行，敏感调试操作强制鉴权。遗留 `WakeService` 收为非导出，保留插件广播入口并限制唤醒频率。后续真机验收补修本机 Host 校验，允许 ADB 转发使用与设备不同的端口，继续拒绝非回环主机名。
+- ASR、文本和视觉调用共用事件剩余时间预算和各自响应体积边界。ASR 限制 multipart、禁止自动重定向并关闭连接。模型及插件错误日志收口到分类或状态，语音转写正文只供当前用户消息使用。备份规则补排除设置备份文件和 SQLite WAL、SHM、journal；真实 OEM 迁移仍待验证。
+- 插件源码 1.4.4 继续使用一个消息 worker，队列最多 64 条，排队满 60 秒丢弃。媒体标识与 XML 属性严格校验，微信目录只依据当前宿主 Context。真实 CDN 和 ColorOS 验收见 §0.0-8，后续真实语音归属见 §0.0-10/11。
+- `tools/e2e_test.py` 要求显式指定隔离用户、设备与端口，拒绝已有用户数据，使用独立 ADB 映射。离线验证及边界见 `docs/06-testing.md` §18.10。
+
+### 8. 12-05 审查遗留修复真机回归
+
+- 同签名覆盖安装 App 1.8.1 和分身测试 APK。安装前后两套 Android 用户的 App 设置、桥接令牌、插件配置摘要及原数据库状态一致。分身插件 1.4.4 的九个文件均与源码一致，机主插件仍为 1.4.3。分身插件在运行时同步并写回了配置文件，地址、端口、令牌和 16 项下发设置经复核一致。
+- 当时 App JVM 343 项通过，插件仿真 134 项通过，分身 Android 整套回归 16 项通过、1 项缺样本跳过。后续补做语音专项测试，9 项全部通过，含此前缺样本项，见 §0.0-10。合成文本和图片走已配置的真实模型，重复投递被跳过，重复图片复用视觉缓存。手机本地 TCP 测试确认截断请求返回 400，业务路由未执行。
+- 分身插件在 12:39 成功同步配置，配置复核通过。手机本地独立探针确认，切回微信后 ColorOS 冻结 App，桥接停止响应，发出测试广播后仍然冻结。将同一 App 进程带回前台可恢复。电脑端同期存在 ADB 超时，用户确认线缆未断开。P1-R1 保持排除。详见 `docs/06-testing.md` §18.11。
+- 12-05 晚间用户在两个分身界面同时可见时完成真实文本、表情、图片和语音收发，四条均收到自动回复。表情和图片的视觉识别成功，语音按未启用 ASR 路径回复。用户将系统列表唯一显示的 WeChatAI 设为「完全允许后台行为」后，补测分身微信全屏时的真实自动回复，确认通过且体感基本无等待。该项是否覆盖分身尚未核实。同晚 Windows 两种 USB 后端均曾复现在线但数据交换停滞，后续 42 次探测通过，既往故障根因仍待定位。详见 `docs/06-testing.md` §18.12。
+
+### 9. 接续范围与保留现场
+
+- 继续前在同一工作区用 `git status --short --branch`、`git diff`、`git diff --cached` 和 `git ls-files --others --exclude-standard` 核对现场。逐项清单与下一批任务见 §0.0-13，保留现有未提交及未跟踪改动。
+- 语音探针只记录字段是否存在、长度和匹配结论。无法证明精确归属时使用 `[语音]` 占位，禁止按近期文件猜测。既有授权只覆盖已验收的专用录音。任何新样本发往 ASR 服务，并将转写交给主模型之前，先征得用户同意。
+- 设备侧优先使用分身 user 999。应用及插件真机试验保留用户数据，不在现有设备执行 `connectedDebugAndroidTest`、卸载 App 或清空数据。Android 测试仅覆盖安装匹配签名的测试 APK，使用 `am instrument --user 999` 和隔离夹具。需要录音、发送测试消息或更改手机界面设置时，直接请用户操作。
+- P1-R1 继续排除，C2 和 release 打包暂缓。真实 ASR 单样本和自动回复闭环已验收。最新账号切换护栏的真机验证、连续语音与 ASR 失败的真机专项验收、独立目标上的 OEM 迁移和历史 ADB 超时根因仍待验证。历史 ADB 证据见 `docs/06-testing.md` §18.11/12 和本机 `.gradle/review-user/`。
+
+### 10. 12-05 分身语音精确归属
+
+- 真机 user 999 使用主账号发来的一条专用语音。WAuxiliary 在收信回调和长按同一消息的回调中均提供 26 字符的 `getImgPath()`，以同一正消息 ID 核对两次结果。该标识在当前微信进程唯一打开的消息库所在账号下精确命中同一份 2,775 字节语音，音频文件头有效。同一系统用户的其他账号目录没有该精确候选。`getVoiceMsg()` 未暴露，消息正文和消息来源中均未发现 `bufid`。
+- 工作区插件接入该字段。单 worker 检查入队时的登录账号、活动消息库归属、标识一致性和精确文件唯一性。缺失、冲突、归属不明或转码失败时继续使用 `[语音]`。该阶段插件 JVM 仿真 **140 通过、0 失败**。单样本由独立探针验证，随后在 §0.0-11 部署常驻插件。
+- 本机证据在 `.gradle/review-user/voice-ownership-999/`。`device-match.log` 仅含字段是否存在、长度及匹配结论，`plugin-harness-updated.log` 为改动后插件仿真结果。转写单独验收，详见 `docs/06-testing.md` §18.13。P1-R1 仍排除，release 暂缓。
+- 分身 `VoiceWavInstrumentedTest` 使用同一条录音转出的 MP3，**9 项通过、0 跳过**。用户保存服务配置并关闭自动转写后，按授权用配置的 ASR 服务对同一录音执行一次真实转写，返回内容与预期测试短语一致。匹配签名的原测试 APK 已恢复，App 包与安装前一致，临时探针及音频缓存已清理。ASR 服务配置保留，自动转写保持关闭。证据为 `asr-single-sample.log` 和 `asr-cleanup.log`。
+
+### 11. 12-05 分身真实语音自动回复闭环
+
+- 备份分身 user 999 常驻插件的九个文件，只覆盖与工作区有差异的入口和 `Service.java`，复核九个文件均与工作区一致。配置文件和 App 设置在覆盖前后相同。分身 WAuxiliary 加载 `20261205-voice-owner` 并成功同步。机主插件代码保留原版本。
+- 验收前发现机主插件已停用，机主 App 的自动回复仍开启。用户暂停机主 App，复核机主 App 暂停、插件停用后才开始测试。使用分身白名单内的主账号发送一条专用语音。分身记录一条语音事件、一次精确匹配、一次成功 ASR 和一段发送，用户确认原会话只收到一条预期数字回复。ASR 耗时 1,077 ms，App 回复耗时 1,805 ms，插件桥接耗时 1,828 ms。未记录转写正文。
+- 分身更新版插件保留，验收后自动 ASR 已关闭，服务配置保留。机主 App 保持暂停，机主插件保持停用。本轮插件仿真 **140 项通过、0 失败**，覆盖归属不明、缺失、冲突和账号间歧义的占位回退。真机闭环未发现转写、桥接或发送失败。P1-R1 继续排除，release 暂缓。
+- 证据及可恢复的分身原插件在 `.gradle/review-user/voice-auto-reply-999/`。`deployment.log` 记录覆盖核对，`device-closed-loop.json` 记录脱敏的阶段计数、长度和耗时，`final-state.json` 记录用户确认与开关状态，原文件备份在 `plugin-before/`。详见 `docs/06-testing.md` §18.14。
+
+### 12. 12-05 App 审查改动分批提交
+
+- `5e7e80d` 桥接、鉴权和唤醒入口。独立提交快照 App JVM 328 项通过，包含鉴权 9 项和 HTTP 桥接 15 项。
+- `c6235a1` 媒体缓存、CDN 下载与 ASR/模型 HTTP 传输。独立提交快照 App JVM 335 项通过，Android 测试 APK 构建成功。
+- `85f5aa8` 事件准入、历史一致性及记忆写入。累计快照 App JVM 343 项通过，Android 测试 APK 构建成功。完整工作区的插件仿真复跑 143 项通过。本轮无测试失败或跳过，未在设备运行 Android 用例。
+- 验收记录见 `docs/06-testing.md` §18.16。日志和结构化计数见 `.gradle/review-user/split/`。插件传输与队列、备份规则、E2E 工具及相关文档仍留在工作区。本轮未操作设备。继续排除 P1-R1，release 暂缓。
+
+### 13. 12-05 新对话接续快照
+
+交接时 `master` 的 HEAD 为 `85f5aa8`，暂存区为空。用 `git status --short --branch`、`git diff`、`git diff --cached` 和 `git ls-files --others --exclude-standard` 核对了工作区，共 18 个已跟踪文件修改和 1 个未跟踪文件，详见下表。本节记录改动及其验收状态，未提交内容继续保存在同一工作区。
+
+| 已提交批次 | 进度与证据 |
+| --- | --- |
+| `92a0ab3` 微信语音的当前账号归属 | 分身已实测 `getImgPath()` 精确绑定、单样本 ASR 和真实自动回复。额外的转码期间账号切换护栏仅经离线仿真。语音专用提交快照插件仿真 123 项通过。见 §0.0-10/11 和 `docs/06-testing.md` §18.13–18.15 |
+| `5e7e80d` 桥接、鉴权、请求资源与唤醒入口 | 独立 App JVM 328 项通过，其中鉴权 9 项、HTTP 桥接 15 项 |
+| `c6235a1` 媒体缓存、CDN 下载及 ASR／模型传输 | 独立 App JVM 335 项通过，debug Android 测试 APK 构建成功 |
+| `85f5aa8` 事件准入、历史一致性与记忆写入 | 累计独立 App JVM 343 项通过，0 失败、0 跳过。debug Android 测试 APK 构建成功。App 三批记录见 `docs/06-testing.md` §18.16，证据在 `.gradle/review-user/split/` |
+
+| 工作区剩余范围 | 文件及改动 |
+| --- | --- |
+| 插件源码与元数据（5 个已跟踪） | `plugin/WeChatAI/info.prop`、`plugin/WeChatAI/main.java`、`plugin/WeChatAI/src/Bridge.java`、`plugin/WeChatAI/src/Http.java`、`plugin/WeChatAI/src/Service.java`。包括 1.4.4 元数据、历史可选 `msg_id`、2 MiB UTF-8 事件上限与去附件降级、HTTP 读取总期限、有界队列和过期、停用后的发送守卫、唤醒线程去重、宿主媒体路径与 XML 校验、转码上限和临时文件清理。`main.java` 剩余差异为文件末尾换行 |
+| 插件仿真（3 个已跟踪及 1 个未跟踪） | `test/plugin-harness/run.sh`、`test/plugin-harness/src/harness/Harness.java`、`test/plugin-harness/src/harness/MockHost.java`，以及未跟踪的 `test/plugin-harness/src/android/content/Intent.java`。新增配置令牌输入、分身路径夹具、队列／停用／唤醒与事件字节预算断言。完整工作区仿真 143 项通过，见 `.gradle/review-user/split/plugin-harness.log` |
+| 备份排除（3 个已跟踪） | `app/src/main/AndroidManifest.xml` 的备份说明和 `app/src/main/res/xml/backup_rules.xml`、`app/src/main/res/xml/data_extraction_rules.xml`。补排除设置备份文件与数据库 WAL、SHM、journal。实际 OEM 迁移须用独立设备或测试环境 |
+| 隔离 E2E 工具（2 个已跟踪） | `tools/e2e_test.py`、`tools/mock_llm.py`。显式选择设备、独立用户和双侧端口，拒绝已有资料，独占 ADB 映射，mock 绑定回环且请求日志落临时目录。现有机主和常用分身均不用于脚本清空或整体替换设置 |
+| 文档（5 个已跟踪） | `HANDOVER_NEXT.md`、`docs/02-bridge-protocol.md`、`docs/03-installation.md`、`docs/06-testing.md`、`docs/07-limitations.md`。包括协议字段及体积口径、安装说明、历史设备验收和限制。协议和版本说明应随对应插件、备份或 E2E 提交核对 |
+
+1. 优先以 `85f5aa8` 为 App 基线，在独立快照上整理插件源码、仿真桩和对应协议文档。核对事件字节上限、读超时与发送次数、队列满／过期、停用后在途回复，以及超限语音仍发送 `[语音]` 占位。通过后单独提交插件批次。
+2. 按依赖分别整理备份规则和隔离 E2E。先跑离线检查。实际迁移和 E2E 另用不含现有资料的测试环境。
+3. 仅在用户明确计划日常启用 ASR 时，安排分身部署与连续两条真实语音、一次 ASR 失败占位的验收。分身 ASR 和机主自动回复沿用最近一次验收后的关闭状态。P1-R1 继续排除，C2 和 release 打包暂缓。
+
+
+### 14. 12-06 插件桥接批次离线验证及提交
+
+- `6f44ccb` 单独提交 WAuxiliary 插件 1.4.4、JVM 仿真、Intent 桩及桥接协议。用 `85f5aa8` 导出独立快照。测试夹具移除后，快照内全部 103 个 App 已跟踪文件与该基线的导出内容一致。App JVM **343 项通过**、插件仿真 **150 项通过**、插件到已提交 App HTTP 服务与 JSON 编解码器的回环夹具 **1 项通过**。
+- 回环测试覆盖恰好 2,097,152 个 UTF-8 字节、插件拒绝多 1 字节的 POST、1,600,000 字符语音附件、去附件后 App 仍解析出 `[语音]`、语音时长和可选历史消息 ID。仿真覆盖慢速分块响应的读取总期限、POST 次数、回复分段上限、本地队列 64 项和等待满 60 秒丢弃、超限或归属不明时发送语音占位。
+- 初跑 143 项通过。新增用例复现了关闭后立即开启会让旧回复继续发送。修复后，停用会作废旧队列和等待中的发送，重新启用后接受新事件。已交给微信宿主的文字无法撤回，后续媒体仍会被取消。
+- 本轮全程离线，无真机接入、部署、Android instrumented 测试或 E2E。分身 ASR 关闭、机主 App 暂停和机主插件停用沿用上次确认状态。证据见 `.gradle/review-user/plugin-20261206/` 及 `docs/06-testing.md` §18.17。
+- 下一批按依赖先做备份排除的离线回归，再整理隔离 E2E；OEM 迁移与设备 E2E 使用独立目标。语音真机后续沿用 §0.0-13 第 3 项。P1-R1 继续排除，C2 和 release 打包暂缓。
+
+
+### 15. 12-06 备份排除及隔离 E2E 分批提交
+
+- `c92c029` 补齐设置 `.bak` 与 SQLite WAL、SHM、journal 的备份排除。App JVM 343 项通过（含备份规则 7 项），debug APK 构建通过，AAPT2 确认旧版规则、云备份、设备迁移各有 9 项排除。临时去掉迁移段的 WAL 排除后，对应用例按预期失败，测试后恢复。
+- `c41e687` 加固隔离 E2E。目标须为无微信、预装 debug App 的独立 Android 用户。脚本在写入前核对配置、空库和令牌鉴权，使用不覆盖现有条目的 ADB 映射，mock 就绪后才分配反向端口。主机回归 14 项通过，含真实本机 mock 的绑定冲突和失败清理。
+- 首次备份快照构建漏带 APK 需要的插件目录，打包版本守护用例失败。补齐 `6f44ccb` 的已提交插件文件后全绿。备份离线验证只证明 APK 中的规则与路径，尚未核实 OEM 传输和还原实际数据。E2E 离线验证只覆盖主机控制流与本机 mock，设备业务流程未运行。
+- 本轮无设备操作。两批证据见 `.gradle/review-user/backup-e2e-20261206/`，复跑口径见 `docs/06-testing.md` §18.18–18.19。下一步需独立 Android 设备或支持次用户的模拟器运行 E2E。OEM 备份迁移另需具备可核验备份与还原数据的测试目标。现有手机的机主及分身继续执行已有保护约束。
+
+
+### 16. 12-06 离线收尾与版本核对
+
+- 将 14 项隔离 E2E 主机回归纳入 `test/e2e-host/`。在仓库根目录执行 `python -m unittest discover -s test/e2e-host -v`。ADB 和 App HTTP 使用模拟，另以真实本机回环 mock 验证就绪和端口独占。移除鉴权守卫及反向映射清理的两份临时副本均触发对应测试失败。
+- 离线重算 `dist/` 四个历史产物的 SHA-256，并确认 App 1.8.1 APK 的内置插件和 1.4.3 ZIP 的 9 个文件逐字节一致。安装说明分别记录源码、历史产物及最后一次真机部署。未重新打包或接入设备。
+- 证据见 `.gradle/review-user/offline-closeout-20261206/`，运行说明见 `docs/06-testing.md` §18.20。设备 E2E 和 OEM 备份还原等待独立环境。可用前继续采用离线回归。P1-R1、C2 和 release 继续暂缓。
 
 ---
 
@@ -137,7 +236,7 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 
 **应用分身（多用户 user 999）部署（2026-11-29，插件 1.4.2）**：App 与插件已在 ColorOS MultiApp 的 **user 999** 独立跑通并真机验证。三处关键改动与结论：
 1. **回环端口在 user 间共享**（同一网络命名空间）——两实例必须用不同端口，否则后启动者抢占。现约定 **user0=18765 / user999=18766**，实测两者可同时 LISTEN。
-2. **插件去硬编码**：原 4 处 `/data/data/com.tencent.mm/MicroMsg` 在分身下必然 `Permission denied`（分身微信数据在 `/data/user/999/...`）。新增 `wcaiMicroMsgRoot()` 按 `hostContext.getFilesDir()` 父目录动态解析（回退 mock 属性/候选探测）。
+2. **插件去硬编码**：原 4 处 `/data/data/com.tencent.mm/MicroMsg` 在分身下必然 `Permission denied`（分身微信数据在 `/data/user/999/...`）。新增 `wcaiMicroMsgRoot()` 按 `hostContext.getFilesDir()` 父目录动态解析（无 Context 时仅测试夹具可注入根目录）。
 3. **修掉一个真机 P1 回归**：ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` 与 `wcaiResolveImageFileOnce`，引用未定义变量 `bufid`；**BeanShell 的 `EvaluationError` 不被脚本层 `catch(Throwable)` 捕获**，会让真机图片消息整条不回复。harness 因 JVM 上目录不存在（`listFiles()` 返回 null、循环体不执行）而长期漏检。已修，并新增 2 项 harness 护栏（含变异测试验证有效）。
 4. **分身 WAuxiliary 必须手工开双开关**：总开关打开后需先重启分身微信，单项开关才可用；两者都开 + 重启后 `plugin.log` 才出现 `v1.4.2 已加载 · 桥接 127.0.0.1:18766`。
 5. **分身侧白名单语义**：比对的是**消息 sender**，应填「给分身发消息的人」（主账号 `wxid_43xuohs6jj0t22`），填成分身自己（`wxid_lj6mn43zqmhi29`）则真机等于不工作。
@@ -149,23 +248,15 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 2. **`mergeHistory` 当前消息去重不可靠**：原实现 `removeAll{...out.indexOf(it) > out.size-3}` 在遍历中改集合且条件脆弱；主流程「先落库再读 recentMessages」使 stored 必含当前消息，插件 `getMsgId()==0` 时也会漏排 → 当前消息同时进 history 与末尾，模型看到重复一轮。改为 `isCurrentMessage`（优先 msgId 判等，退化到「同文本+<2s」），对 stored 与 pluginHistory 双源过滤，排序用归一化时间。
 单测 **315/315**（+8）；变异测试确认新用例非空转（删除过滤后 2 项 FAIL）。真机 App 1.8.1 复测：干净会话「你好」不再误判，同会话二次「你好」仍正常（真实 DeepSeek 1107ms / 964ms）。详见 `docs/06-testing.md` §18.9。
 
-**版本**：App **1.8.1**（versionCode 31，debug，minSdk 26 / targetSdk 34；**语音 ASR（1.8.0）+ 按钮宽度对齐（1.7.12）+「启用视觉」标准开关（1.7.11）+ 选项按钮排版修复（OptionButton 颜色化选中态 + effort FlowRow）** + Typography 固定颜色清理 + Snackbar 白底黑字修复 + 视觉模型配置 UI 改版 + 模型页改版 + 聚合元数据预填 + 思考参数自主配置 + 审查遗留补齐 + **2026-12-04 审查修复批次 1/2（media_path 信任边界 + 记忆范围固定 + VoiceWav 加固，见 §0.0-5/6）**，协议/DB schema 未变）/ 插件 **1.4.3**（构建标记 `p32-prune`、`build 20261203a`；语音 ASR + 多用户 MicroMsg 根目录动态解析 + **P1-N1 语音只按 bufid 精确定位（删除全局最近文件回退）**；协议 voice_b64/voice_ms 仍为可选字段）/ 桥接协议 **v1**（Phase B/C1/C3 新增字段全部可选，C4 系列与语音 ASR 新增字段均向后兼容；**media_path 字段 App 已不再采信桥接来源值**）。
+**12-04 历史交付版本**：App **1.8.1**（versionCode 31，debug，minSdk 26 / targetSdk 34；**语音 ASR（1.8.0）+ 按钮宽度对齐（1.7.12）+「启用视觉」标准开关（1.7.11）+ 选项按钮排版修复（OptionButton 颜色化选中态 + effort FlowRow）** + Typography 固定颜色清理 + Snackbar 白底黑字修复 + 视觉模型配置 UI 改版 + 模型页改版 + 聚合元数据预填 + 思考参数自主配置 + 审查遗留补齐 + **2026-12-04 审查修复批次 1/2（media_path 信任边界 + 记忆范围固定 + VoiceWav 加固，见 §0.0-5/6）**，协议/DB schema 未变）/ 插件 **1.4.3**（构建标记 `p32-prune`、`build 20261203a`；语音 ASR + 多用户 MicroMsg 根目录动态解析 + **P1-N1 语音只按 bufid 精确定位（删除全局最近文件回退）**；协议 voice_b64/voice_ms 仍为可选字段）/ 桥接协议 **v1**（Phase B/C1/C3 新增字段全部可选，C4 系列与语音 ASR 新增字段均向后兼容；**media_path 字段 App 已不再采信桥接来源值**）。
 
-### 0.1 交接速览（新会话先看这一节）
+### 0.1 交接速览
 
-- **交付状态**：Phase A / B（图片传输+视觉）/ C1（表情包语义）/ C3（AI 主动重发媒体）/ C4.1（视觉描述缓存）/ C4.3（成本/延迟统计）/ C4.2（媒体落库 DB v2）/ C4.4（历史媒体重识别）全部完成并真机验证；模型页改版（App 1.7.6）、视觉 UI 改版（1.7.7）、排版/开关/宽度修复（1.7.10~1.7.12）、语音 ASR（1.8.0 + 插件 1.4.0/1.4.1）均已交付；**2026-12-03 代码审查（`reports/code-review-20261203.md`）的 P1 修复已交付并真机验证（App 1.8.1 + 插件 1.4.3，见 §0.0-5/6：P1-N1/N2/N3/N4 完成，P1-R1 用户决定不做）**；C2（wxgf 原图解码）保持暂停；sha256 见 §3；自动化基线 **App 单测 322/322 + 插件 harness 113/113 + VoiceWav instrumented 9/9（真机）**；dist：App 1.8.1（当前，**注意 12-04 后重构建的 APK 未重打包进 dist，dist 内 1.8.1 zip 仍是 11-29 构建，不含审查修复**）/ 1.7.12（上一交付）/ **插件 1.4.3（当前）+ 1.4.2（保留）**。
-- **下一阶段任务（按优先级，用户已确认）**：
-  1. **语音 ASR 恢复（bufid 探针）**：真机语音 content 无 XML → bufid 拿不到 → ASR 走占位（P1-N1 修复的预期副作用）。下个对话写探针（收到语音时 dump `msgInfoBean` 方法/返回值到 plugin.log），确认 WA 是否有语音访问器（类比 `getImageMsg()`）；有则接入精确归属恢复 ASR，无则评估「当前账号目录+短窗口+唯一文件」收紧回退。**禁止恢复全局最近文件回退**。详见 §0.0-5 第 1 条。
-  2. **审查报告 P2 修复**（`reports/code-review-20261203.md` §3，9 项）：建议优先 P2-7（桥接异常连接可耗尽 4 worker 池）、P2-8（隐私删除不覆盖在途巩固）、P2-1（有 ID 近邻消息误删）、P2-9（ASR 转写进系统提示词与日志）。P3 6 项随后。
-  3. **VoiceWav instrumented 测试常态化**：本轮已建 `VoiceWavInstrumentedTest`（真机 9/9），跑法 = `assembleDebugAndroidTest` + `adb install` + `am instrument`（**严禁 `connectedDebugAndroidTest`，会卸载 App 清数据**，见 §0.0-6 事故）。真实语音夹具在设备 App filesDir（测完已删，需重测时重新推送）。
-  4. 其余方向 = 文件文本提取（§7.2 第 4 条）；C2 需先设计「原图回补」机制否则保持暂停；**release 打包暂缓（用户明确）**。
-- **设备与环境现状（2026-12-04 实测，验证结束后设备已断开 adb）**：**两个 user 都已装 App 1.8.1（含审查修复代码）+ 插件 1.4.3**：
-  - **user0（主账号 wxid_43xuohs6jj0t22）**：桥接 `18765`；App 数据被事故清空后**未重新配置**（provider Key 空、setupCompleted=false）、插件 `wcai_enabled=false` → 主账号**不回复**，与既往「双重关闭」要求一致；如需恢复主账号功能需重填配置。
-  - **user999（分身「渚」wxid_lj6mn43zqmhi29）**：桥接 `18766`，**已完全恢复并真机验证 PASS**（合成事件文本+视觉、真实账号消息全链路，用户确认）。语言模型 DeepSeek `deepseek-flash`（Key 已重填）、视觉双开（Key 已重填）、**ASR 未配置**（数据清空后未重填；即使配置，真机语音也按 P1-N1 走占位）、modelProfiles 1 条、`triggers` = whitelist [`wxid_43xuohs6jj0t22`]（root 写回）、config.prop token 已与 App 新 token 同步。`basePersona` 为空。会话历史/记忆 DB 为清空后新建（旧历史已丢失）。
-  - **⚠️ 事故教训（不可重犯，2026-12-04）**：① `connectedDebugAndroidTest` 跑完自动卸载 App → 两侧数据全清、API Key 永久丢失（详见 §0.0-6）；② `/v1/debug/settings` 是**整体替换语义**，回写取值源必须用 `run-as` 读 shared_prefs **原始 XML**，绝不能用 `/v1/debug/state` 的掩码输出；③ Python 处理设备 XML 用 `sys.stdin.buffer`/`open(...,'rb')` 显式 UTF-8 解码（`python -I` 忽略 `PYTHONIOENCODING`，GBK 会写花中文）；④ root 直改 App 私有文件后必须把属主改回对应 uid（**uid 随重装会变，先 `dumpsys package com.wechatai.app | grep appId` 确认**；2026-12-04 时 user0/user999 均 `_a291`）**并且** `rm -f wechatai.db-wal/-shm`；⑤ App 数据清空会重新生成 bridge token → 插件 config.prop 旧 token 持续 401，修复 = root 把 App XML 里 `&quot;token&quot;:&quot;...&quot;` 新值写回插件 config.prop 后重启微信。
-  - **强制停止/冻结 App 后桥接可能不自动拉起**（ColorOS 冻结进程 `do_freezer_trap` → 端口消失）：恢复 = `am force-stop` 后重新 `am start --user <id>` 拉前台。`adb exec-out run-as cat` 取二进制会截断（要 su 拷 /sdcard 再 pull）。插件 trace 默认关闭；PC 上的 Mock/端口映射随会话结束已清理，新会话需自行 `adb forward`。
-- **红线**：① 已交付的 B1/B2/C1/C3/C4.1/C4.3/C4.2/C4.4 不重做；② 插件禁止调 WA `downloadImg`、禁止新增线程/定时器，改插件必须升 version+改 main.java+重推+重启微信（语音 ASR 起插件 1.4.x，voice_b64/voice_ms 为可选字段）；③ `Http.java` 大响应分块读取不得回退逐字符读；④ 协议新增字段必须可选、protocol 保持 1、文本链路不回归（C4 系列未新增协议字段）；⑤ 任何 Key/token 不落仓库/文档/日志/截图/提交；⑥ C4 缓存/DB 约束：只缓存成功且非空描述、失败不缓存、换 provider/model/BaseURL 必须失效、统计只放内存；DB 当前为 **v2**（v1→v2 只 ADD COLUMN，禁止破坏性回退；`onDowngrade` 保留数据）；媒体**字节不落库**（messages 只存 msg_type/media_path/media_md5）。
-- **第一小时建议顺序**：读本文 → `git status` / 基线 **322/113** → 恢复环境（adb forward + 取 token + `/v1/ping`；**注意现在有两套实例：18765=user0、18766=user999**）→ 输出「阅读清单+计划+风险」等用户确认 → 按 §7.2 或用户指定任务推进。
+- `master` 当前 App 批次至 `85f5aa8`，尚未提交的完整清单见 §0.0-13。下一批先做插件传输与队列，直接使用 §9.1 提示词。
+- 版本保持协议 v1、DB v2。App 343 项 JVM、插件仿真 143 项通过。既有 APK 与 ZIP 的交付记录见 §3。
+- 最近一次真机复核中，机主 user 0 的桥接端口为 18765，App 自动回复暂停，插件停用。分身 user 999 的端口为 18766，插件为 1.4.4 `20261205-voice-owner`，ASR 服务配置保留且自动转写关闭。历史事故和兼容性说明见 §0.0-6、§0.0-8，当前设备约束见 §0.0-9。
+- 保留 `config.prop`、App 设置、DB 和微信数据。`/v1/debug/settings` 整体替换设置，只用于隔离环境。凭据不写入仓库、文档、日志、截图或提交。媒体字节保存在 App 私有缓存，数据库只记媒体元信息。
+- 语音以消息标识和账号目录进行精确归属，没有可靠关联时保留 `[语音]`。图片继续使用现有宿主缓存解析，调试剩余插件改动时保持单个消息 worker。
 
 ---
 
@@ -181,7 +272,7 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 | `app/` | Android App（Kotlin/Compose） | 必读关键文件见下 |
 | `app/src/main/java/com/wechatai/app/core/media/` | **Phase B/C1/C3/C4**：图片缓存/解析/视觉描述 + `MediaFetcher`（表情包 URL 下载/SSRF 白名单）+ `LastMedia`（最近媒体指针/重发）+ `VisionDescCache`（C4.1 描述缓存） | 改图片/表情包/重发/视觉链路时必读 |
 | `plugin/WeChatAI/` | WAuxiliary 插件（BeanShell：main.java + src/*.java） | 必读 |
-| `test/plugin-harness/` | 插件 JVM 仿真测试（BeanShell + MockHost，**82 断言**） | 改插件时读 |
+| `test/plugin-harness/` | 插件 JVM 仿真测试（BeanShell + MockHost，完整工作区 **143 项通过**） | 改插件时读 |
 | `tools/` | 构建/部署/测试脚本、Mock LLM（含视觉模式） | 用到时读 |
 | `docs/` | 01 架构、02 桥接协议、03 安装、04 记忆人格、05 工具安全、06 测试、07 限制 | 选读（细节权威文档） |
 | `dist/` | 交付物：App 1.8.1 APK（12-04 重构建）+ 插件 1.4.3 zip（保留上一交付 1.7.12 / 1.4.2） | 发布时更新 |
@@ -205,7 +296,7 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 13. `app/src/main/java/com/wechatai/app/AppContainer.kt`（**mediaCache/mediaResolver(HttpMediaFetcher)/视觉 describer 注入、resolveMedia；C3：`rememberLastMedia`/`lastMedia` kv 持久化**）
 14. `app/src/main/java/com/wechatai/app/BridgeController.kt`（HTTP 路由/鉴权；**debug/logs、debug/state.media、debug/state.vision、debug/media/history、debug/media/reanalyze、apiKey/token 掩码**）
 15. `app/src/main/java/com/wechatai/app/core/llm/Llm.kt`（**多模态：LlmImage/LlmMessage.images，OpenAI/Anthropic/Gemini 序列化**）
-16. `app/src/main/java/com/wechatai/app/core/config/Config.kt`（**VisionConfig(enabled/consent/provider/maxTokens)** + AppSettings；**SettingsRedaction 掩码四个密钥字段**、KvRetention 清理契约见 §4.2）
+16. `app/src/main/java/com/wechatai/app/core/config/Config.kt`（**VisionConfig(enabled/consent/provider/maxTokens)** + AppSettings；**SettingsRedaction 掩码六组凭证**、KvRetention 清理契约见 §4.2）
 17. `app/src/main/java/com/wechatai/app/core/agent/Consolidator.kt`（L1 提取跳过纯占位消息）
 18. `app/src/main/java/com/wechatai/app/data/WeChatAiDb.kt`（SQLite schema **v2**（C4.2）：messages 含 msg_type/media_path/media_md5，onUpgrade v1→v2 只 ADD COLUMN、onDowngrade 保留数据；媒体字节不落库，仅 `kv` 存 `media_last_*`/`vision_desc_*`）
 19. `plugin/WeChatAI/main.java`（入口回调 + 构建注释行，配合版本强制重编译；当前 build 20261203a）
@@ -348,7 +439,7 @@ App(com.wechatai.app, FGS 常驻)
 - adb 已加入 PATH；目标设备序列号 `8d70e509`（USB；**设备有锁屏密码，真机操作前确认已解锁**）
 - 目标机：OnePlus PJZ110 / Android 17 (SDK 37) / KernelSU + Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7.r1499.4dcd678
 - App 包名：`com.wechatai.app`；**App 1.8.1（versionCode 31，targetSdk 34，minSdk 26，debug；DB v2）**；**同时装在 user0 与 user999**
-- 插件目录：user0 = `/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`、user999 = `/storage/emulated/999/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`；**两个 user 设备上均已部署插件 1.4.3**（build 20261203a：语音只按 bufid 精确定位、删除全局最近文件回退 → **真机 ASR 暂时失效，见 §0.0-5**；分身已验证加载成功。**注意：整目录重推后 config.prop 会丢——推荐逐文件 push（info.prop/main.java/readme.md/src/*.java），不碰 config.prop；历史已踩坑**）
+- 最后一次真机记录见 §0.0-11。机主 user 0 使用 1.4.3，插件目录为 `/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`。分身 user 999 使用 1.4.4 `20261205-voice-owner`，目录为 `/storage/emulated/999/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`。分身自动 ASR 关闭，机主 App 暂停且插件停用。获批更新时先备份，逐文件覆盖并保留 `config.prop`。
 - 交付物与 sha256：
   - `dist/WeChatAI-App-1.8.1-debug.apk` = `545e8155dca447ebd57a0c093b4f142d1a39b67212c0bf2a6eb248d55f19c93b`（**当前交付，2026-12-04 重构建**：含审查修复批次 1/2 + androidTest；旧构建 `d5961b0c…` 为 11-29 版，不含审查修复，git 历史可回溯；versionCode 仍为 31，覆盖安装无需降级参数）
   - `dist/WeChatAI-App-1.7.12-debug.apk` = `8ad1ab951b7169995b6c4e3278e59ddf2b7961a4a1143ccf056ac0a191ab665b`（上一交付，保留）
@@ -397,7 +488,7 @@ curl -H "X-WCAI-Token: <TOKEN>" "http://127.0.0.1:18765/v1/debug/media/history?l
 curl -H "X-WCAI-Token: <TOKEN>" -H "Content-Type: application/json" -X POST \
   -d '{"limit":5,"force":false}' http://127.0.0.1:18765/v1/debug/media/reanalyze
 ```
-`/v1/debug/state` 对**四个**密钥字段掩码（`SettingsRedaction`：`provider.apiKey`、`vision.provider.apiKey`、`search.apiKey`、`bridge.token`）；debug 构建可写设置/清数据，仅限本机调试。
+`/v1/debug/state` 对主模型、视觉、搜索、桥接、模型配置库及 ASR 六组凭证做掩码。debug 改设置和清数据需要桥接令牌。
 
 外部 Mock LLM（PC 上；需要时启动）：
 ```bash
@@ -408,9 +499,12 @@ adb reverse tcp:19090 tcp:19090
 # C3：用户文本含「再发/重发/复读/再来一次/再来一张」时返回带 resend_last_media:true 的回复；
 # GET http://127.0.0.1:19090/__stats 可看 requests/tool_calls/consolidations/reflections/vision
 ```
-真机 E2E（需要 App 已安装、adb forward、mock）：
+隔离 Android E2E 需要无微信的独立次用户，且已安装 debug App、桥接已开启令牌鉴权。脚本写入测试设置并产生测试数据。现有机主和常用分身均禁止运行。脚本申请并清理本次 ADB 映射，启动本机回环 mock。参数示例中的端口应按测试环境替换。
+
 ```bash
-python tools/e2e_test.py     # 36 项有效断言（2026-11-28 App 1.6.1 真机复跑 **36/36**；1.7.0 未改桥接/引擎行为面，参数注入由单测+mock 日志验证；**e2e 整体替换 settings_json：会清掉 modelProfiles（用户配置！）并改写 triggers——跑前必须备份 shared_prefs 的 settings_json，跑完恢复后再调 triggers**；`tools/mock_llm.py` 已含 `GET /v1/models` 供「获取模型列表」联调）
+python tools/e2e_test.py --serial TEST_SERIAL --user 110 \
+  --device-bridge-port 18776 --host-bridge-port 28776 \
+  --device-llm-port 19091 --host-llm-port 29091
 ```
 
 日志：
@@ -463,19 +557,19 @@ python tools/e2e_test.py     # 36 项有效断言（2026-11-28 App 1.6.1 真机�
 
 - `BridgeJson.eventFromRoot` 解析 `message.*` 到 `ChatEvent`：`msgType`（text/image/emoji，非法回落 text）、`mediaPath`（可选）、媒体可选字段（空串→null；`image_b64` >1,600,000 字符 / `image_url` >4096 / md5/key >128 丢弃）；媒体消息若 `text` 为空用占位兜底。**`image_url` 语义随 `msgType` 变化（image=CDN key；emoji=可下载直链），解析层只透传、不下载。**
 - `BridgeJson.replyResponse`（C3 扩展）：`action=reply` 且 `reply.media` 非空时输出 `reply.media:[{kind,mime,md5,b64}]`（b64 不截断）；无媒体时**不输出**该字段，普通文本回复结构不变。
-- `MediaFetcher.kt`（C1 新增）：`fun interface MediaFetcher.fetch(url, maxBytes): ByteArray?` + `HttpMediaFetcher`。`MediaFetcher.isAllowedUrl` 做 **SSRF 白名单**：仅 http/https、URL ≤4096、host 以 `.qq.com`/`.qpic.cn`/`.weixin.qq.com`/`.wechat.com`/`.gtimg.cn`/`.tencent.com` 结尾（含前导点），拒绝 localhost、IPv4/IPv6 字面量、file/ftp 等协议与超长 URL。`HttpMediaFetcher`：connect **4s** / read **6s**、followRedirects、微信 UA、仅 2xx、分块读取 >`maxBytes` 放弃、任何异常返回 null；**非法 URL 直接返回 null，不发起网络请求**。
+- `MediaFetcher.kt`（C1 新增）：`fun interface MediaFetcher.fetch(url, maxBytes): ByteArray?` + `HttpMediaFetcher`。`MediaFetcher.isAllowedUrl` 做 **SSRF 白名单**：仅 http/https、URL ≤4096、host 以 `.qq.com`/`.qpic.cn`/`.weixin.qq.com`/`.wechat.com`/`.gtimg.cn`/`.tencent.com` 结尾（含前导点），拒绝 localhost、IPv4/IPv6 字面量、file/ftp 等协议与超长 URL。`HttpMediaFetcher`：connect **4s** / read **6s**、最多手动重定向一跳、逐跳校验并使用已确认的公网地址、微信 UA、仅 2xx、分块读取 >`maxBytes` 放弃、任何异常返回 null；**非法 URL 直接返回 null，不发起网络请求**。
 - `ImageMediaResolver.kt`（C1 扩展）：`image` 事件**只用 `image_b64`** → `storeBase64`（`image_url` 是 CDN key，绝不下载）；`emoji` 事件优先 `image_b64`，否则 `isAllowedUrl(image_url)` 通过后 `fetcher.fetch(url, MediaCache.MAX_BYTES)` → `cache.storeBytes(bytes, imageMd5 ?: eventId)`；任一步失败/异常返回 null。
 - `MediaCache.storeBytes`（C1 新增）：非空、≤`MAX_BYTES`（1,200,000）、魔数校验（JPEG/PNG/GIF/WEBP）、原子写 `.part`→rename、trim 40 文件/32MB；`storeBase64` 解码后委托 `storeBytes`（单一落盘路径）。
 - `LastMedia.kt`（C3 新增）：`data class CachedMedia(path, kind, mime, md5, at)` + `toJson/fromJson`（空白/非法 JSON/缺 path 返回 null，不抛异常）；只存指针元信息，**不含媒体字节**。
 - `AppContainer.resolveMedia`（在 `BridgeController.handleEventBody` 里、送 engine 之前）：`ImageMediaResolver` 处理 image/emoji → 更新 debug state `media.last_*` 并记日志：image 成功 INFO `图片缓存成功: path · N B · ext`、失败 WARN `图片缓存失败（回落占位）`；**emoji 成功 INFO `表情包缓存成功: path · N B · ext`、失败 WARN `表情包缓存失败（回落占位）`** → 用 `event.copy(mediaPath=...)` 交给引擎。**C3：成功时 `rememberLastMedia` 把 `CachedMedia` 写入 DB kv `media_last_<talker>`；`lastMedia(talker)` 供引擎读取（文件失效时返回 null）。**
-- `AgentEngine.handleEvent`：paused/configured/dedupe → 存 L0（占位文本，media_path 不落库）→ 检索 memory/summary/attitude → **`resolveImageDescription`**（C4.1/C4.3 扩展）：**image 或 emoji** + vision.isConfigured + mediaPath 非空 + describer 存在时，先查描述缓存（key=`image_md5` 或本地文件 SHA-256，provider/model/BaseURL 一致才命中）→ 命中直接复用（日志 `视觉描述缓存命中: <前100字>`，不调视觉 API）→ 未命中调视觉（`DetailedImageDescriber.describeDetailed` 返回 usage/耗时；旧 `ImageDescriber` 退化为计时+0 用量）→ 成功记 INFO `视觉识别成功: <前100字>`、写缓存、回调 `VisionOutcome(miss)`；失败/null 记 `视觉识别失败（回落占位）`、不写缓存、回调 `VisionOutcome(fail)` → **当前消息文本附带识别结果**（`event.text + "（图片内容：" + desc.take(800) + "）"`，emoji 即 `[表情包]（图片内容：…）`）→ `PromptBuilder.buildSystem` → LLM → 存回复。
+- `AgentEngine.handleEvent`：paused/configured/dedupe → 存 L0（占位文本及媒体元信息，DB v2）→ 检索 memory/summary/attitude → **`resolveImageDescription`**（C4.1/C4.3 扩展）：**image 或 emoji** + vision.isConfigured + mediaPath 非空 + describer 存在时，先查描述缓存（key=`image_md5` 或本地文件 SHA-256，provider/model/BaseURL 一致才命中）→ 命中直接复用（日志 `视觉描述缓存命中: <前100字>`，不调视觉 API）→ 未命中调视觉（`DetailedImageDescriber.describeDetailed` 返回 usage/耗时；旧 `ImageDescriber` 退化为计时+0 用量）→ 成功记 INFO `视觉识别成功: <前100字>`、写缓存、回调 `VisionOutcome(miss)`；失败/null 记 `视觉识别失败（回落占位）`、不写缓存、回调 `VisionOutcome(fail)` → **当前消息文本附带识别结果**（`event.text + "（图片内容：" + desc.take(800) + "）"`，emoji 即 `[表情包]（图片内容：…）`）→ `PromptBuilder.buildSystem` → LLM → 存回复。
 - **C3：`AgentEngine` 重发媒体**：构造提示词前 `lastMediaProvider(talker)` 取最近媒体，`hasCachedMedia` 传入 `PromptBuilder`；循环中 `ToolProtocol` 解析每次模型输出的 `resend_last_media`，命中记 `pendingResend=true`；最终回复前若未命中但用户文本含「再发/重发/复读/再来一次/再来一张」，`autoResend=true` 并记 `命中重发意图（模型未加标记，兜底附加媒体）` → `buildResendMedia` 校验 `isFile`、`0<size≤MAX_RESEND_BYTES=500_000`，读文件 Base64 成 `ReplyMedia(kind,mime=按扩展名,md5,b64)`（最多 1 项）；失败记 `重发媒体失败或缺失（忽略）`、文字照发。
 - `PromptBuilder` 四态：image+有描述 →「通过视觉模型看到了画面内容：<描述>」+「只能依据识别结果，不要编造」；image+无描述 → 原占位文案（看不到画面/不要编造/可请对方文字说明）；**emoji+有描述（C1）** →「对方刚发来一个微信表情包，你通过视觉模型看到了图案内容…可以在回应里体现含义/氛围，但只能依据识别结果、不要编造」+ 禁说「看不到/表情包是空的/没加载出来」+ 历史占位与本条无关；**emoji+无描述** → Phase A 占位文案（无法读取表情包画面与含义/禁止编造）。文本消息不插入媒体段。
 - **C3：`PromptContext.hasCachedMedia`** 为 true 时追加「## 重发媒体（可选；用户明确要求时必须执行）」段：说明本会话有最近缓存媒体、用户明确要求重发时**必须**在 reply JSON 输出 `"resend_last_media": true`（否则系统不会发图）、一次最多一张、用户没要求不得主动重发、历史重发过仍要响应再次要求，并给示例；无缓存媒体时该段完全不出现。
 - `Llm.kt`：`LlmImage(base64, mime)`、`LlmMessage(role, content, images=emptyList())`；**无图时请求体与改造前完全一致**（OpenAI content 仍是 String）；有图时 OpenAI `content:[{type:"text"},{type:"image_url",image_url:{url:"data:<mime>;base64,..."}}]`、Anthropic `{type:"image",source:{type:"base64",media_type,data}}`、Gemini `inline_data:{mime_type,data}`；Anthropic/Gemini 原有 role 合并逻辑保留并拼接 images。
 - `VisionConfig`（AppSettings.vision）：`enabled=false`、`consent=false`、`provider`、`maxTokens=900`（P3-9 已删除死字段 `timeoutMs`，视觉超时实际用 `provider.timeoutMs`）；`isConfigured() = enabled && consent && provider.isConfigured()`（双开关，隐私同意必须显式打开）。UI 在「模型」页视觉区（启用/同意/BaseURL/Key/模型/maxTokens/复用上方配置/DeepSeek Flash 预设/测试视觉-内联 PNG）。
 - `ImageDescriber.kt`：`fun interface ImageDescriber.describe(path, config): String?`（旧接口，测试 lambda 可直接用）；**C4.3 新增** `data class VisionDescResult(description, latencyMs, promptTokens, completionTokens)` + `interface DetailedImageDescriber : ImageDescriber { fun describeDetailed(...): VisionDescResult? }`，`LlmVisionDescriber` 实现 detailed（`describe` 委托），返回 `LlmResponse.usage` 与耗时。提示词/文件 >2MB/非图片/HTTP 错误/空文本 → null。**任何失败都回落占位**。
-- debug：`GET /v1/debug/logs?limit=` 返回内存日志；`/v1/debug/state` 含 `media{last_at,last_path,last_bytes,last_ok}`、**C4.3 `vision{requests,cache_hits,api_calls,failures,latency_ms_total,prompt_tokens,completion_tokens,last_at,last_latency_ms,cache_enabled}`**，并对**四个**密钥字段掩码（P1-1，`SettingsRedaction`）。
+- debug：`GET /v1/debug/logs?limit=` 返回内存日志；`/v1/debug/state` 含 `media{last_at,last_path,last_bytes,last_ok}`、**C4.3 `vision{requests,cache_hits,api_calls,failures,latency_ms_total,prompt_tokens,completion_tokens,last_at,last_latency_ms,cache_enabled}`**，并对六组凭证掩码（`SettingsRedaction`）。
 - `VisionDescCache.kt`（C4.1 新增）：`CachedVisionDesc(desc,providerType,providerBaseUrl,model,latencyMs,promptTokens,completionTokens,at)` + `VisionDescStore`（kv 抽象）+ `VisionDescCache`（key=`vision_desc_<content key>`；BaseURL 去尾斜杠；provider/model/BaseURL 不一致 miss；空描述不写；读写异常静默）。AppContainer 用 WeChatAiDb kv 实现 store，`EngineState` 累计 `VisionOutcome`。
 - `WeChatAiDb`：schema **v2**（C4.2），`onUpgrade` v1→v2 只执行 `DbMigrations.V1_TO_V2` 的 3 条 `ALTER TABLE messages ADD COLUMN`（msg_type/media_path/media_md5），`onDowngrade` 保留数据；`appendMessages/recentMessages/readMessage/messagesWithMedia` 读写新列。媒体**字节不落库**（messages 只存路径/标识；C3 `kv` 存 `media_last_*`、C4.1 `kv` 存 `vision_desc_*`）。
 - C4.4 `AgentEngine.reanalyzeMedia`：读取 `store.messagesWithMedia(talker?, limit)` → 文件仍在则构造 `ChatEvent` 走 `resolveImageDescription`（复用 C4.1 缓存；force 时 `ignoreCache=true` 强制重新识别并覆盖缓存）→ 汇总 `MediaReanalysisReport(scanned/processed/cachedHits/apiCalls/failures/missing/items)`；不触发主模型回复、不写 L1/L2。BridgeController debug 路由 `POST /v1/debug/media/reanalyze` 与 `GET /v1/debug/media/history` 使用它。
@@ -720,7 +814,7 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 - **微信风控**：仅白名单测试联系人，避免高频/群发。
 - **已知历史问题**：极短时间连发多条（~1s 4 条）WA 回调可能丢个别消息；插件 log 刷盘有延迟；L1 记忆偶发漏（摘要能包含）；release 打包/签名未做；`docs/08-final-report.md` 未写。
 - **交付遗留（非阻塞）**：无阻塞项（C3/C4.1/C4.3 真机验收通过；C1/C3 真实视觉/真实主模型复测均通过；临时 API Key 已从设备清除；插件 helper 重复/未使用项已清理）。`tools/install_on_target.sh` 内置默认 APK 已指向 `dist/WeChatAI-App-1.8.1-debug.apk`。C2 暂停结论与 12 个离线样本在仓库外（`D:/wcai_c2_samples/`），未来需要时再处理。
-- **触发白名单未变**：仅 `wxid_lj6mn43zqmhi29`；语音/文件/视频不触发；`/ai` 只对文本。
+- **触发白名单未变**：仍采用既有白名单。可触发文本、图片、表情包和语音。`/ai` 只对文本生效。
 
 ---
 
@@ -799,10 +893,10 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 - 触发白名单保持仅 `wxid_lj6mn43zqmhi29`（除非用户明确要求）。
 - **任何 Key/token 不进仓库、文档、日志、截图、提交信息**；视觉图片/表情包只在 enabled+consent 双开后上传。
 - App 媒体缓存只在私有 `cacheDir`，不写外部存储、不落库。
-- **C4.1 缓存边界（不可回退）**：只缓存成功且非空描述；失败/空描述不写；缓存读写异常静默、不影响回复与占位降级；换 provider 类型/BaseURL/model 必须失效；key 优先 `image_md5`、缺失用文件内容 SHA-256；C4.2 起 DB 为 v2（只增列，禁止回退到 v1 结构）；不新增插件 config 键、不新增协议字段、插件零改动。
+- **C4.1 缓存边界（不可回退）**：只缓存成功且非空描述；失败/空描述不写；缓存读写异常静默、不影响回复与占位降级；换 provider 类型/BaseURL/model 必须失效；key 使用实际媒体文件完整 SHA-256；C4.2 起 DB 为 v2（只增列，禁止回退到 v1 结构）；不新增插件 config 键、不新增协议字段、插件零改动。
 - **C4.3 统计边界**：只累计真实 API 调用（缓存命中单列 `cache_hits`，不计耗时/token）；统计只在内存（App 重启清零），debug 接口不输出描述全文/Key。
 - **C2 暂停约束**：不得按「原图在 `image2/<md5>/<md5>.jpg` 且事件处理时可读」的旧假设实现 C2；如需重启必须先完成「原图回补」数据通道设计并取得用户确认。
-- **多用户/分身约束（2026-12-03，不可回退）**：插件**禁止**硬编码 `/data/data/com.tencent.mm/...`，必须走 `wcaiMicroMsgRoot()`（按 `hostContext.getFilesDir()` 父目录解析，回退 mock 属性/候选探测）；两套实例**必须使用不同桥接端口**（回环地址在 user 间共享，同端口会互相抢占）；分身侧白名单填「给分身发消息的人」而非分身自己（比对的是 sender）。
+- **多用户/分身约束（2026-12-03，不可回退）**：插件**禁止**硬编码 `/data/data/com.tencent.mm/...`，必须走 `wcaiMicroMsgRoot()`（按 `hostContext.getFilesDir()` 父目录解析。无 Context 时仅支持 JVM 夹具注入）；两套实例**必须使用不同桥接端口**（回环地址在 user 间共享，同端口会互相抢占）；分身侧白名单填「给分身发消息的人」而非分身自己（比对的是 sender）。
 - **BeanShell 求值错误不可捕获（重要）**：未定义变量等 `EvaluationError` **不会被脚本层 `catch (Throwable)` 捕获**，会直接冒到 `wcaiWorker` 兜底并中断整条消息处理。因此：① 改插件后必须保证 harness 用例能真正执行到真机代码路径（JVM 上目录不存在会让 `listFiles()` 返回 null、循环体不执行，从而掩盖 bug）；② 新增护栏必须做**变异测试**验证其非空转。
 - **时间戳单位约束（2026-12-03）**：插件上报的 `create_time` 单位不受协议保证，**任何入口都必须经 `normalizeTimestampMs()` 归一化到毫秒**后再落库/比较/排序；`mergeHistory` 必须用 `isCurrentMessage()`（优先 msgId 判等）排除当前消息，不得回退到 `removeAll{...out.indexOf(it)>out.size-3}` 的写法。
 - **AI↔AI 循环未加固（已知风险，用户明确暂不修）**：`isSend` 只挡本机发出的消息，两边都开 AI 且白名单互相包含时会无限对话。若将来启用双账号，必须在插件增加「连续 N 轮无人类输入自动熔断」，或至少保证两侧白名单不互相包含。
@@ -817,16 +911,16 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 ## 8. 交付状态与工作区
 
 - 交付物：App **1.8.1**（debug，versionCode 31，DB v2，语音 ASR + 时间戳归一化 + 当前消息去重 + 按钮宽度对齐 + 启用视觉开关 + 排版修复 + Typography 清理 + Snackbar 修复 + 视觉改版 + 模型页改版 + 聚合元数据 + 思考参数自主配置 + **2026-12-03/04 审查修复批次 1/2（media_path 信任边界 + 记忆范围固定 + VoiceWav 加固 + androidTest 基础设施）**；dist APK 为 **12-04 重构建**）/ 插件 **1.4.3**（build 20261203a：语音 ASR + 多用户 MicroMsg 根目录动态解析 + **P1-N1 语音只按 bufid 精确定位**），sha256 见 §3。
-- 文档已同步：`docs/02`（协议 v1 未变；C4 系列与 P1/P2 修复、模型页改版、视觉改版、排版修复均无协议变化）、`docs/03`（App 1.7.10 安装/当前 sha256/DB v2 迁移提示/C4.2/C4.4 debug 接口/FAQ/视觉配置新 UI 步骤/历史产物清理说明；**§4.0 分身部署仍写 1.4.2 时代流程，token 同步坑见本文 §0.1**）、`docs/04`（§2 L0 媒体元信息、§6 数据管理 DB v2、§7 C4.2/C4.4、视觉配置 UI 改版说明）、`docs/06`（**289/82 为 11-28 时点数字**、§14 C4.1/C4.3、§15 C2 结论、§16 C4.2/C4.4 验收、§17.15 审查遗留补齐记录、§18 模型页改版系列、§18.8 语音 ASR、§18.9 当前消息去重；**2026-12-03/04 审查修复批次与 322/113/9 新基线尚未写入 docs/06，权威记录暂以本文 §0.0-5/6 为准，下个会话可补 §18.10**）、`docs/07`（§4.1 原图修正/C2 暂停、§4.4 视觉缓存、§4.5 媒体落库/重识别限制、UI 合并开关说明、§7 后续阶段；**§32 语音未开始等旧表述见审查报告 §6 文档不一致清单**）。当前状态以本文为准。
+- 软件版本、历史交付物和最后一次设备部署分别见 §3 与 `docs/03-installation.md`。插件、备份规则和隔离 E2E 的离线结果见 `docs/06-testing.md` §18.17–18.20。
 - git：Phase C3：`95cd20c`、`84d73e0`、`23b1900`、`fe04eb5`、`4736a7c`；C4.1/C4.3：`9af4cc3`、`2bfe8eb`、`4a36bc3`；C4.2/C4.4：`c4067ab`（代码+单测）、`fe7337e`（文档+dist App 1.5.0）；交接/审查提示词：`4a9cccb`；**模型页改版（语言模型配置库 + 思考参数自主配置，App 1.7.6）：`5258e3a`（2026-11-28，26 文件 +1895/-118；中间版本 APK 1.6.0~1.7.5 已清理未保留）**；**视觉改版（合并开关 + 复用语言模型二级编辑页，App 1.7.7）：`db32150`（7 文件 +357/-79）+ `23eab31`（docs）**；**Snackbar 白底黑字修复（App 1.7.8）：`37cb027` + `ecef063`（docs）**；**Typography 固定颜色清理（App 1.7.9）：`b69e2a4`（14 文件）+ `ae47aa1`（dist）**；**弃置产物清理：见 git log**；**P1/P2 修复（2026-11-27 晚）：`961d41f`（P1-1 掩码）、`59cc599`（P1-2 重定向）、`89ce86a`（P1-4 kv）、`999e61d`（P2-1 去重前移）、`b8fa7a7`（P2-2 截断）、`dddf4d1`（P2-5 413）、`c95c85e`（P2-6 鉴权）、`ec5d5cf`（P2-7 唤醒）、`5fce868`（P3-9/P3-13）、`99abb67`（docs）、`a9af18e`（1.5.1 + dist APK）**；**审查遗留补齐（2026-11-28，§17.15）：`cf9cc80`（G1 e2e debug 路由）、`0480154`（G2 plugin_version）、`2bd9705`（G3 harness 解码超限）、`251f11b`（G4 桥接并发/慢客户端）、`d39baba`（G5 onDowngrade）、`e325638`（G6/P3-8 部署版本）+ 1.5.6/文档收尾 commit**；**2026-11-29 会话（UI 四轮 + 重启微信撤销 + 语音 ASR）**：`692f88b`（排版修复 1.7.10）→ `c491ea0`/`c6dd1d2`（docs+dist）→ `1e0e95f`（启用视觉开关 1.7.11）→ `c5b8178`/`aea8786` → `9b534c6`（按钮宽度对齐 1.7.12）→ `8a45cab`/`dfcd00a` → `b6fa7f1`/`84655d6`/`1a9feda`（撤销 1.7.13 重启微信）→ `7793c24`（撤销教训）→ `abc01bc`…（1.7.13 已撤）→ `c7d6f2c`（语音 ASR 1.8.0）→ `be83ba5`/`9fa1549` → `79b1174`（ASR 改 WAV 修复）→ `4d2bd4e`/`954822d`（回退定位 1.4.1 真实语音端到端）（见 `git log --oneline`；新会话先 `git status` 确认工作区干净）；**2026-12-03 会话（分身适配 + 两个修复）**：`6331c62`（插件 1.4.2 多用户 + bufid 回归）、`10ab413`（App 1.8.1 时间戳归一化 + 当前消息去重）、`ada0fc7`（dist）、`0ca775f`（docs）、`27b1c76`（gitignore reports/）+ 交接文档刷写；**2026-12-03/04 会话（代码审查 P1 修复）**：`ca2fd2b`（批次1：P1-N1 语音跨会话 + P1-N2 media_path 信任边界 + P1-N4 记忆范围固定，插件 1.4.3）、`163c24e`（批次2：P1-N3 VoiceWav MediaCodec 加固；P1-R1 用户决定不做）、`f8c83f3`（VoiceWavInstrumentedTest 9/9 真机 + dist 插件 1.4.3 + 数据清空事故记录）、`da86067`（真机验证收尾记录）+ 本次交接文档刷写（真实账号验证 PASS）。
 - **交付遗留（非阻塞，后续处理）**：
   1. App 1.8.1 APK（12-04 重构建）的 assets 内置插件副本为 **1.4.3**（与 `dist/WeChatAI-Plugin-1.4.3.zip` 一致；一键部署 VERSION 文件与导出 zip 名读 assets info.prop）；一键部署与 zip 部署一致；
   2. `tools/install_on_target.sh` 内置默认 `APK` 已指向 `dist/WeChatAI-App-1.8.1-debug.apk`（如装旧版本用 `APK=...` 覆盖）；
-  3. e2e 36/36 真机复跑（App 1.6.1；1.7.0 未改桥接协议与引擎行为面）；`tools/install_on_target.sh` 默认 APK 已指向 1.7.0；**注意该脚本在 Windows Git Bash 下 `MSYS_NO_PATHCONV=1` 导致 `adb push`/`adb install` 收到 `/d/...` 路径会失败，用 `APK="D:/..." bash tools/install_on_target.sh` 传参**（本轮实测）；
-  3. C1 的 `Service.java` 重复 helper 清理已完成（`564234d`）；C4 系列未改插件；
-  4. C1/C3 真实模型/视觉 Key 复测均已完成，临时 Key 已从设备清除；C4 验收全用 Mock，无需真实 Key；
-  5. 微信原图/DB 副本等验证样本已按用户要求清理（仓库外仅保留不含图片的分析脚本与实验记录；`D:/wcai_c2_samples/`）；
-  6. C3/C4 验收未收集聊天截图（日志与 Debug 接口为证据，见 §5.4/§5.6/§5.8）。
+  3. 36/36 为 11-28 历史真机 E2E。新版隔离流程尚待设备验证。在 Windows Git Bash 使用安装脚本时，可用 `APK="D:/..." bash tools/install_on_target.sh` 给出绝对路径。
+  4. C1 的 `Service.java` 重复 helper 清理已完成（`564234d`）；C4 系列未改插件；
+  5. C1/C3 真实模型/视觉 Key 复测均已完成，临时 Key 已从设备清除；C4 验收全用 Mock，无需真实 Key；
+  6. 微信原图/DB 副本等验证样本已按用户要求清理（仓库外仅保留不含图片的分析脚本与实验记录；`D:/wcai_c2_samples/`）；
+  7. C3/C4 验收未收集聊天截图（日志与 Debug 接口为证据，见 §5.4/§5.6/§5.8）。
 - 工作区：`app/build/`、`.gradle/`、`.kotlin/`、`test/plugin-harness/out/` 属构建缓存，**不要提交**；`dist/`、`toolchain/`、`reports/`（gitignored）、`research/`（gitignored）保留。首次构建会重新生成部分目录，属正常。
 - 设备：Phase C3 验收后保持可继续开发状态；测试后已恢复 Mock 配置、关闭 trace、清除临时 Key；新会话先检查配置，不要假设真实 Key 存在。
 
@@ -834,24 +928,28 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 
 ## 9. 新会话启动检查清单
 
-1. `cd D:/WeChatAI_Mobile && git log --oneline -5 && git status`（确认改动范围，不要回滚他人未提交改动）
-2. 完整读本文；按 §1.2 定点读文件，先输出「阅读文件清单 + 计划 + 风险」再动手。
-3. `adb devices`（应看到 `8d70e509`；锁屏需请用户解锁）
-4. 自动化基线：`./gradlew :app:testDebugUnitTest --rerun-tasks`（应 **322/322**）；`bash test/plugin-harness/run.sh mock`（应 **113/113**）。VoiceWav instrumented（**9/9**）需真机，跑法见 §0.0-6（**严禁 `connectedDebugAndroidTest`**）。
-5. 桥接：**两套实例** —— user0 `adb forward tcp:18765 tcp:18765`（当前未启用）、user999 `adb forward tcp:18766 tcp:18766` + 取 token + `/v1/ping`（engine=ready，**version=1.8.1**）；需要时确认 `/v1/debug/state.media`、`/v1/debug/state.vision`（C4.3）与 `settings.modelProfiles`（模型页改版；apiKey 已掩码）。**`adb reverse tcp:19090 tcp:19090`（Mock 联调）在覆盖安装/重连后可能丢失，用前先 `adb reverse --list` 确认**。
-6. 插件：看 `plugin.log` 是否 `v1.4.3 已加载 · 构建 p32-prune` + 配置同步；改插件后按 §3 缓存坑重升版本重推；**整目录重推后必须恢复 config.prop（含 bridge token）——推荐逐文件 push 避开此坑；若 App 数据被清过 token 会变，需重新同步插件 config.prop（§0.1 事故教训 ⑤）**。
-7. Mock：需要时 `python tools/mock_llm.py 19090` + `adb reverse tcp:19090 tcp:19090`；视觉/表情包联调用其视觉模式（`/__stats.vision`），C3 重发用其重发意图模式；**C4.1 缓存验证：同 md5 媒体事件注入两次 → `/__stats.vision` 只增 1、`state.vision.cache_hits` 增 1，App 日志 `视觉描述缓存命中: …`**。
-8. 真机图片/表情包/视觉/重发/**描述缓存**验收按 `docs/06-testing.md` §5.2 第 14~21 步、§11、§12、§13、**§14**；C3/C4 可用 Mock 验证，真实主模型/视觉需要用户提供临时 Key（填入设备，不写文件）。
-9. **新会话入口**：继续开发读本文（§9 检查清单 + §0.1 下一阶段任务）；**完整代码审查用 `docs/prompts/code-review.md`（整段复制给新对话，详见 §10）**。当前状态：C2 暂停（§5.7 / docs/06 §15）；C4 四项全部交付；UI 改版两轮已交付；**2026-12-03 代码审查的 P1 修复已交付并真机验证（§0.0-5/6：N1/N2/N3/N4 完成，R1 用户决定不做；N1 副作用=真机 ASR 暂走占位）**。下一步方向（按优先级，用户已确认）：**① 语音 bufid 探针恢复 ASR（§0.0-5 第 1 条）；② 审查报告 P2 九项（优先 P2-7 桥接池耗尽 / P2-8 在途巩固 / P2-1 近邻误删 / P2-9 转写进提示词与日志）；③ 文件文本提取（§7.2）；release 打包暂缓（用户明确）**。先输出阅读文件清单与计划，再改代码；每阶段跑单测/harness（改 VoiceWav 需真机 instrumented）并同步 docs 与本文。改动模型页相关必须复跑 `ModelProfilesTest`/`ModelListClientTest`/`ModelMetaTest`/`LlmReasoningTest`/`SettingsRedactionTest`/`VisionConfigTest` + 真机「获取模型列表/保存/设为使用/删除」流程；改视觉配置相关必须复跑 `VisionConfigTest` + 真机「启用视觉开关联动/编辑页保存/测试视觉」；改思考参数注入必须跑 mock 日志回归（off 档请求体无 reasoning 字段）；**改 VoiceWav/ASR 必须复跑 `VoiceWavTest`(JVM)+`VoiceWavInstrumentedTest`(真机)+`AsrTest`；改 EventGate/BridgeJson/media 读取路径必须复跑 `EventGateTest`+`AgentEngineTest`（含 media_path 拒绝用例）；改插件语音定位必须复跑 harness 语音归属断言（113 项）**。
+1. 在 `D:/WeChatAI_Mobile` 核对 `git log --oneline -5`、`git status --short --branch`、`git diff`、`git diff --cached` 和 `git ls-files --others --exclude-standard`，保留现有工作区和未跟踪文件。
+2. 先读 §0.0-9 和 §0.0-14–16、`docs/06-testing.md` §18.17–18.20。复盘真机语音闭环时读 §0.0-10/11 与测试报告 §18.13/14。
+3. 离线基线为 App JVM 343 项、插件仿真 150 项、插件到 App JVM 回环 1 项、E2E 主机检查 14 项通过。设备测试历史结果见测试报告 §18.11–18.14。
+4. 设备 E2E 需要无微信和既有资料的独立 Android 次用户。OEM 备份迁移需要可核验备份与还原数据的独立测试目标。需要操作手机界面、发消息或录音时，直接请用户配合。
+5. 真机更新分身插件时，逐文件备份和覆盖，保留 `config.prop`，加载后核对构建标记及配置同步。真实语音样本须经用户单独授权后才发往 ASR 服务或将转写交给主模型。
+
+### 9.1 可复制的新对话提示词
+
+```text
+请在 D:\WeChatAI_Mobile 的工作区继续推进 WeChatAI。先读 HANDOVER_NEXT.md §0.0-9、§0.0-14–16 和 docs/06-testing.md §18.17–18.20。核对 git status、git diff、git diff --cached 和 git ls-files --others --exclude-standard，保留现有改动。当前离线基线为 App JVM 343 项、插件仿真 150 项、插件到 App JVM 回环 1 项、E2E 主机 14 项通过。
+
+有独立 Android 次用户后，先只读核对测试目标和隔离条件，再运行设备 E2E。OEM 备份与还原需要可核验实际数据的独立目标。没有这些条件时继续离线工作。现有手机禁止 connectedDebugAndroidTest、卸载、清空数据或运行会整体替换设置的 E2E。分身 ASR 保持关闭，机主 App 自动回复暂停且插件停用。需要操作手机界面、录音或发消息时直接告诉我。上传新语音样本或将转写交给主模型前先征得我同意。P1-R1 继续排除，C2 和 release 暂缓。完成后更新交接并附结果和证据位置。
+```
 
 ---
 
 ## 10. 完整代码审查（新对话入口）
 
-对当前交付状态（App 1.8.1 / 插件 1.4.3 / 协议 v1 / DB v2 / 322+113 测试 + 9 instrumented）做一次**只读、可执行**的完整代码审查时：
+对 §0.0-13 记录的工作区做一次**只读、可执行**的完整代码审查时：
 
 1. 新开一个对话，把 **`docs/prompts/code-review.md` 的全文**作为第一条用户消息发送（文件内已包含：上下文预算规则、必读文件、12 个审查维度、可运行只读命令、报告格式与红线）。
 2. 审查者会先完整读本文，再按 §1.2 定点读代码；**不会修改源码**，只写 `reports/code-review-<日期>.md`（gitignored）并在聊天里给 10 行摘要。
 3. 审查重点（摘要）：插件 BeanShell 约束与单 worker 稳定性、桥接鉴权/调试路由/请求上限、Key/token/隐私、Agent 主流程与记忆注入、工具权限/SSRF、**DB v2 迁移与媒体生命周期**、**C4.1 描述缓存/C4.4 重识别成本与边界**、Android 平台组件暴露/FGS、测试缺口、文档与代码一致性。
 4. 审查产出按 **P0（发布前必修）/P1（高风险）/P2（应修）/P3（建议）** 分级，每条含 `文件:行`、影响、证据、修复建议、验证方法；另给「测试缺口清单」「文档与实现不一致清单」「Top 10 风险」。release 打包本身不在当前范围，但 P0/P1 中与发布相关的必须标注。
-5. 审查完成后，如需修问题：回到本文件 §9 流程，按小步提交、先跑基线（233/82）再改，遵循 §7.3 红线。
+5. 审查完成后，如需修问题，回到本文件 §9，按受影响模块复跑 §0.0-13 的现有基线并分批提交，遵循设备数据保护约束。
