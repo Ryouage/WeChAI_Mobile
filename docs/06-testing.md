@@ -1527,4 +1527,11 @@ python -m unittest discover -s test/e2e-host -v
 | 构建标记修正 | Service.java 日志构建串同步为 20261206a（原遗漏仍显示 20261205-voice-owner），重推该文件并重启分身微信，17:02:07 日志确认新构建串加载+同步成功；修正后仿真 154/0 复跑留档 `harness-after-buildfix.log`。修正后设备 9 文件 md5 与工作区逐一相同（`device-plugin-md5-final.txt`）；config.prop 仅 `wcai_last_sync_at` 时间戳随运行同步写回，token 与全部配置键不变 |
 | 最终状态 | 分身设置摘要与部署前一致；机主 App paused=true、机主插件 wcai_enabled=false 双关红线保持；分身自动回复沿用启用状态 |
 
-证据目录 `.gradle/review-user/device-999-20261206/`（设置快照与摘要、插件备份 `plugin-999-before/`、instrument 日志、构建日志、设备插件 md5 清单）。未运行设备 E2E 与 OEM 迁移（仍待独立目标）；账号切换护栏真机验证与真实消息闭环需用户配合，另行安排。
+证据目录 `.gradle/review-user/device-999-20261206/`（设置快照与摘要、插件备份 `plugin-999-before/`、instrument 日志、构建日志、设备插件 md5 清单）。未运行设备 E2E 与 OEM 迁移（仍待独立目标）。
+
+### 18.23 12-06 真实消息闭环与账号切换护栏部分验证
+
+- **真实消息闭环 PASS（用户确认）**：主账号→分身真实文本两条，插件 17:14:01 / 17:14:30 回复「樱尾羽希」各 1 段（989ms / 867ms），App `replies_today=2`、`last_event_at` 非 0。1.4.5 全链路真机验证通过。证据 `plugin-closed-loop.log`。
+- **账号切换尝试（用户操作）**：切换账号时新账号因微信版本限制登录失败，原账号已登出——17:18:40 插件重载日志登录 wxid 为空。登出态下语音归属护栏 `wcaiSameVoiceAccount`（入队账号==当前登录账号）必然不匹配，在途语音回落 `[语音]` 占位（fail-closed，代码级确认 + 日志佐证）。**账号替换分支**（转码期间活动消息库换账号）需另一账号成功登录，本次未触发，仍仅仿真覆盖；不绕过版本限制强行登录。
+- **恢复过程观察**：同进程重新登录不触发 onLoad，worker 心跳停滞约 5 分钟（plugin_last_seen 停在 17:18）；期间 App 被 ColorOS 冻结（18766 在 tcp6 LISTEN 但进程后台）。拉 App 前台 + 重启分身微信后 17:24:07 恢复：登录 wxid_lj6mn43zqmhi29、配置同步、心跳 age 27s、engine ready。证据 `plugin-account-switch-episode.log`。
+- 最终状态：分身自动回复启用、ASR 关闭、机主双关保持。护栏专项结论：**登出分支真机佐证，账号替换分支待自然场景或维持仿真**。
