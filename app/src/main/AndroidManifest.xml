@@ -20,8 +20,7 @@
     </queries>
 
     <!--
-      P1-3：allowBackup 保持 true（用户换机/重装仍可迁移人格与记忆），但用两套规则把
-      **含密钥的 settings prefs**（provider/vision/search 的 apiKey + bridge.token）、
+      两套备份规则把含凭证的设置、
       数据库与媒体缓存排除在云备份/设备迁移之外：
         · Android 12+ → android:dataExtractionRules
         · Android 11 及以下 → android:fullBackupContent

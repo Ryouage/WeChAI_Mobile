@@ -6,7 +6,11 @@
 -->
 <full-backup-content>
     <exclude domain="sharedpref" path="wechatai_settings.xml" />
+    <exclude domain="sharedpref" path="wechatai_settings.xml.bak" />
     <exclude domain="database" path="wechatai.db" />
+    <exclude domain="database" path="wechatai.db-wal" />
+    <exclude domain="database" path="wechatai.db-shm" />
+    <exclude domain="database" path="wechatai.db-journal" />
     <exclude domain="root" path="cache" />
     <exclude domain="root" path="code_cache" />
     <exclude domain="file" path="media" />

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   P1-3：备份排除规则（Android 12+，android:dataExtractionRules）。
-  wechatai_settings.xml 内含 4 类密钥（provider/vision/search 的 apiKey + bridge.token），
+  wechatai_settings.xml 内含模型、搜索及桥接凭证，
   绝不能被云备份 / 设备迁移带出；数据库与媒体缓存属于用户内容，一并排除。
 
   域说明（BackupAgent/FullBackup 的 domain → 实际路径）：
@@ -14,14 +14,22 @@
 <data-extraction-rules>
     <cloud-backup>
         <exclude domain="sharedpref" path="wechatai_settings.xml" />
+        <exclude domain="sharedpref" path="wechatai_settings.xml.bak" />
         <exclude domain="database" path="wechatai.db" />
+        <exclude domain="database" path="wechatai.db-wal" />
+        <exclude domain="database" path="wechatai.db-shm" />
+        <exclude domain="database" path="wechatai.db-journal" />
         <exclude domain="root" path="cache" />
         <exclude domain="root" path="code_cache" />
         <exclude domain="file" path="media" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="wechatai_settings.xml" />
+        <exclude domain="sharedpref" path="wechatai_settings.xml.bak" />
         <exclude domain="database" path="wechatai.db" />
+        <exclude domain="database" path="wechatai.db-wal" />
+        <exclude domain="database" path="wechatai.db-shm" />
+        <exclude domain="database" path="wechatai.db-journal" />
         <exclude domain="root" path="cache" />
         <exclude domain="root" path="code_cache" />
         <exclude domain="file" path="media" />

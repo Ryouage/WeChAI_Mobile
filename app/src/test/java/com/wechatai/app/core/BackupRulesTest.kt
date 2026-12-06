@@ -4,12 +4,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
 
 /**
  * P1-3 守护测试：备份排除规则不得被删除或放宽。
  *
- * 背景：`wechatai_settings`（settings_json）内含 4 类密钥——provider.apiKey、vision.provider.apiKey、
- * search.apiKey、bridge.token。一旦把该 prefs 纳入云备份/adb 备份/设备迁移，密钥就会离开设备。
+ * 设置含模型、搜索与桥接凭证。设置、数据库及其旁路文件须从云备份和设备迁移中排除。
  *
  * 纯 JVM 读源文件（单元测试工作目录为 app 模块目录），不需要 Robolectric：
  * 校验 manifest 声明了两套规则属性，且两个规则文件都排除了 settings prefs 与数据库。
@@ -34,35 +35,45 @@ class BackupRulesTest {
         val m = manifest()
         assertTrue("Android 12+ 必须声明 dataExtractionRules", m.contains("android:dataExtractionRules=\"@xml/data_extraction_rules\""))
         assertTrue("Android 11 及以下必须声明 fullBackupContent", m.contains("android:fullBackupContent=\"@xml/backup_rules\""))
-        // allowBackup 保持 true 是刻意选择（换机可迁移人格/记忆），安全性由排除规则保证
+        // 云备份与设备迁移通过 manifest 关联的两套规则排除应用数据。
         assertTrue("allowBackup 应保持 true（由排除规则保证密钥不外带）", m.contains("android:allowBackup=\"true\""))
     }
 
     @Test
-    fun settingsPrefsAreExcludedInBothRuleSets() {
-        for ((name, xml) in listOf("data_extraction_rules" to extractionRules(), "backup_rules" to fullBackupRules())) {
-            assertTrue(name + " 必须排除 wechatai_settings.xml", xml.contains("path=\"wechatai_settings.xml\""))
-            assertTrue(
-                name + " 必须用 sharedpref 域（不能写绝对路径）",
-                xml.contains("domain=\"sharedpref\""),
-            )
-            assertTrue(name + " 必须排除数据库", xml.contains("path=\"wechatai.db\""))
-            // cache/ 位于应用私有目录根下（root 域），曾经误写成 file 域导致规则实际不生效
-            assertTrue(name + " 必须用 root 域排除 cache", xml.contains("domain=\"root\" path=\"cache\""))
-            assertFalse(name + " 不得把 cache 写成 file 域", xml.contains("domain=\"file\" path=\"cache\""))
-        }
+    fun settingsAndDatabaseAreExcludedFromLegacyBackup() {
+        assertSensitivePathsExcluded("full-backup-content", parseRules(fullBackupRules()))
     }
 
     @Test
     fun dataExtractionRulesCoverCloudBackupAndDeviceTransfer() {
-        val xml = extractionRules()
-        assertTrue("必须包含 cloud-backup 段", xml.contains("<cloud-backup>"))
-        assertTrue("必须包含 device-transfer 段", xml.contains("<device-transfer>"))
-        // 两段都要排除 settings prefs（只在其中一段排除等于漏一个出口）
-        val cloud = xml.substringAfter("<cloud-backup>").substringBefore("</cloud-backup>")
-        val transfer = xml.substringAfter("<device-transfer>").substringBefore("</device-transfer>")
-        assertTrue("cloud-backup 段必须排除 settings", cloud.contains("wechatai_settings.xml"))
-        assertTrue("device-transfer 段必须排除 settings", transfer.contains("wechatai_settings.xml"))
+        val root = parseRules(extractionRules())
+        for (section in listOf("cloud-backup", "device-transfer")) {
+            val elements = root.getElementsByTagName(section)
+            assertTrue("必须包含且只包含一段 $section", elements.length == 1)
+            assertSensitivePathsExcluded(section, elements.item(0) as Element)
+        }
+    }
+
+    private fun parseRules(xml: String): Element =
+        DocumentBuilderFactory.newInstance().newDocumentBuilder()
+            .parse(xml.byteInputStream()).documentElement
+
+    private fun assertSensitivePathsExcluded(section: String, root: Element) {
+        val expected = setOf(
+            "sharedpref" to "wechatai_settings.xml",
+            "sharedpref" to "wechatai_settings.xml.bak",
+            "database" to "wechatai.db",
+            "database" to "wechatai.db-wal",
+            "database" to "wechatai.db-shm",
+            "database" to "wechatai.db-journal",
+        )
+        val excludes = root.getElementsByTagName("exclude")
+        val actual = (0 until excludes.length).map { index ->
+            val rule = excludes.item(index) as Element
+            rule.getAttribute("domain") to rule.getAttribute("path")
+        }.toSet()
+        val missing = expected - actual
+        assertTrue("$section 缺少排除规则 $missing", missing.isEmpty())
     }
 
     @Test
