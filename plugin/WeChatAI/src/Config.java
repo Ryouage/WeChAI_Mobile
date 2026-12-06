@@ -4,7 +4,8 @@ import java.util.*;
 String wcaiBridgeHost = "127.0.0.1";
 int wcaiBridgePort = 18765;
 String wcaiBridgeToken = "";
-boolean wcaiEnabled = true;
+// 偶数表示启用，奇数表示停用。每次切换都使先前入队的自动回复失效。
+java.util.concurrent.atomic.AtomicLong wcaiReplyState = new java.util.concurrent.atomic.AtomicLong(0L);
 String wcaiTriggerMode = "all";
 boolean wcaiGroupEnabled = true;
 String wcaiGroupTriggerMode = "at_me";
@@ -25,11 +26,23 @@ boolean wcaiSyncFromApp = true;
 boolean wcaiGroupAtReply = true;
 long wcaiLastSyncAt = 0L;
 
+boolean wcaiRepliesEnabled() {
+    return (wcaiReplyState.get() & 1L) == 0L;
+}
+
+void wcaiSetRepliesEnabled(boolean enabled) {
+    long state;
+    do {
+        state = wcaiReplyState.get();
+        if (((state & 1L) == 0L) == enabled) return;
+    } while (!wcaiReplyState.compareAndSet(state, state + 1L));
+}
+
 void wcaiLoadConfig() {
     wcaiBridgeHost = getString("wcai_bridge_host", "127.0.0.1");
     wcaiBridgePort = getInt("wcai_bridge_port", 18765);
     wcaiBridgeToken = getString("wcai_bridge_token", "");
-    wcaiEnabled = getBoolean("wcai_enabled", true);
+    wcaiSetRepliesEnabled(getBoolean("wcai_enabled", true));
     wcaiTriggerMode = getString("wcai_trigger_mode", "all");
     wcaiGroupEnabled = getBoolean("wcai_group_enabled", true);
     wcaiGroupTriggerMode = getString("wcai_group_trigger_mode", "at_me");
@@ -58,7 +71,7 @@ void wcaiSaveConfig() {
     putString("wcai_bridge_host", wcaiBridgeHost);
     putInt("wcai_bridge_port", wcaiBridgePort);
     putString("wcai_bridge_token", wcaiBridgeToken);
-    putBoolean("wcai_enabled", wcaiEnabled);
+    putBoolean("wcai_enabled", wcaiRepliesEnabled());
     putString("wcai_trigger_mode", wcaiTriggerMode);
     putBoolean("wcai_group_enabled", wcaiGroupEnabled);
     putString("wcai_group_trigger_mode", wcaiGroupTriggerMode);

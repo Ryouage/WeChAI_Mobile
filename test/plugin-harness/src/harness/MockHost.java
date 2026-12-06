@@ -40,6 +40,10 @@ public class MockHost {
     public volatile int downloadImgCalls = 0;
     /** 语音 ASR（2026-11-29）：silkToMp3 mock 调用计数 */
     public volatile int silkToMp3Calls = 0;
+    public volatile int voiceOutputBytes = 0;
+    public volatile boolean failVoiceAfterWrite = false;
+    public volatile java.util.concurrent.CountDownLatch releaseEvent;
+    public volatile java.util.function.Consumer<String> afterSendText;
     public volatile String lastEventBody = "";
     public volatile String loginWxid = "wxid_self";
     public volatile String loginWxidAfterVoiceConversion;
@@ -120,6 +124,11 @@ public class MockHost {
         String body = readBody(ex);
         lastEventBody = body;
         eventCount++;
+        var release = releaseEvent;
+        if (release != null) {
+            try { release.await(8, java.util.concurrent.TimeUnit.SECONDS); }
+            catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+        }
         JSONObject resp = new JSONObject();
         if ("skip".equals(replyMode)) {
             resp.put("ok", true).put("action", "skip").put("reason", "quiet_hours");
@@ -247,6 +256,8 @@ public class MockHost {
     public void sendText(String talker, String content) {
         sent.add(new Sent(talker, content));
         logs.add("SEND " + talker + ": " + content);
+        var callback = afterSendText;
+        if (callback != null) callback.accept(talker);
     }
 
     public void insertSystemMsg(String talker, String content) {
@@ -275,10 +286,11 @@ public class MockHost {
             bos.write(0xFF); bos.write(0xF3); // MP3 帧头 mock
             for (int i = 0; i < src.length; i++) bos.write(src[i]);
             try (FileOutputStream fos = new FileOutputStream(mp3Path)) {
-                fos.write(bos.toByteArray());
+                if (voiceOutputBytes > 0) fos.write(new byte[voiceOutputBytes]);
+                else fos.write(bos.toByteArray());
             }
             if (loginWxidAfterVoiceConversion != null) loginWxid = loginWxidAfterVoiceConversion;
-            return 0;
+            return failVoiceAfterWrite ? -3 : 0;
         } catch (Exception e) {
             return -2;
         }

@@ -12,7 +12,7 @@ long wcaiSeenCleanAt = 0L;
 long wcaiReplyCount = 0L;
 
 void wcaiInitRuntime() {
-    wcaiQueue = new LinkedBlockingQueue();
+    wcaiQueue = new LinkedBlockingQueue(64);
     wcaiRateMap = new ConcurrentHashMap();
     wcaiSeenMsgs = new HashMap();
     wcaiSeenCleanAt = 0L;
@@ -24,7 +24,7 @@ void wcaiOnLoad() {
     wcaiLoadConfig();
     wcaiInitRuntime();
     log(pluginName + " v" + pluginVersion + " 已加载 · 构建 20261205-voice-owner · 桥接 " + wcaiBridgeAddress() + " · 登录 " + wcaiSafeLoginWxid());
-    if (!wcaiEnabled) log("WeChatAI 当前为停用状态（/ai on 或在设置中开启）");
+    if (!wcaiRepliesEnabled()) log("WeChatAI 当前为停用状态（/ai on 或在设置中开启）");
     // 所有脚本调用都集中到 worker 单线程（BeanShell 解释器锁不可重入跨线程，独立定时线程会阻塞 worker）
     wcaiWorkerThread = new Thread(new Runnable() {
         public void run() {
@@ -39,7 +39,9 @@ void wcaiOnUnload() {
     wcaiWorkerStop = true;
     try { if (wcaiWorkerThread != null) wcaiWorkerThread.interrupt(); } catch (Throwable t) {}
     wcaiWorkerThread = null;
+    if (wcaiQueue != null) wcaiQueue.clear();
     wcaiQueue = null;
+    wcaiInterruptWakeThread();
     wcaiRateMap = null;
     wcaiSeenMsgs = null;
     log(pluginName + " 已卸载，运行时已清理");
@@ -65,24 +67,28 @@ void wcaiRunPeriodicTick() {
             wcaiSendHeartbeat();
         }
     } catch (Throwable t) {
-        log("WeChatAI 定时任务异常: " + t);
+        log("WeChatAI 定时任务异常: " + t.getClass().getSimpleName());
     }
 }
 
 void wcaiWorkerLoop() {
-    while (!wcaiWorkerStop) {
+    LinkedBlockingQueue activeQueue = wcaiQueue;
+    long lastTick = System.nanoTime();
+    while (!wcaiWorkerStop && Thread.currentThread() == wcaiWorkerThread) {
         try {
             Object item = null;
             try {
-                item = wcaiQueue.poll(60000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+                item = activeQueue.poll(60000L, java.util.concurrent.TimeUnit.MILLISECONDS);
             } catch (InterruptedException ie) {
                 break;
             }
-            if (wcaiWorkerStop) break;
-            if (item == null) {
+            if (wcaiWorkerStop || Thread.currentThread() != wcaiWorkerThread) break;
+            long now = System.nanoTime();
+            if (item == null || now - lastTick >= 60000000000L) {
+                lastTick = now;
                 wcaiRunPeriodicTick();
-                continue;
             }
+            if (item == null) continue;
             JSONObject job = (JSONObject) item;
             String kind = job.optString("kind", "");
             if ("sync".equals(kind)) {
@@ -95,7 +101,7 @@ void wcaiWorkerLoop() {
         } catch (InterruptedException ie) {
             break;
         } catch (Throwable t) {
-            log("WeChatAI worker 异常: " + t);
+            log("WeChatAI worker 异常: " + t.getClass().getSimpleName());
         }
     }
 }
@@ -219,7 +225,8 @@ void wcaiOnHandleMsg(Object m) {
             if (isText) wcaiHandleCommand(talker, content);
             return;
         }
-        if (!wcaiEnabled) return;
+        long replyState = wcaiReplyState.get();
+        if ((replyState & 1L) != 0L) return;
         if (wcaiIsMuted(talker)) return;
         boolean isGroup = false;
         try { isGroup = m.isGroupChat(); } catch (Throwable t) {}
@@ -251,7 +258,7 @@ void wcaiOnHandleMsg(Object m) {
                     try { imageKey = img.getKey(); } catch (Throwable t) {}
                 }
             } catch (Throwable t) {
-                wcaiTrace("getImageMsg failed: " + t);
+                wcaiTrace("getImageMsg failed: " + t.getClass().getSimpleName());
             }
             if (imageMd5 == null) imageMd5 = "";
             if (imageUrl == null) imageUrl = "";
@@ -260,21 +267,22 @@ void wcaiOnHandleMsg(Object m) {
             try { imageLocalPath = m.getImgPath(); } catch (Throwable t) {}
             if (imageLocalPath == null) imageLocalPath = "";
             // 诊断信息走 trace（默认关闭），避免污染 plugin.log
-            wcaiTrace("[IMG] md5=" + imageMd5 + " urlLen=" + imageUrl.length()
-                + " keyLen=" + imageKey.length() + " imgPath=" + imageLocalPath);
+            wcaiTrace("[IMG] md5Len=" + imageMd5.length() + " urlLen=" + imageUrl.length()
+                + " keyLen=" + imageKey.length() + " pathLen=" + imageLocalPath.length());
         }
         // Phase C1：表情包消息解析——从原始 XML 提取 md5 与可直接下载的 cdnurl（App 端下载后交给视觉模型）
         if (isEmoji) {
             String emojiRaw = "";
             try { emojiRaw = m.getContent(); } catch (Throwable t) {}
             if (emojiRaw == null) emojiRaw = "";
-            String emojiMd5 = wcaiExtractXmlAttr(emojiRaw, "md5");
-            String emojiCdnUrl = wcaiNormalizeCdnUrl(wcaiExtractXmlAttr(emojiRaw, "cdnurl"));
+            org.w3c.dom.Element emoji = wcaiMediaElement(emojiRaw, "emoji");
+            String emojiMd5 = emoji == null ? "" : emoji.getAttribute("md5");
+            String emojiCdnUrl = emoji == null ? "" : wcaiNormalizeCdnUrl(emoji.getAttribute("cdnurl"));
+            if (!emojiMd5.matches("[0-9a-fA-F]{32}")) emojiMd5 = "";
             if (emojiMd5.length() > 0) imageMd5 = emojiMd5;
             if (emojiCdnUrl.length() > 0) imageUrl = emojiCdnUrl;
             // 诊断日志只记录长度与 host，不打印完整 URL（含 filekey）
-            log("[EMOJI] rawLen=" + emojiRaw.length() + " md5=" + imageMd5
-                + " urlLen=" + imageUrl.length() + " urlHost=" + wcaiUrlHost(imageUrl));
+            wcaiTrace("[EMOJI] rawLen=" + emojiRaw.length() + " md5Len=" + imageMd5.length() + " urlLen=" + imageUrl.length());
         }
         // WA 在真实语音消息上通过 getImgPath() 提供 voice2 文件标识。
         // 兼容同时提供 bufid 和时长的 XML 宿主，文件归属由 worker 核对。
@@ -316,13 +324,18 @@ void wcaiOnHandleMsg(Object m) {
         job.put("is_at_me", isGroup && wcaiSafeIsAtMe(m));
         job.put("msg_id", msgId);
         job.put("create_time", createTime);
+        job.put("reply_state", replyState);
+        job.put("queued_at", System.nanoTime());
+        if (wcaiQueue == null || !wcaiQueue.offer(job)) {
+            wcaiTrace("事件队列已满或不可用");
+            return;
+        }
         if (wcaiTypingHint && isGroup) {
             try { insertSystemMsg(talker, "AI 正在思考…", System.currentTimeMillis()); } catch (Throwable t) {}
         }
-        if (!isText) log("WeChatAI 收到" + (isImage ? "图片" : (isEmoji ? "表情包" : "语音")) + "消息，已入队: " + talker + " · msgId=" + msgId);
-        if (wcaiQueue != null) wcaiQueue.offer(job);
+        if (!isText) wcaiTrace("媒体事件已入队: type=" + msgType);
     } catch (Throwable t) {
-        log("WeChatAI 处理消息异常: " + t);
+        log("WeChatAI 处理消息异常: " + t.getClass().getSimpleName());
     }
 }
 
@@ -332,6 +345,13 @@ boolean wcaiSafeIsAtMe(Object m) {
 
 void wcaiWorker(JSONObject job) {
     try {
+        long replyState = job.optLong("reply_state", -1L);
+        if (!wcaiCanSendReply(job.optString("talker", ""), replyState) || wcaiIsQuietNow()) return;
+        long queuedAt = job.optLong("queued_at", 0L);
+        if (queuedAt != 0L && System.nanoTime() - queuedAt >= 60000000000L) {
+            wcaiTrace("事件排队超时");
+            return;
+        }
         String msgType = job.optString("msg_type", "text");
         // B1：插件只上报图片字符串字段（md5/url/key），由 App 下载 + 解密；
         // 仍不在消息链路下载图片（WA downloadImg 在 BeanShell 多线程下会阻塞/死锁）。
@@ -349,12 +369,12 @@ void wcaiWorker(JSONObject job) {
                 if (encoded.length() > 0) {
                     imageB64 = encoded;
                     imageMime = "image/jpeg";
-                    log("WeChatAI 图片本地命中: " + resolved + " · b64Len=" + encoded.length());
+                    wcaiTrace("图片本地命中: b64Len=" + encoded.length());
                 } else {
-                    wcaiTrace("图片读取/base64 失败: " + resolved);
+                    wcaiTrace("图片读取/base64 失败");
                 }
             } else {
-                wcaiTrace("图片本地文件未找到: imgPath=" + localPath + " md5=" + imageMd5);
+                wcaiTrace("图片本地文件未找到");
             }
         }
         // 语音 ASR（2026-11-29）：worker 内读 voice2 SILK → silkToMp3 → base64（同 B1 模式：文件字节仅在微信进程内处理）
@@ -394,11 +414,12 @@ void wcaiWorker(JSONObject job) {
             imageB64,
             imageMime,
             voiceB64,
-            voiceMs
+            voiceMs,
+            replyState
         );
         wcaiReplyCount++;
     } catch (Throwable t) {
-        log("WeChatAI worker 异常: " + t);
+        log("WeChatAI worker 异常: " + t.getClass().getSimpleName());
     }
 }
 
@@ -409,45 +430,35 @@ void wcaiWorker(JSONObject job) {
  * /data/user/999/com.tencent.mm/MicroMsg，而 /data/data/com.tencent.mm 指向 user 0
  * 且对分身进程是 Permission denied —— 因此路径不能硬编码。
  * 顺序：① 宿主 Context 私有目录反推（最可靠，天然跟随当前 userId）
- *       ② harness 注入目录（wcai.mock.micromsg.dir）
- *       ③ 常见候选探测（无 Context 时的兜底）
+ *       ② 无 Context 的 JVM harness 可注入目录（wcai.mock.micromsg.dir）
  */
 String wcaiMicroMsgRoot() {
-    return wcaiMicroMsgRoot(true);
-}
-
-String wcaiMicroMsgRoot(boolean probeCandidates) {
-    // 1) /data/user/<userId>/com.tencent.mm/files → 父目录 → MicroMsg
     try {
         if (hostContext != null) {
             java.io.File files = hostContext.getFilesDir();
-            if (files != null) {
-                java.io.File dataDir = files.getParentFile();
-                if (dataDir != null) {
-                    java.io.File mm = new java.io.File(probeCandidates ? dataDir : dataDir.getCanonicalFile(), "MicroMsg");
-                    if (mm.isDirectory() && (probeCandidates || mm.equals(mm.getCanonicalFile()))) return mm.getAbsolutePath();
-                }
-            }
+            if (files == null || files.getParentFile() == null) return "";
+            java.io.File dataDir = files.getParentFile().getCanonicalFile();
+            java.io.File mm = new java.io.File(dataDir, "MicroMsg");
+            return mm.isDirectory() && mm.equals(mm.getCanonicalFile()) ? mm.getAbsolutePath() : "";
+        }
+        // 仅供无 Android Context 的 JVM 仿真注入。
+        String fixture = System.getProperty("wcai.mock.micromsg.dir", "");
+        if (fixture.length() > 0) {
+            java.io.File mm = new java.io.File(fixture);
+            if (mm.isDirectory()) return mm.getCanonicalPath();
         }
     } catch (Throwable t) {
-        wcaiTrace("microMsgRoot context failed: " + t);
+        wcaiTrace("MicroMsg 根目录不可用");
     }
-    if (!probeCandidates && hostContext != null) return "";
-    // 2/3) 注入目录 + 候选探测（不写死 userId）
-    try {
-        String[] cands = new String[] {
-            System.getProperty("wcai.mock.micromsg.dir", ""),
-            probeCandidates ? "/data/data/com.tencent.mm/MicroMsg" : "",
-            probeCandidates ? "/data/user/0/com.tencent.mm/MicroMsg" : "",
-            probeCandidates ? "/data/user/999/com.tencent.mm/MicroMsg" : ""
-        };
-        for (int i = 0; i < cands.length; i++) {
-            if (cands[i] == null || cands[i].length() == 0) continue;
-            java.io.File mm = new java.io.File(cands[i]);
-            if (mm.isDirectory()) return mm.getAbsolutePath();
-        }
-    } catch (Throwable t) {}
     return "";
+}
+
+boolean wcaiInsideRoot(java.io.File root, java.io.File file) {
+    try {
+        return file.getCanonicalPath().startsWith(root.getCanonicalPath() + java.io.File.separator);
+    } catch (Throwable t) {
+        return false;
+    }
 }
 
 // ===== B1 图片本地缓存读取（微信进程内文件，不联网、不调用 downloadImg） =====
@@ -470,20 +481,27 @@ String wcaiResolveImageFile(String localPath, String md5) {
 }
 
 String wcaiResolveOriginalByMd5(String md5) {
+    if (md5 == null || !md5.matches("[0-9a-fA-F]{32}")) return "";
+    String hash = md5.toLowerCase(java.util.Locale.ROOT);
+    return wcaiFindImage2(hash, hash + ".jpg");
+}
+
+String wcaiFindImage2(String hash, String name) {
     try {
         String root = wcaiMicroMsgRoot();
         if (root.length() == 0) return "";
         java.io.File mm = new java.io.File(root);
         java.io.File[] dirs = mm.listFiles();
         if (dirs == null) return "";
+        String relative = "image2/" + hash.substring(0, 2) + "/" + hash.substring(2, 4) + "/" + name;
+        java.io.File match = null;
         for (int i = 0; i < dirs.length; i++) {
-            java.io.File image2 = new java.io.File(dirs[i], "image2");
-            if (!image2.isDirectory()) continue;
-            java.io.File d1 = new java.io.File(image2, md5.substring(0, 2));
-            java.io.File d2 = new java.io.File(d1, md5.substring(2, 4));
-            java.io.File f = new java.io.File(d2, md5 + ".jpg");
-            if (f.isFile() && f.length() > 0) return f.getAbsolutePath();
+            java.io.File file = new java.io.File(dirs[i], relative);
+            if (!file.isFile() || file.length() == 0 || !file.equals(file.getCanonicalFile())) continue;
+            if (match != null) return "";
+            match = file;
         }
+        if (match != null && wcaiInsideRoot(mm, match)) return match.getAbsolutePath();
     } catch (Throwable t) {}
     return "";
 }
@@ -539,7 +557,7 @@ String wcaiResolveVoiceFile(String bufid, String hostId) {
         if (!id.matches("[A-Za-z0-9_-]{4,128}")) return "";
         String h = wcaiMd5Hex(id);
         if (h.length() < 4) return "";
-        String root = wcaiMicroMsgRoot(false);
+        String root = wcaiMicroMsgRoot();
         if (root.length() == 0) return "";
         java.io.File mm = new java.io.File(root).getCanonicalFile();
         java.io.File account = wcaiVoiceAccountRoot(mm);
@@ -564,68 +582,53 @@ String wcaiResolveVoiceFile(String bufid, String hostId) {
 
 /** SILK → MP3（WA 宿主 API）→ base64；任一步失败返回空串（回落占位）。临时 mp3 用后即删。 */
 String wcaiConvertVoiceToMp3Base64(String silkPath) {
+    java.io.File mp3 = null;
+    java.io.FileInputStream in = null;
+    String encoded = "";
     try {
         java.io.File sf = new java.io.File(silkPath);
-        if (!sf.isFile() || sf.length() == 0 || sf.length() > 2000000L) return "";
-        String mp3Path = cacheDir + "/wcai_voice_" + System.currentTimeMillis() + ".mp3";
-        int code = -1;
-        try { code = silkToMp3(silkPath, mp3Path); } catch (Throwable t) {
-            log("WeChatAI silkToMp3 异常: " + t);
-            return "";
+        if (sf.isFile() && sf.length() > 0 && sf.length() <= 2000000L) {
+            mp3 = new java.io.File(cacheDir, "wcai_voice_" + java.util.UUID.randomUUID() + ".mp3");
+            int code = silkToMp3(silkPath, mp3.getAbsolutePath());
+            if (code == 0 && mp3.isFile() && mp3.length() > 0 && mp3.length() <= 1200000L) {
+                in = new java.io.FileInputStream(mp3);
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                int n = 0;
+                while ((n = in.read(buf)) > 0) {
+                    if (out.size() + n > 1200000) break;
+                    out.write(buf, 0, n);
+                }
+                if (n < 0 && out.size() > 0) {
+                    encoded = android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP);
+                }
+            } else {
+                wcaiTrace("语音转码产物不可用: status=" + code);
+            }
         }
-        if (code != 0) { wcaiTrace("silkToMp3 code=" + code); return ""; }
-        java.io.File mf = new java.io.File(mp3Path);
-        if (!mf.isFile() || mf.length() == 0) return "";
-        java.io.FileInputStream fis = new java.io.FileInputStream(mf);
-        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
-        byte[] buf = new byte[16384];
-        int n = 0;
-        while ((n = fis.read(buf)) > 0) baos.write(buf, 0, n);
-        fis.close();
-        try { mf.delete(); } catch (Throwable t2) {}
-        byte[] mp3Bytes = baos.toByteArray();
-        if (mp3Bytes.length > 1500000L) return ""; // 上限 1.5MB，防超长语音撑爆事件
-        return android.util.Base64.encodeToString(mp3Bytes, android.util.Base64.NO_WRAP);
     } catch (Throwable t) {
-        log("WeChatAI 语音转码异常: " + t);
-        return "";
+        wcaiTrace("语音转码失败");
+    } finally {
+        try { if (in != null) in.close(); } catch (Throwable t) {}
+        try { if (mp3 != null) mp3.delete(); } catch (Throwable t) {}
     }
+    return encoded;
 }
 
 String wcaiResolveImageFileOnce(String localPath) {
     try {
-        if (localPath == null || localPath.length() == 0) return "";
-        // 1) 直接绝对路径（设备为 / 开头；JVM 仿真为盘符路径）
-        boolean absolute = localPath.charAt(0) == '/' || (localPath.length() > 2 && localPath.charAt(1) == ':');
-        if (absolute) {
-            java.io.File f = new java.io.File(localPath);
-            if (f.isFile() && f.length() > 0) return f.getAbsolutePath();
-        }
-        // 2) THUMBNAIL_DIRPATH://th_<hash> / 3) <md5>.jpg 原图
-        String name = "";
-        String hash = "";
-        String md5File = "";
-        if (localPath.startsWith("THUMBNAIL_DIRPATH://")) {
-            name = localPath.substring("THUMBNAIL_DIRPATH://".length());
-            hash = name.startsWith("th_") ? name.substring(3) : name;
-        } else {
-            return "";
+        if (localPath == null || localPath.length() == 0 || localPath.length() > 512) return "";
+        String prefix = "THUMBNAIL_DIRPATH://th_";
+        if (localPath.startsWith(prefix)) {
+            String hash = localPath.substring(prefix.length());
+            if (!hash.matches("[0-9a-fA-F]{4,128}")) return "";
+            return wcaiFindImage2(hash, "th_" + hash);
         }
         String root = wcaiMicroMsgRoot();
         if (root.length() == 0) return "";
-        java.io.File mm = new java.io.File(root);
-        java.io.File[] dirs = mm.listFiles();
-        if (dirs != null) {
-            for (int i = 0; i < dirs.length; i++) {
-                java.io.File image2 = new java.io.File(dirs[i], "image2");
-                if (!image2.isDirectory()) continue;
-                if (hash.length() >= 4) {
-                    java.io.File d1 = new java.io.File(image2, hash.substring(0, 2));
-                    java.io.File d2 = new java.io.File(d1, hash.substring(2, 4));
-                    java.io.File f = new java.io.File(d2, name);
-                    if (f.isFile() && f.length() > 0) return f.getAbsolutePath();
-                }
-            }
+        java.io.File file = new java.io.File(localPath);
+        if (file.isAbsolute() && file.isFile() && file.length() > 0 && wcaiInsideRoot(new java.io.File(root), file)) {
+            return file.getCanonicalPath();
         }
     } catch (Throwable t) {}
     return "";
@@ -640,15 +643,19 @@ String wcaiReadImageBase64(String path) {
         java.io.FileInputStream in = new java.io.FileInputStream(f);
         java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
         byte[] buf = new byte[8192];
+        boolean complete = false;
         try {
             int n = in.read(buf);
             while (n > 0) {
+                if (bos.size() + n > 900000) break;
                 bos.write(buf, 0, n);
                 n = in.read(buf);
             }
+            complete = n < 0;
         } finally {
             try { in.close(); } catch (Throwable t2) {}
         }
+        if (!complete || bos.size() < len) return "";
         byte[] data = bos.toByteArray();
         if (data == null || data.length < 4) return "";
         int b0 = data[0] & 0xFF;
@@ -661,7 +668,7 @@ String wcaiReadImageBase64(String path) {
         if (!jpeg && !png && !gif) return "";
         return android.util.Base64.encodeToString(data, android.util.Base64.NO_WRAP);
     } catch (Throwable t) {
-        wcaiTrace("read image base64 failed: " + t);
+        wcaiTrace("图片文件读取失败");
     }
     return "";
 }
@@ -685,36 +692,6 @@ org.w3c.dom.Element wcaiMediaElement(String xml, String tag) {
     }
 }
 
-/** 从 XML 字符串里取属性值（容忍 name = "value" 中 '=' 两侧的空格；简单扫描，不依赖正则） */
-String wcaiExtractXmlAttr(String xml, String name) {
-    try {
-        if (xml == null || xml.length() == 0 || name == null || name.length() == 0) return "";
-        int from = 0;
-        while (true) {
-            int i = xml.indexOf(name, from);
-            if (i < 0) return "";
-            from = i + name.length();
-            boolean boundary = (i == 0);
-            if (!boundary) {
-                char prev = xml.charAt(i - 1);
-                boundary = (prev == ' ' || prev == '\t' || prev == '<' || prev == '\n' || prev == '\r');
-            }
-            if (!boundary) continue;
-            int p = i + name.length();
-            while (p < xml.length() && (xml.charAt(p) == ' ' || xml.charAt(p) == '\t')) p++;
-            if (p >= xml.length() || xml.charAt(p) != '=') continue;
-            p++;
-            while (p < xml.length() && (xml.charAt(p) == ' ' || xml.charAt(p) == '\t')) p++;
-            if (p >= xml.length() || xml.charAt(p) != '"') continue;
-            int start = p + 1;
-            int end = xml.indexOf('"', start);
-            if (end < 0) return "";
-            return xml.substring(start, end);
-        }
-    } catch (Throwable t) {}
-    return "";
-}
-
 // ===== Phase C1：表情包 cdnurl 清洗 =====
 /** 清洗微信 XML 里的 cdnurl：*#* 还原为 ":"、&amp; 还原为 "&"，只接受 http/https 且长度受限 */
 String wcaiNormalizeCdnUrl(String u) {
@@ -727,23 +704,6 @@ String wcaiNormalizeCdnUrl(String u) {
         if (s.length() < 12 || s.length() > 4000) return "";
         if (!s.startsWith("http://") && !s.startsWith("https://")) return "";
         return s;
-    } catch (Throwable t) {}
-    return "";
-}
-
-/** 取 URL 的 host（仅用于日志，最多 80 字符） */
-String wcaiUrlHost(String u) {
-    try {
-        if (u == null) return "";
-        int i = u.indexOf("://");
-        if (i < 0) return "";
-        int start = i + 3;
-        int end = u.indexOf('/', start);
-        if (end < 0) end = u.indexOf('?', start);
-        if (end < 0) end = u.length();
-        String host = u.substring(start, end);
-        if (host.length() > 80) host = host.substring(0, 80);
-        return host;
     } catch (Throwable t) {}
     return "";
 }

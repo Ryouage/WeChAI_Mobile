@@ -8,6 +8,7 @@ boolean wcaiSelfTestSend = false;
 boolean wcaiTraceEnabled = false;
 long wcaiLastHeartbeatAt = 0L;
 long wcaiLastBridgeOkAt = 0L;
+Thread wcaiWakeThread = null;
 HashMap wcaiGroupNameCache = new HashMap();
 HashMap wcaiGroupCountCache = new HashMap();
 long wcaiGroupCacheAt = 0L;
@@ -44,7 +45,11 @@ void wcaiWakeApp() {
     }
 }
 
-/** 确保 App 进程被唤醒（对抗 ColorOS 等 ROM 的后台速冻），最多尝试 4 次 */
+void wcaiInterruptWakeThread() {
+    try { if (wcaiWakeThread != null) wcaiWakeThread.interrupt(); } catch (Throwable t) {}
+}
+
+/** 首次探测失败可发唤醒广播，最多探测三次。 */
 boolean wcaiEnsureAppAwake() {
     wcaiTrace("ensure start");
     for (int i = 0; i < 3; i++) {
@@ -56,22 +61,24 @@ boolean wcaiEnsureAppAwake() {
         }
         // 首次失败时异步发送唤醒广播（WA 宿主的 sendBroadcast 在某些状态下会卡住，
         // 因此放到独立线程并限时等待，绝不阻塞消息处理）
-        if (i == 0 && wcaiWakeEnabled) {
+        if (i == 0 && wcaiWakeEnabled && hostContext != null &&
+            (wcaiWakeThread == null || !wcaiWakeThread.isAlive())) {
             try {
-                Thread wakeThread = new Thread(new Runnable() {
+                wcaiWakeThread = new Thread(new Runnable() {
                     public void run() {
                         try { wcaiWakeApp(); } catch (Throwable t) {}
                     }
                 });
-                wakeThread.setDaemon(true);
-                wakeThread.start();
-                wakeThread.join(1200L);
+                wcaiWakeThread.setDaemon(true);
+                wcaiWakeThread.start();
+                wcaiWakeThread.join(1200L);
                 wcaiTrace("wake dispatched (async)");
             } catch (Throwable t) {
-                wcaiTrace("wake async error " + t);
+                wcaiTrace("wake async failed");
             }
         }
-        try { Thread.sleep(500L + i * 500L); } catch (Throwable t) {}
+        if (wcaiWorkerStop || Thread.currentThread().isInterrupted()) return false;
+        try { Thread.sleep(500L + i * 500L); } catch (InterruptedException e) { return false; }
     }
     wcaiTrace("ensure fail");
     return false;
@@ -108,7 +115,7 @@ boolean wcaiSyncConfigFromApp() {
     JSONObject cfg = root.optJSONObject("config");
     if (cfg == null) return false;
     try {
-        wcaiEnabled = cfg.optBoolean("enabled", wcaiEnabled);
+        wcaiSetRepliesEnabled(cfg.optBoolean("enabled", wcaiRepliesEnabled()));
         wcaiTriggerMode = cfg.optString("trigger_mode", wcaiTriggerMode);
         wcaiKeyword = cfg.optString("keyword", wcaiKeyword);
         wcaiPrefix = cfg.optString("prefix", wcaiPrefix);
@@ -131,7 +138,7 @@ boolean wcaiSyncConfigFromApp() {
         log("WeChatAI 已从 App 同步配置");
         return true;
     } catch (Throwable t) {
-        log("WeChatAI 配置解析失败: " + t);
+        log("WeChatAI 配置解析失败: " + t.getClass().getSimpleName());
         return false;
     }
 }
@@ -161,7 +168,7 @@ void wcaiSendHeartbeat() {
         wcaiLastHeartbeatAt = System.currentTimeMillis();
         if (resp != null) wcaiLastBridgeOkAt = System.currentTimeMillis();
     } catch (Throwable t) {
-        log("WeChatAI 心跳失败: " + t);
+        log("WeChatAI 心跳失败: " + t.getClass().getSimpleName());
     }
 }
 
@@ -267,14 +274,20 @@ JSONArray wcaiHistoryArray(String talker, long currentMsgId) {
             item.put("sender", hSender == null ? "" : hSender);
             item.put("sender_name", hName == null ? "" : hName);
             item.put("is_self", self);
-            item.put("text", text);
+            item.put("text", text.length() > 4000 ? text.substring(0, 4000) : text);
+            if (id > 0L) item.put("msg_id", id);
             item.put("create_time", ctime);
             arr.put(item);
         }
     } catch (Throwable t) {
-        log("WeChatAI 读取历史失败: " + t);
+        log("WeChatAI 读取历史失败: " + t.getClass().getSimpleName());
     }
     return arr;
+}
+
+String wcaiEventId(long msgId, long createTime) {
+    if (msgId <= 0L) return "evt-" + java.util.UUID.randomUUID().toString();
+    return "evt-" + msgId + "-" + createTime;
 }
 
 String wcaiBuildEvent(String talker, String sender, String senderName, String content,
@@ -286,7 +299,7 @@ String wcaiBuildEvent(String talker, String sender, String senderName, String co
     try {
         JSONObject root = new JSONObject();
         root.put("protocol", 1);
-        root.put("event_id", "evt-" + msgId + "-" + createTime);
+        root.put("event_id", wcaiEventId(msgId, createTime));
         root.put("plugin_version", pluginVersion);
         JSONObject host = new JSONObject();
         host.put("ver_name", String.valueOf(hostVerName));
@@ -310,7 +323,7 @@ String wcaiBuildEvent(String talker, String sender, String senderName, String co
         if (imageB64 != null && imageB64.length() > 0) message.put("image_b64", imageB64);
         if (imageMime != null && imageMime.length() > 0) message.put("image_mime", imageMime);
         if (mediaPath != null && mediaPath.length() > 0) message.put("media_path", mediaPath);
-        // 语音 ASR（2026-11-29）可选字段：voice_b64（mp3 base64 ≤1.5MB）/ voice_ms（时长）；
+        // 可选 voice_b64（MP3 原始字节 ≤1,200,000）/ voice_ms（时长）。
         // 旧 App 忽略未知字段；不带时 App 按占位处理（与图片/表情包同一降级语义）。
         if (voiceB64 != null && voiceB64.length() > 0) message.put("voice_b64", voiceB64);
         if (voiceMs > 0) message.put("voice_ms", voiceMs);
@@ -323,11 +336,33 @@ String wcaiBuildEvent(String talker, String sender, String senderName, String co
             extra.put("member_count", wcaiGroupCount(talker));
         }
         root.put("extra", extra);
-        return root.toString();
+        return wcaiBoundEvent(root, message);
     } catch (Throwable t) {
-        log("WeChatAI 组装事件失败: " + t);
+        log("WeChatAI 组装事件失败: " + t.getClass().getSimpleName());
         return null;
     }
+}
+
+String wcaiBoundEvent(JSONObject root, JSONObject message) {
+    try {
+        int maxBytes = 2097152;
+        String body = root.toString();
+        if (body.getBytes("UTF-8").length <= maxBytes) return body;
+        message.remove("voice_b64");
+        body = root.toString();
+        if (body.getBytes("UTF-8").length <= maxBytes) return body;
+        message.remove("image_b64");
+        message.remove("image_mime");
+        root.put("history", new JSONArray());
+        body = root.toString();
+        if (body.getBytes("UTF-8").length <= maxBytes) return body;
+        String content = message.optString("text", "");
+        message.put("text", content.substring(0, Math.min(content.length(), 200000)));
+        body = root.toString();
+        if (body.getBytes("UTF-8").length <= maxBytes) return body;
+    } catch (Throwable t) {}
+    wcaiTrace("事件超过桥接大小上限");
+    return null;
 }
 
 android.os.PowerManager.WakeLock wcaiAcquireReplyWakeLock() {
@@ -347,22 +382,28 @@ void wcaiReleaseReplyWakeLock(android.os.PowerManager.WakeLock wl) {
     try { if (wl != null && wl.isHeld()) wl.release(); } catch (Throwable t) {}
 }
 
+boolean wcaiCanSendReply(String talker, long replyState) {
+    return Thread.currentThread() == wcaiWorkerThread && !wcaiWorkerStop
+        && !wcaiIsMuted(talker) && (replyState & 1L) == 0L && wcaiReplyState.get() == replyState;
+}
+
 void wcaiDispatchToApp(String talker, String sender, String senderName, String content,
                        boolean isGroup, boolean isAtMe, long msgId, long createTime,
                        String msgType, String mediaPath,
                        String imageMd5, String imageUrl, String imageKey,
                        String imageB64, String imageMime,
-                       String voiceB64, long voiceMs) {
+                       String voiceB64, long voiceMs, long replyState) {
+    if (!wcaiCanSendReply(talker, replyState)) return;
     // 等 App 回复期间持有 PARTIAL_WAKE_LOCK，避免 ROM 在等待窗口把微信进程冻结导致回复延迟
     android.os.PowerManager.WakeLock wcaiReplyLock = wcaiAcquireReplyWakeLock();
     try {
         if (!wcaiEnsureAppAwake()) {
-            log("WeChatAI App 唤醒失败，消息未送达: [" + msgType + "] " + content);
+            log("WeChatAI App 唤醒失败，消息未送达: type=" + msgType);
             wcaiNotifyErrorThrottled("WeChatAI App 未运行或被系统冻结，暂时无法回复");
             return;
         }
         String eventJson = wcaiBuildEvent(talker, sender, senderName, content, isGroup, isAtMe, msgId, createTime, msgType, mediaPath, imageMd5, imageUrl, imageKey, imageB64, imageMime, voiceB64, voiceMs);
-        if (eventJson == null) return;
+        if (eventJson == null || !wcaiCanSendReply(talker, replyState)) return;
         long t0 = System.currentTimeMillis();
         String resp = wcaiHttpPost("/v1/event", eventJson, 180000);
         long cost = System.currentTimeMillis() - t0;
@@ -372,17 +413,18 @@ void wcaiDispatchToApp(String talker, String sender, String senderName, String c
             return;
         }
         wcaiLastBridgeOkAt = System.currentTimeMillis();
-        wcaiTrace("event resp len=" + resp.length() + " body=" + wcaiShortText(resp));
-        wcaiHandleAppResponse(talker, sender, isGroup, isAtMe, resp, cost);
+        wcaiTrace("event resp len=" + resp.length());
+        if (!wcaiCanSendReply(talker, replyState)) return;
+        wcaiHandleAppResponse(talker, sender, isGroup, isAtMe, resp, cost, replyState);
     } catch (Throwable t) {
-        log("WeChatAI 调度异常: " + t);
+        log("WeChatAI 调度异常");
     } finally {
         wcaiReleaseReplyWakeLock(wcaiReplyLock);
     }
 }
 
-void wcaiHandleAppResponse(String talker, String sender, boolean isGroup, boolean isAtMe, String resp, long cost) {
-    wcaiTrace("handle resp begin talker=" + talker);
+void wcaiHandleAppResponse(String talker, String sender, boolean isGroup, boolean isAtMe, String resp, long cost, long replyState) {
+    wcaiTrace("handle resp begin");
     try {
         JSONObject root = new JSONObject(resp);
         boolean ok = root.optBoolean("ok", false);
@@ -408,43 +450,45 @@ void wcaiHandleAppResponse(String talker, String sender, boolean isGroup, boolea
             if (texts.isEmpty() && !hasMedia) return;
             long delay = reply.optLong("delay_ms", 600L);
             if (delay > 0) {
-                try { Thread.sleep(Math.min(delay, 6000L)); } catch (Throwable t) {}
+                try { Thread.sleep(Math.min(delay, 6000L)); } catch (InterruptedException e) { return; }
             }
             int maxParts = wcaiMaxParts <= 0 ? 1 : wcaiMaxParts;
             int sent = 0;
-            wcaiTrace("reply begin talker=" + talker + " parts=" + texts.size());
+            wcaiTrace("reply begin parts=" + texts.size());
             for (int i = 0; i < texts.size() && i < maxParts; i++) {
                 String out = String.valueOf(texts.get(i));
                 if (wcaiReplyPrefix != null && wcaiReplyPrefix.length() > 0) out = wcaiReplyPrefix + out;
                 if (isGroup && wcaiGroupAtReply && isAtMe && i == 0 && sender != null && sender.length() > 0) {
                     out = "[AtWx=" + sender + "] " + out;
                 }
-                wcaiTrace("sendText begin " + i + " text=" + out);
+                wcaiTrace("sendText begin " + i + " chars=" + out.length());
+                if (!wcaiCanSendReply(talker, replyState)) return;
                 try {
                     sendText(talker, out);
                     wcaiTrace("sendText ok " + i);
                 } catch (Throwable st) {
-                    wcaiTrace("sendText error " + i + " " + st);
-                    log("WeChatAI 发送失败: " + st);
+                    wcaiTrace("sendText error " + i);
+                    log("WeChatAI 发送失败");
                 }
                 sent++;
                 if (i < texts.size() - 1) {
-                    try { Thread.sleep(400L + i * 150L); } catch (Throwable t) {}
+                    try { Thread.sleep(400L + i * 150L); } catch (InterruptedException e) { return; }
                 }
             }
             wcaiTrace("reply done sent=" + sent);
             log("WeChatAI 已回复 " + wcaiDisplayName(sender, talker) + " · " + sent + " 段 · " + cost + "ms");
             // Phase C3：App 随回复下发的媒体（重发最近图片/表情包）
             if (hasMedia) {
-                try { Thread.sleep(300L); } catch (Throwable t) {}
-                wcaiSendAppMedia(talker, mediaArr.optJSONObject(0));
+                try { Thread.sleep(300L); } catch (InterruptedException e) { return; }
+                if (!wcaiCanSendReply(talker, replyState)) return;
+                wcaiSendAppMedia(talker, mediaArr.optJSONObject(0), replyState);
             }
         } else if (ok && "skip".equals(action)) {
-            log("WeChatAI 跳过回复: " + root.optString("reason", ""));
+            log("WeChatAI 跳过回复");
         } else {
             String code = root.optString("code", "error");
-            String message = root.optString("message", "");
-            log("WeChatAI 引擎错误 " + code + ": " + message);
+            if (!code.matches("[a-z_]{1,40}")) code = "error";
+            log("WeChatAI 引擎错误: " + code);
             if ("llm_not_configured".equals(code)) {
                 wcaiNotifyErrorThrottled("请在 WeChatAI App 中配置大模型");
             } else if (!"rate_limited".equals(code) && !"contact_muted".equals(code)) {
@@ -452,14 +496,14 @@ void wcaiHandleAppResponse(String talker, String sender, boolean isGroup, boolea
             }
         }
     } catch (Throwable t) {
-        wcaiTrace("handle resp error " + t);
-        log("WeChatAI 解析回复失败: " + t);
+        wcaiTrace("handle resp error");
+        log("WeChatAI 解析回复失败");
     }
     wcaiTrace("handle resp end");
 }
 
 /** Phase C3：把 App 随回复下发的媒体（base64）写入插件缓存目录，并调用 WA sendImage 发送 */
-void wcaiSendAppMedia(String talker, JSONObject media) {
+void wcaiSendAppMedia(String talker, JSONObject media, long replyState) {
     try {
         if (media == null) { wcaiTrace("media send: media null"); return; }
         String b64 = media.optString("b64", "");
@@ -500,12 +544,13 @@ void wcaiSendAppMedia(String talker, JSONObject media) {
             log("WeChatAI 重发媒体写入失败");
             return;
         }
+        if (!wcaiCanSendReply(talker, replyState)) return;
         sendImage(talker, f.getAbsolutePath());
         wcaiTrace("media sendImage ok talker=" + talker);
         log("WeChatAI 已重发媒体: " + name + " · " + f.length() + "B · kind=" + media.optString("kind", "image"));
     } catch (Throwable t) {
-        wcaiTrace("media send EX: " + t);
-        log("WeChatAI 重发媒体失败: " + t);
+        wcaiTrace("media send exception: " + t.getClass().getSimpleName());
+        log("WeChatAI 重发媒体失败");
     }
 }
 

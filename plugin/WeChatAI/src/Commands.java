@@ -13,13 +13,13 @@ void wcaiHandleCommand(String talker, String content) {
             return;
         }
         if (arg.equals("on")) {
-            wcaiEnabled = true;
+            wcaiSetRepliesEnabled(true);
             wcaiSaveConfig();
             sendText(talker, "WeChatAI 自动回复已开启");
             return;
         }
         if (arg.equals("off")) {
-            wcaiEnabled = false;
+            wcaiSetRepliesEnabled(false);
             wcaiSaveConfig();
             sendText(talker, "WeChatAI 自动回复已关闭");
             return;
@@ -85,7 +85,7 @@ void wcaiSendHelp(String talker) {
 void wcaiSendStatus(String talker) {
     StringBuilder sb = new StringBuilder();
     sb.append("WeChatAI 状态\n");
-    sb.append("自动回复: ").append(wcaiEnabled ? "开启" : "关闭").append("\n");
+    sb.append("自动回复: ").append(wcaiRepliesEnabled() ? "开启" : "关闭").append("\n");
     sb.append("桥接: ").append(wcaiBridgeAddress()).append("\n");
     sb.append("令牌: ").append(wcaiMaskToken(wcaiBridgeToken)).append("\n");
     sb.append("私聊触发: ").append(wcaiTriggerMode).append("\n");

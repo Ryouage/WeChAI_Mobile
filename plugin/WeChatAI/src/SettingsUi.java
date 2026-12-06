@@ -14,7 +14,7 @@ void wcaiOpenSettings() {
             return;
         }
         String[] items = new String[]{
-            "自动回复: " + (wcaiEnabled ? "开启" : "关闭"),
+            "自动回复: " + (wcaiRepliesEnabled() ? "开启" : "关闭"),
             "桥接地址: " + wcaiBridgeAddress(),
             "访问令牌: " + wcaiMaskToken(wcaiBridgeToken),
             "测试连接",
@@ -33,9 +33,9 @@ void wcaiOpenSettings() {
         builder.setItems(items, new DialogInterface.OnClickListener() {
             public void onClick(DialogInterface dialog, int which) {
                 if (which == 0) {
-                    wcaiEnabled = !wcaiEnabled;
+                    wcaiSetRepliesEnabled(!wcaiRepliesEnabled());
                     wcaiSaveConfig();
-                    toast(wcaiEnabled ? "自动回复已开启" : "自动回复已关闭");
+                    toast(wcaiRepliesEnabled() ? "自动回复已开启" : "自动回复已关闭");
                     wcaiOpenSettings();
                 } else if (which == 1) {
                     wcaiShowTextInput(activity, "桥接地址", wcaiBridgeAddress(), false, "127.0.0.1:18765", 1);
@@ -333,7 +333,7 @@ String wcaiSafeNick(String wxid) {
 void wcaiShowStatusDialog(Activity activity) {
     try {
         StringBuilder sb = new StringBuilder();
-        sb.append("自动回复: ").append(wcaiEnabled ? "开启" : "关闭").append("\n");
+        sb.append("自动回复: ").append(wcaiRepliesEnabled() ? "开启" : "关闭").append("\n");
         sb.append("桥接: ").append(wcaiBridgeAddress()).append("\n");
         sb.append("令牌: ").append(wcaiMaskToken(wcaiBridgeToken)).append("\n");
         sb.append("私聊: ").append(wcaiModeName(wcaiTriggerMode)).append("\n");

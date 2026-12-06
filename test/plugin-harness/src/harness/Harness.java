@@ -5,11 +5,18 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.*;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.*;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** WeChatAI WAuxiliary 插件 JVM 仿真测试 */
 public class Harness {
@@ -17,6 +24,24 @@ public class Harness {
     static Interpreter interp;
     /** 插件缓存目录（注入 cacheDir 的同源副本，供断言文件未逃逸） */
     static String cacheDir = "";
+    public static final class MockContext {
+        private final File filesDir;
+
+        MockContext(Path filesDir) { this.filesDir = filesDir.toFile(); }
+        public File getFilesDir() { return filesDir; }
+        public Object getSystemService(String name) { return null; }
+        final AtomicInteger wakeCalls = new AtomicInteger();
+        volatile CountDownLatch releaseWake;
+        public void sendBroadcast(android.content.Intent intent) {
+            wakeCalls.incrementAndGet();
+            CountDownLatch release = releaseWake;
+            if (release != null) {
+                try { release.await(10, TimeUnit.SECONDS); }
+                catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+            }
+        }
+    }
+
     static int passed = 0;
     static final List<String> failures = new ArrayList<>();
     static long msgIdSeq = 2000L;
@@ -62,6 +87,18 @@ public class Harness {
 
         String prelude = new String(Files.readAllBytes(preludeFile), StandardCharsets.UTF_8);
         interp.eval(prelude, interp.getNameSpace());
+        Properties info = new Properties();
+        try (Reader reader = Files.newBufferedReader(pluginDir.resolve("info.prop"), StandardCharsets.UTF_8)) {
+            info.load(reader);
+        }
+        interp.set("pluginVersion", info.getProperty("version", "unknown").trim());
+        Path fixtureRoot = Paths.get(cacheDir).resolve("users");
+        Path cloneFiles = Files.createDirectories(fixtureRoot.resolve("999/com.tencent.mm/files"));
+        Path mainFiles = Files.createDirectories(fixtureRoot.resolve("0/com.tencent.mm/files"));
+        Path mainMmRoot = Files.createDirectories(mainFiles.resolveSibling("MicroMsg"));
+        File mockMmRoot = Files.createDirectories(cloneFiles.resolveSibling("MicroMsg")).toFile();
+        MockContext context = new MockContext(cloneFiles);
+        interp.set("hostContext", context);
         runtime.evalFile("main.java");
         interp.eval("onLoad();", interp.getNameSpace());
 
@@ -157,6 +194,15 @@ public class Harness {
         // 10. 多段回复 + 回复前缀（仅 mock 模式）
         if (!realMode) {
         host.replyMode = "multi";
+        interp.set("wcaiMaxParts", 1);
+        int beforeLimited = host.eventCount;
+        host.sent.clear();
+        deliver(msg("wxid_cap", "wxid_cap", false, false, "发送上限", false));
+        deliver(msg("wxid_cap_next", "wxid_cap_next", false, false, "发送上限后的标记", false));
+        check("每条事件只 POST 一次且发送分段受配置限制",
+            waitUntil(() -> sentTo("wxid_cap_next") == 1, 8000)
+                && host.eventCount == beforeLimited + 2 && sentTo("wxid_cap") == 1);
+        interp.set("wcaiMaxParts", 2);
         interp.set("wcaiReplyPrefix", "[AI] ");
         host.sent.clear();
         deliver(msg("wxid_friend", "wxid_friend", false, false, "多段", false));
@@ -344,7 +390,7 @@ public class Harness {
         host.history.add(histImage);
 
         // B1：真实本地 JPEG 夹具（模拟微信已解密的缩略图文件）
-        Path fakeJpeg = Files.createTempFile("wcai-img-", ".jpg");
+        Path fakeJpeg = Files.createTempFile(mockMmRoot.toPath(), "wcai-img-", ".jpg");
         Files.write(fakeJpeg, new byte[]{ (byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0,
             0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00,
             0x00, 0x01, 0x00, 0x01, 0x00, 0x00, (byte) 0xFF, (byte) 0xD9 });
@@ -428,31 +474,48 @@ public class Harness {
         // ===== 多用户（应用分身）支持：MicroMsg 根目录动态解析（插件 1.4.2） =====
         // 回归护栏：根目录下存在 voice2 子目录（真机结构）时，图片解析不得因未定义变量抛
         // EvaluationError（BeanShell 不捕获）而整条消息不回复——该 bug 只在真机路径暴露。
-        java.io.File mockMmRoot = new java.io.File(cacheDir, "wcai_mock_micromsg");
         java.io.File mmAcct = new java.io.File(mockMmRoot, "0123456789abcdef0123456789abcdef");
         new java.io.File(mmAcct, "voice2/ab/cd").mkdirs();
         java.io.File mmThumbDir = new java.io.File(mmAcct, "image2/ef/01");
         mmThumbDir.mkdirs();
         java.io.File mmThumb = new java.io.File(mmThumbDir, "th_ef0123456789abcdef0123456789abcd");
-        try {
-            java.nio.file.Files.copy(java.nio.file.Paths.get(fakeJpegPath), mmThumb.toPath(),
-                java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-        } catch (Throwable t) {}
-        String prevMmRoot = System.getProperty("wcai.mock.micromsg.dir", "");
-        System.setProperty("wcai.mock.micromsg.dir", mockMmRoot.getAbsolutePath());
+        byte[] cloneThumb = { (byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 0x01, 0x22 };
+        byte[] mainThumb = { (byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 0x02, 0x33 };
+        Files.write(mmThumb.toPath(), cloneThumb);
+        Path mainThumbPath = mainMmRoot.resolve(mockMmRoot.toPath().relativize(mmThumb.toPath()));
+        Files.createDirectories(mainThumbPath.getParent());
+        Files.write(mainThumbPath, mainThumb);
+        System.setProperty("wcai.mock.micromsg.dir", mainMmRoot.toString());
+
+        String thumbnail = "THUMBNAIL_DIRPATH://th_ef0123456789abcdef0123456789abcd";
+        check("分身 Context 优先于 mock 根目录", mockMmRoot.getCanonicalPath().equals(interp.eval("wcaiMicroMsgRoot();")));
+        check("缩略图解析只返回分身文件", mmThumb.getCanonicalPath().equals(
+            interp.eval("wcaiResolveImageFileOnce(\"" + thumbnail + "\");")));
+        check("跨用户绝对图片路径拒绝", "".equals(
+            interp.eval("wcaiResolveImageFileOnce(" + JSONObject.quote(mainThumbPath.toString()) + ");")));
+
+        String originalMd5 = "fa013456789abcdef0123456789abcde";
+        Path original = mmAcct.toPath().resolve("image2/fa/01/" + originalMd5 + ".jpg");
+        Files.createDirectories(original.getParent());
+        byte[] originalBytes = { (byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 0x03, 0x44 };
+        Files.write(original, originalBytes);
+        check("原图 MD5 兜底命中精确文件", original.toFile().getCanonicalPath().equals(
+            interp.eval("wcaiResolveOriginalByMd5(\"" + originalMd5 + "\");")));
+        check("非法 MD5 和缩略图片段被拒绝", "".equals(interp.eval("wcaiResolveOriginalByMd5(\"../bad\");"))
+            && "".equals(interp.eval("wcaiResolveImageFileOnce(\"THUMBNAIL_DIRPATH://th_../bad\");")));
 
         host.sent.clear();
         MockMsg mmMsg = mediaMsg("wxid_friend", "wxid_friend", false, false, "image", false);
-        mmMsg.imgPath = "THUMBNAIL_DIRPATH://th_ef0123456789abcdef0123456789abcd";
+        mmMsg.imgPath = thumbnail;
         deliver(mmMsg);
         boolean mmReplied = waitUntil(() -> host.sent.size() >= 1, 8000);
         check("MicroMsg 根目录含 voice2 时图片仍触发回复（未定义变量回归护栏）", mmReplied);
         if (mmReplied && !realMode) {
             JSONObject mm = new JSONObject(host.lastEventBody).getJSONObject("message");
-            check("按动态 MicroMsg 根目录解析出缩略图并上报 image_b64", mm.optString("image_b64", "").length() > 0);
+            check("事件上报分身缩略图准确字节", Arrays.equals(cloneThumb,
+                Base64.getDecoder().decode(mm.optString("image_b64", ""))));
         }
-        if (prevMmRoot.length() > 0) System.setProperty("wcai.mock.micromsg.dir", prevMmRoot);
-        else System.clearProperty("wcai.mock.micromsg.dir");
+
 
         // getImageMsg() 返回 null 时优雅降级：仍回复、不带图片字段、不崩溃
         host.sent.clear();
@@ -525,7 +588,9 @@ public class Harness {
         Files.createDirectories(newer.getParent());
         byte[] otherBytes = { 0x02, 0x55 };
         Files.write(newer, otherBytes);
-        System.setProperty("wcai.mock.micromsg.dir", mockMmRoot.getAbsolutePath());
+        Path otherUserVoice = mainMmRoot.resolve(mockMmRoot.toPath().relativize(exact));
+        Files.createDirectories(otherUserVoice.getParent());
+        Files.write(otherUserVoice, otherBytes);
         String resolveBufid = "wcaiResolveVoiceFile(\"" + bufid + "\", \"\");";
         check("当前账号无法确认时不定位语音", "".equals(interp.eval(resolveBufid)));
         interp.set("testVoiceAccount", null);
@@ -635,8 +700,57 @@ public class Harness {
         }
         check("语音精确定位及回落均无 BeanShell 求值异常", host.logs.subList(logsBeforeVoice, host.logs.size())
             .stream().noneMatch(l -> l.contains("EvaluationError") || l.contains("worker 异常")));
-        if (prevMmRoot.length() > 0) System.setProperty("wcai.mock.micromsg.dir", prevMmRoot);
-        else System.clearProperty("wcai.mock.micromsg.dir");
+        if (!realMode) {
+            String singleQuoted = "<msg><voicemsg bufid='" + bufid + "' voicelength='3200'/></msg>";
+            interp.set("testXml", singleQuoted);
+            check("零消息 ID 和未知时间不会合并成同一个事件",
+                !interp.eval("wcaiEventId(0L, 0L);").equals(interp.eval("wcaiEventId(0L, 0L);")));
+            check("XML 属性支持单引号", Boolean.TRUE.equals(interp.eval(
+                "wcaiMediaElement(testXml, \"voicemsg\").getAttribute(\"voicelength\").equals(\"3200\");")));
+            interp.set("testXml", "<msg><other bufid='" + bufid + "'/><voicemsg description=\"bufid='other'\"/></msg>");
+            check("XML 不会读取其它标签或引号内伪属性", "".equals(interp.eval(
+                "wcaiMediaElement(testXml, \"voicemsg\").getAttribute(\"bufid\");")));
+
+            interp.set("testVoicePath", exact.toString());
+            host.voiceOutputBytes = 1_200_000;
+            String exactB64 = (String) interp.eval("wcaiConvertVoiceToMp3Base64(testVoicePath);");
+            check("语音 1,200,000 字节可上报", Base64.getDecoder().decode(exactB64).length == 1_200_000);
+            host.voiceOutputBytes++;
+            check("语音超过 1,200,000 字节回落", "".equals(
+                interp.eval("wcaiConvertVoiceToMp3Base64(testVoicePath);")));
+            host.failVoiceAfterWrite = true;
+            check("转码产物写入后返回失败仍回落", "".equals(
+                interp.eval("wcaiConvertVoiceToMp3Base64(testVoicePath);")));
+            host.failVoiceAfterWrite = false;
+            Files.delete(ambiguous);
+            int beforeOversizeVoice = host.silkToMp3Calls;
+            host.sent.clear();
+            MockMsg oversizedMsg = mediaMsg("wxid_voice_limit", "wxid_voice_limit", false, false, "voice", false);
+            oversizedMsg.imgPath = hostVoice.imgPath;
+            deliver(oversizedMsg);
+            check("转码附件超限时，实际 POST 仍带有语音占位",
+                waitUntil(() -> sentTo("wxid_voice_limit") == 1, 8000)
+                    && host.silkToMp3Calls == beforeOversizeVoice + 1
+                    && "[语音]".equals(new JSONObject(host.lastEventBody).getJSONObject("message").optString("text"))
+                    && !new JSONObject(host.lastEventBody).getJSONObject("message").has("voice_b64"));
+            host.voiceOutputBytes = 0;
+            try (var files = Files.list(Paths.get(cacheDir))) {
+                check("转码成功、超限、失败均清理临时文件", files.noneMatch(f -> f.getFileName().toString().startsWith("wcai_voice_")));
+            }
+
+            JSONObject oversizedVoice = new JSONObject().put("text", "[语音]").put("voice_b64", "A".repeat(1_600_000));
+            JSONObject oversized = new JSONObject().put("message", oversizedVoice)
+                .put("history", new JSONArray().put("汉".repeat(200_000)));
+            interp.set("testEnvelope", oversized);
+            String safe = (String) interp.eval("wcaiBoundEvent(testEnvelope, testEnvelope.getJSONObject(\"message\"));");
+            JSONObject reduced = new JSONObject(safe);
+            check("语音事件总长按 UTF-8 控制且保留占位和历史",
+                safe.getBytes(StandardCharsets.UTF_8).length <= 2 * 1024 * 1024
+                && !reduced.getJSONObject("message").has("voice_b64")
+                && "[语音]".equals(reduced.getJSONObject("message").optString("text"))
+                && reduced.getJSONArray("history").length() == 1);
+        }
+        System.clearProperty("wcai.mock.micromsg.dir");
 
         // 群聊图片：未 @ 不触发，@ 才触发
         host.sent.clear();
@@ -669,6 +783,109 @@ public class Harness {
         deliver(msg("wxid_friend", "wxid_friend", false, false, "文本回归验证", false));
         check("媒体用例后文本链路仍正常回复", waitUntil(() -> host.sent.size() >= 1, 8000));
 
+        if (!realMode) {
+            checkSlowResponseDeadline(port);
+            host.sent.clear();
+            int beforeQueue = host.eventCount;
+            CountDownLatch releaseQueue = new CountDownLatch(1);
+            host.releaseEvent = releaseQueue;
+            try {
+                deliver(msg("wxid_friend", "wxid_friend", false, false, "队列测试首条", false));
+                check("队列测试首条进入桥接", waitUntil(() -> host.eventCount == beforeQueue + 1, 5000));
+                interp.eval("for (int i=0; i<64; i++) { JSONObject q = new JSONObject(); q.put(\"kind\", \"event\"); "
+                    + "q.put(\"talker\", \"wxid_friend\"); q.put(\"reply_state\", wcaiReplyState.get()); q.put(\"queued_at\", System.nanoTime()-61000000000L); wcaiQueue.offer(q); }");
+                deliver(msg("wxid_overflow", "wxid_overflow", false, false, "满队列丢弃此事件", false));
+                check("事件入口保持 64 条上限", Integer.valueOf(64).equals(interp.eval("wcaiQueue.size();")));
+            } finally {
+                host.releaseEvent = null;
+                releaseQueue.countDown();
+            }
+            check("过期事件消费时丢弃", waitUntil(() -> {
+                try { return Boolean.TRUE.equals(interp.eval("wcaiQueue.isEmpty();")); }
+                catch (Exception ignored) { return false; }
+            }, 5000));
+            deliver(msg("wxid_queue_next", "wxid_queue_next", false, false, "队列清空后的标记", false));
+            check("溢出及过期任务均未发往桥接",
+                waitUntil(() -> sentTo("wxid_queue_next") == 1, 8000)
+                    && host.eventCount == beforeQueue + 2 && sentTo("wxid_overflow") == 0);
+
+            int beforeDisable = host.eventCount;
+            CountDownLatch releaseDisabled = new CountDownLatch(1);
+            host.releaseEvent = releaseDisabled;
+            host.sent.clear();
+            try {
+                deliver(msg("wxid_disable", "wxid_disable", false, false, "停用前在途消息", false));
+                check("停用测试首条进入桥接", waitUntil(() -> host.eventCount == beforeDisable + 1, 5000));
+                deliver(msg("wxid_disable", "wxid_disable", false, false, "停用前排队消息", false));
+                deliver(msg("wxid_control", "wxid_self", true, false, "/ai off", false));
+            } finally {
+                host.releaseEvent = null;
+                releaseDisabled.countDown();
+            }
+            check("停用后在途回复与已排队事件均丢弃", waitUntil(() -> {
+                try { return Boolean.TRUE.equals(interp.eval("wcaiQueue.isEmpty();")); }
+                catch (Exception ignored) { return false; }
+            }, 5000) && host.eventCount == beforeDisable + 1 && sentTo("wxid_disable") == 0);
+            deliver(msg("wxid_control", "wxid_self", true, false, "/ai on", false));
+
+            int beforeRestart = host.eventCount;
+            CountDownLatch releaseRestart = new CountDownLatch(1);
+            host.releaseEvent = releaseRestart;
+            try {
+                deliver(msg("wxid_old", "wxid_old", false, false, "重新启用前的在途消息", false));
+                check("快速停用测试首条进入桥接", waitUntil(() -> host.eventCount == beforeRestart + 1, 5000));
+                deliver(msg("wxid_old", "wxid_old", false, false, "重新启用前的排队消息", false));
+                deliver(msg("wxid_control", "wxid_self", true, false, "/ai off", false));
+                deliver(msg("wxid_control", "wxid_self", true, false, "/ai on", false));
+                deliver(msg("wxid_fresh", "wxid_fresh", false, false, "重新启用后的消息", false));
+            } finally {
+                host.releaseEvent = null;
+                releaseRestart.countDown();
+            }
+            check("重新启用只回复新事件", waitUntil(() -> sentTo("wxid_fresh") == 1, 8000)
+                && host.eventCount == beforeRestart + 2 && sentTo("wxid_old") == 0);
+
+            CountDownLatch releaseFirstPart = new CountDownLatch(1);
+            host.replyMode = "media";
+            host.afterSendText = talker -> {
+                if ("wxid_disable_media".equals(talker)) {
+                    try { releaseFirstPart.await(5, TimeUnit.SECONDS); }
+                    catch (InterruptedException ignored) { Thread.currentThread().interrupt(); }
+                }
+            };
+            try {
+                deliver(msg("wxid_disable_media", "wxid_disable_media", false, false, "带媒体回复", false));
+                check("停用前回复正文已交给宿主", waitUntil(() -> sentTo("wxid_disable_media") == 1, 5000));
+                deliver(msg("wxid_control", "wxid_self", true, false, "/ai off", false));
+                deliver(msg("wxid_control", "wxid_self", true, false, "/ai on", false));
+            } finally {
+                host.afterSendText = null;
+                host.replyMode = "reply";
+                releaseFirstPart.countDown();
+            }
+            deliver(msg("wxid_media_next", "wxid_media_next", false, false, "媒体回复后的标记", false));
+            check("停用作废上一条回复尚未发送的媒体", waitUntil(() -> sentTo("wxid_media_next") == 1, 8000)
+                && host.sentImages.stream().noneMatch(sent -> "wxid_disable_media".equals(sent.talker)));
+
+            int closedPort;
+            try (java.net.ServerSocket closed = new java.net.ServerSocket(0)) {
+                closedPort = closed.getLocalPort();
+            }
+            CountDownLatch releaseWake = new CountDownLatch(1);
+            context.releaseWake = releaseWake;
+            try {
+                interp.set("wcaiBridgePort", closedPort);
+                Object first = interp.eval("wcaiEnsureAppAwake();");
+                Object second = interp.eval("wcaiEnsureAppAwake();");
+                check("慢唤醒不叠加广播线程", Boolean.FALSE.equals(first) && Boolean.FALSE.equals(second)
+                    && context.wakeCalls.get() == 1);
+            } finally {
+                interp.set("wcaiBridgePort", port);
+                releaseWake.countDown();
+                context.releaseWake = null;
+            }
+        }
+
         // 13. 卸载清理
         interp.eval("onUnload();", interp.getNameSpace());
         check("onUnload 不抛异常且记录日志", host.logs.stream().anyMatch(l -> l.contains("已卸载")));
@@ -680,6 +897,62 @@ public class Harness {
         if (!failures.isEmpty()) return 1;
         System.out.println("全部通过 ✓");
         return 0;
+    }
+
+    static long sentTo(String talker) {
+        synchronized (host.sent) {
+            return host.sent.stream().filter(sent -> talker.equals(sent.talker)).count();
+        }
+    }
+
+    static void checkSlowResponseDeadline(int bridgePort) throws Exception {
+        try (ServerSocket listener = new ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))) {
+            AtomicInteger requests = new AtomicInteger();
+            AtomicInteger ticks = new AtomicInteger();
+            Thread server = new Thread(() -> {
+                try (Socket socket = listener.accept()) {
+                    requests.incrementAndGet();
+                    socket.setSoTimeout(3000);
+                    BufferedReader headers = new BufferedReader(new InputStreamReader(
+                        socket.getInputStream(), StandardCharsets.UTF_8));
+                    String line;
+                    while ((line = headers.readLine()) != null && !line.isEmpty()) { }
+                    OutputStream out = socket.getOutputStream();
+                    out.write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.UTF_8));
+                    for (int i = 0; i < 40; i++) {
+                        out.write(' ');
+                        out.flush();
+                        ticks.incrementAndGet();
+                        Thread.sleep(75);
+                    }
+                } catch (IOException ignored) {
+                    // 客户端达到读取期限后主动关闭连接。
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                try {
+                    listener.setSoTimeout(250);
+                    try (Socket ignored = listener.accept()) { requests.incrementAndGet(); }
+                } catch (SocketTimeoutException expected) {
+                    // 本次 POST 失败后没有重连。
+                } catch (IOException ignored) { }
+            }, "slow-bridge-test");
+            server.setDaemon(true);
+            server.start();
+            try {
+                interp.set("wcaiBridgePort", listener.getLocalPort());
+                long start = System.nanoTime();
+                Object result = interp.eval("wcaiHttpPost(\"/v1/event\", \"{}\", 700);");
+                long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+                server.join(4000);
+                check("慢速分块响应受读取总期限限制且 POST 不重试",
+                    result == null && "SocketTimeoutException".equals(interp.get("wcaiHttpLastError"))
+                        && elapsedMs >= 500 && elapsedMs < 2500 && ticks.get() >= 2
+                        && !server.isAlive() && requests.get() == 1);
+            } finally {
+                interp.set("wcaiBridgePort", bridgePort);
+            }
+        }
     }
 
     static MockMsg msg(String talker, String sender, boolean send, boolean group, String content, boolean atMe) {
