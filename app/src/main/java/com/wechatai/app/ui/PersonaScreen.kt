@@ -54,15 +54,14 @@ fun PersonaScreen(vm: MainViewModel) {
                     }
                     Text(if (settings.agent.evolutionEnabled) "演化中" else "固定", color = if (settings.agent.evolutionEnabled) WcaiGreen else WcaiMuted)
                 }
-                Spacer(Modifier.height(10.dp))
-                Text("自我介绍", style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
-                Text(
-                    persona.selfNarrative.ifBlank { "（还没有形成自我叙事。多聊一些，然后点击下方「立即反思」）" },
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                if (persona.selfNarrative.isNotBlank()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text("历史自我叙事（仅本地展示）", style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
+                    Text(persona.selfNarrative, style = MaterialTheme.typography.bodyMedium)
+                }
                 if (persona.style.isNotBlank()) {
                     Spacer(Modifier.height(8.dp))
-                    Text("表达风格", style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
+                    Text("历史表达风格（仅本地展示）", style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
                     Text(persona.style, style = MaterialTheme.typography.bodyMedium)
                 }
             }

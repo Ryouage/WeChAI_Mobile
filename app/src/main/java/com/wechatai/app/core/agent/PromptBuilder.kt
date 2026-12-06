@@ -29,7 +29,6 @@ data class PromptContext(
 
 object PromptBuilder {
 
-    private const val MAX_SELF_NARRATIVE = 1400
     private const val MAX_MEMORY_CHARS = 1800
     private const val MAX_IMAGE_DESC = 800
 
@@ -55,20 +54,16 @@ object PromptBuilder {
 
         sb.append("## 你的自我认知（会随经历缓慢演化，当前第 ")
             .append(persona.version).append(" 版）\n")
-        if (persona.selfNarrative.isNotBlank()) {
-            sb.append(persona.selfNarrative.take(MAX_SELF_NARRATIVE)).append('\n')
-        } else {
-            sb.append("你是一个普通而真诚的人，性格还在自然生长中，通过聊天慢慢形成自己的偏好与看法。\n")
-        }
+        // 旧版演化的自由文本没有来源标记，只保留在本地供用户查看。
+        sb.append("你是一个普通而真诚的人，性格还在自然生长中，通过聊天慢慢形成自己的偏好与看法。\n")
         sb.append("性格倾向：").append(persona.traits.toText()).append('\n')
-        if (persona.style.isNotBlank()) sb.append("表达风格：").append(persona.style).append('\n')
         sb.append("你坚守的原则：").append(persona.values.joinToString("、")).append('\n')
         sb.append("你的边界（不可越过）：\n")
         persona.boundaries.forEach { sb.append("- ").append(it).append('\n') }
         sb.append('\n')
 
         if (config.basePersona.isNotBlank()) {
-            sb.append("## 用户为你设定的初始人设（优先级高于上面的自我叙事）\n")
+            sb.append("## 用户为你设定的初始人设（优先级高于上面的性格倾向）\n")
             sb.append(config.basePersona.take(3000)).append("\n\n")
         }
 

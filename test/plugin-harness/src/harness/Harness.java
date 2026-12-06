@@ -168,12 +168,14 @@ public class Harness {
         waitUntil(() -> host.sent.size() >= 1, 5000);
 
         // 8. 静默时段
+        Calendar.minuteOfDay = 12 * 60;
         interp.set("wcaiQuietHours", "00:00-23:59");
         host.sent.clear();
         deliver(msg("wxid_friend", "wxid_friend", false, false, "静默时段的消息", false));
         Thread.sleep(1500);
         check("静默时段不回复", host.sent.isEmpty());
         interp.set("wcaiQuietHours", "");
+        Calendar.minuteOfDay = -1;
 
         // 9. skip / error 响应（仅 mock 模式）
         if (!realMode) {
@@ -784,6 +786,7 @@ public class Harness {
         check("媒体用例后文本链路仍正常回复", waitUntil(() -> host.sent.size() >= 1, 8000));
 
         if (!realMode) {
+            checkQuietHoursDuringReplies();
             checkSlowResponseDeadline(port);
             host.sent.clear();
             int beforeQueue = host.eventCount;
@@ -903,6 +906,67 @@ public class Harness {
         synchronized (host.sent) {
             return host.sent.stream().filter(sent -> talker.equals(sent.talker)).count();
         }
+    }
+
+    static void checkQuietHoursDuringReplies() throws Exception {
+        Thread worker = (Thread) interp.get("wcaiWorkerThread");
+        interp.set("wcaiQuietHours", "22:00-06:00");
+        try {
+            Calendar.minuteOfDay = 21 * 60 + 59;
+            int before = host.eventCount;
+            CountDownLatch release = new CountDownLatch(1);
+            host.releaseEvent = release;
+            boolean posted;
+            try {
+                deliver(msg("wxid_quiet_first", "wxid_quiet_first", false, false, "等模型时进入静默", false));
+                posted = waitUntil(() -> host.eventCount == before + 1, 5000);
+                Calendar.minuteOfDay = 22 * 60;
+            } finally {
+                host.releaseEvent = null;
+                release.countDown();
+            }
+            check("模型等待期间进入静默，跳过首段",
+                posted && awaitWorkerPoll(worker) && sentTo("wxid_quiet_first") == 0);
+
+            for (String mode : List.of("multi", "media")) {
+                String talker = "wxid_quiet_" + mode;
+                Calendar.minuteOfDay = 21 * 60 + 59;
+                host.replyMode = mode;
+                host.afterSendText = recipient -> {
+                    if (talker.equals(recipient)) Calendar.minuteOfDay = 22 * 60;
+                };
+                deliver(msg(talker, talker, false, false, "发送首段后进入静默", false));
+                boolean crossed = waitUntil(() -> Calendar.minuteOfDay == 22 * 60, 5000);
+                boolean finished = crossed && awaitWorkerPoll(worker);
+                if ("multi".equals(mode)) {
+                    check("分段等待期间进入静默，跳过余段", finished && sentTo(talker) == 1);
+                } else {
+                    check("媒体等待期间进入静默，跳过图片", finished && sentTo(talker) == 1
+                        && host.sentImages.stream().noneMatch(sent -> talker.equals(sent.talker)));
+                }
+            }
+
+            host.afterSendText = null;
+            host.replyMode = "reply";
+            Calendar.minuteOfDay = 6 * 60;
+            String talker = "wxid_quiet_media";
+            long sentBefore = sentTo(talker);
+            deliver(msg(talker, talker, false, false, "静默结束后恢复回复", false));
+            check("静默结束后新事件恢复发送",
+                waitUntil(() -> sentTo(talker) == sentBefore + 1, 8000) && awaitWorkerPoll(worker));
+        } finally {
+            host.releaseEvent = null;
+            host.afterSendText = null;
+            host.replyMode = "reply";
+            Calendar.minuteOfDay = -1;
+            interp.set("wcaiQuietHours", "");
+        }
+    }
+
+    static boolean awaitWorkerPoll(Thread worker) throws Exception {
+        return waitUntil(() -> Arrays.stream(worker.getStackTrace())
+            .anyMatch(frame -> "java.util.concurrent.LinkedBlockingQueue".equals(frame.getClassName())
+                && "poll".equals(frame.getMethodName())), 5000);
     }
 
     static void checkSlowResponseDeadline(int bridgePort) throws Exception {

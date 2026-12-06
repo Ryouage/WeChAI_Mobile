@@ -3,16 +3,20 @@ package com.wechatai.app.core
 import com.wechatai.app.core.agent.AgentEngine
 import com.wechatai.app.core.agent.Clock
 import com.wechatai.app.core.agent.Consolidator
+import com.wechatai.app.core.agent.MemoryWorkGuard
 import com.wechatai.app.core.config.AgentConfig
 import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.config.ProviderConfig
 import com.wechatai.app.core.llm.HttpResponse
 import com.wechatai.app.core.memory.InMemoryAgentStore
 import com.wechatai.app.core.model.ChatEvent
+import com.wechatai.app.core.model.ContactSummary
+import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.core.model.StoredMessage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -163,7 +167,19 @@ class ConsolidatorTest {
     @Test
     fun reflectionEvolvesPersonaBoundedAndLogged() {
         val store = InMemoryAgentStore()
+        val talker = "wxid_private_a"
+        val privateMarkers = listOf(talker, "private_name_a", "private_l1_a", "private_l2_a", "legacy_narrative_a", "legacy_style_a")
+        repeat(80) { store.insertMemory(MemoryItem(contactId = talker, text = "private_l1_a", createdAt = it + 1L)) }
+        store.insertMemory(MemoryItem(text = "shared_l1_fixture"))
+        store.upsertSummary(ContactSummary(talker, "private_name_a", "private_l2_a"))
+        store.savePersona(store.getPersona().copy(selfNarrative = "legacy_narrative_a", style = "legacy_style_a"))
         val transport = smartTransport()
+        val responder = requireNotNull(transport.responder)
+        transport.responder = ScriptedTransport.Responder { url, body ->
+            assertTrue(body.contains("shared_l1_fixture"))
+            privateMarkers.forEach { assertFalse(it, body.contains(it)) }
+            responder.respond(url, body)
+        }
         val consolidator = Consolidator(store, Clock { 1_700_000_200_000L }, transport)
         val before = store.getPersona()
         store.setMeta(Consolidator.KEY_TURNS, "40")
@@ -176,8 +192,38 @@ class ConsolidatorTest {
         assertTrue(empathy > 0.0)
         val evolutions = store.listEvolutions("persona", 10)
         assertEquals(1, evolutions.size)
-        assertTrue(evolutions[0].reason.contains("倾听"))
+        assertEquals(before.selfNarrative, after.selfNarrative)
+        assertEquals(before.style, after.style)
+        assertEquals("阶段性人格反思", evolutions[0].reason)
+        privateMarkers.forEach { assertFalse(it, evolutions[0].toString().contains(it)) }
         assertEquals("0", store.meta(Consolidator.KEY_TURNS))
+    }
+
+    @Test
+    fun invalidationDuringReflectionDiscardsEvolutionAndPreservesTurnCount() {
+        val store = InMemoryAgentStore()
+        val transport = smartTransport()
+        val responder = requireNotNull(transport.responder)
+        val before = store.getPersona()
+        store.setMeta(Consolidator.KEY_TURNS, "3")
+        var invalidated = false
+        transport.responder = ScriptedTransport.Responder { url, body ->
+            invalidated = true
+            responder.respond(url, body)
+        }
+        val guard = MemoryWorkGuard(
+            isCurrent = { !invalidated },
+            commit = { write ->
+                if (invalidated) false else { write(); true }
+            },
+        )
+        val consolidator = Consolidator(store, Clock { 1_700_000_200_000L }, transport)
+        assertFalse(consolidator.reflect(settings(), guard = guard))
+        assertTrue(invalidated)
+        assertEquals(before, store.getPersona())
+        assertTrue(store.listEvolutions("persona", 10).isEmpty())
+        assertEquals("3", store.meta(Consolidator.KEY_TURNS))
+        assertNull(store.meta(Consolidator.KEY_LAST_REFLECTION))
     }
 
     @Test

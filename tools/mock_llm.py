@@ -154,10 +154,11 @@ def make_content(req_body: dict) -> str:
     if "人格演化引擎" in sys_text:
         stats["reflections"] += 1
         return json.dumps({
-            "self_narrative": "我发现自己越来越擅长在别人焦虑时先倾听，而不是急着给建议。",
+            # 夹带旧版自由文本字段，验证反思只接受结构化增量。
+            "self_narrative": "mock_reflection_narrative: 我越来越擅长倾听。",
             "traits_delta": {"empathy": 0.05, "warmth": 0.03},
-            "style": "温和、简短、先共情再回应",
-            "reason": "多次倾听对方考试压力",
+            "style": "mock_reflection_style: 先共情再回应",
+            "reason": "mock_reflection_reason: 多次倾听对方考试压力",
         }, ensure_ascii=False)
     if any(k in user_text for k in ("再发一遍", "再发一次", "重发", "复读", "再来一次", "再来一张")):
         return json.dumps({"type": "reply", "text": "好，再发一次～", "resend_last_media": True}, ensure_ascii=False)

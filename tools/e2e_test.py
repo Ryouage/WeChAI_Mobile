@@ -401,9 +401,9 @@ def main():
         persona = state.get("persona", {})
         check("人格版本递增", persona.get("version", 0) >= 2, f"version={persona.get('version')}")
         narrative = persona.get("self_narrative", "")
-        check("自我叙事已生成", "倾听" in narrative, narrative[:100])
+        check("反思仅更新结构化性格", not narrative and not persona.get("style"))
         empathy = persona.get("traits", {}).get("empathy", 0)
-        check("性格变化有界(<=0.05/次)", 0 < empathy <= 0.7, f"empathy={empathy}")
+        check("性格变化有界(<=0.05/次)", 0.6 < empathy <= 0.65 + 1e-9, f"empathy={empathy}")
         check("演化历史已记录", len(state.get("evolutions", [])) >= 1, str(state.get("evolutions"))[:120])
 
         # 12. 暂停

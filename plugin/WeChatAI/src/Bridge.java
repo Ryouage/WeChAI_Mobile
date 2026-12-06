@@ -384,7 +384,8 @@ void wcaiReleaseReplyWakeLock(android.os.PowerManager.WakeLock wl) {
 
 boolean wcaiCanSendReply(String talker, long replyState) {
     return Thread.currentThread() == wcaiWorkerThread && !wcaiWorkerStop
-        && !wcaiIsMuted(talker) && (replyState & 1L) == 0L && wcaiReplyState.get() == replyState;
+        && !wcaiIsMuted(talker) && !wcaiIsQuietNow()
+        && (replyState & 1L) == 0L && wcaiReplyState.get() == replyState;
 }
 
 void wcaiDispatchToApp(String talker, String sender, String senderName, String content,

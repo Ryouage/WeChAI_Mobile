@@ -169,7 +169,7 @@ class PromptBuilderTest {
         val prompt = PromptBuilder.buildSystem(
             config = AgentConfig(agentName = "小满", basePersona = hugePersona, maxPromptChars = maxChars),
             agentName = "小满",
-            persona = PersonaState(selfNarrative = "自".repeat(5_000)),
+            persona = PersonaState(),
             attitude = null,
             summary = null,
             memories = emptyList(),
@@ -184,7 +184,7 @@ class PromptBuilderTest {
     }
 
     @Test
-    fun truncationKeepsPromptUnderLimitWhenMemoriesAndSelfNarrativePileUp() {
+    fun truncationKeepsPromptUnderLimitWithLongBasePersonaAndMemories() {
         val maxChars = 3000
         val memories = (1..40).map {
             com.wechatai.app.core.model.MemoryItem(
@@ -199,7 +199,7 @@ class PromptBuilderTest {
         val prompt = PromptBuilder.buildSystem(
             config = AgentConfig(agentName = "小满", basePersona = "人设".repeat(2000), maxPromptChars = maxChars),
             agentName = "小满",
-            persona = PersonaState(selfNarrative = "叙事".repeat(1500)),
+            persona = PersonaState(),
             attitude = null,
             summary = null,
             memories = memories,
@@ -208,7 +208,7 @@ class PromptBuilderTest {
             ctx = PromptContext(contactName = "张三", isGroup = false, msgType = "image", imageDescription = "描述"),
             maxToolRounds = 2,
         )
-        assertTrue("人设+自我叙事+记忆叠加后必须被截断", prompt.length <= maxChars)
+        assertTrue("人设和记忆叠加后必须被截断", prompt.length <= maxChars)
         assertTrue("应带截断标记", prompt.contains("提示词已截断"))
     }
 

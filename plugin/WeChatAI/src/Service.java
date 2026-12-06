@@ -346,7 +346,7 @@ boolean wcaiSafeIsAtMe(Object m) {
 void wcaiWorker(JSONObject job) {
     try {
         long replyState = job.optLong("reply_state", -1L);
-        if (!wcaiCanSendReply(job.optString("talker", ""), replyState) || wcaiIsQuietNow()) return;
+        if (!wcaiCanSendReply(job.optString("talker", ""), replyState)) return;
         long queuedAt = job.optLong("queued_at", 0L);
         if (queuedAt != 0L && System.nanoTime() - queuedAt >= 60000000000L) {
             wcaiTrace("事件排队超时");

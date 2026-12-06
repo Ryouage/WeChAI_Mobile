@@ -36,6 +36,8 @@ interface AgentStore {
     fun updateMemory(m: MemoryItem)
     fun memoriesFor(contactId: String?, limit: Int): List<MemoryItem>
     fun allMemories(limit: Int): List<MemoryItem>
+    /** Shared L1 memories, ordered newest first. */
+    fun sharedMemories(limit: Int): List<MemoryItem>
     fun deleteMemory(id: Long)
     fun touchMemories(ids: List<Long>, at: Long)
 

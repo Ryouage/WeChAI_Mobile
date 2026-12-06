@@ -4,6 +4,7 @@ import com.wechatai.app.core.model.AttitudeDelta
 import com.wechatai.app.core.model.ContactAttitude
 import com.wechatai.app.core.model.PersonaEvolution
 import com.wechatai.app.core.model.PersonaState
+import com.wechatai.app.core.model.TraitVector
 import com.wechatai.app.core.util.Json
 
 /**
@@ -20,8 +21,6 @@ object PersonaEngine {
     const val MAX_ATTITUDE_DELTA = 0.08
     const val MIN_EVIDENCE = 3
     const val MIN_ATTITUDE_EVIDENCE = 2
-    const val MAX_NARRATIVE = 1500
-    const val MAX_STYLE = 600
 
     fun applyEvolution(
         current: PersonaState,
@@ -33,17 +32,8 @@ object PersonaEngine {
         if (evidence < MIN_EVIDENCE) return current
         val maxDelta = MAX_TRAIT_DELTA * rate.coerceIn(0.0, 2.0)
         val nextTraits = current.traits.withDelta(evo.traitDeltas, maxDelta)
-        val narrative = evo.selfNarrative.trim()
-        val mergedNarrative = when {
-            narrative.isEmpty() -> current.selfNarrative
-            current.selfNarrative.isEmpty() -> narrative.take(MAX_NARRATIVE)
-            else -> (current.selfNarrative + "\n" + narrative).takeLast(MAX_NARRATIVE)
-        }
-        val style = if (evo.style.isNotBlank() && evo.style.length <= MAX_STYLE) evo.style.trim() else current.style
         return current.copy(
-            selfNarrative = mergedNarrative,
             traits = nextTraits,
-            style = style,
             version = current.version + 1,
             updatedAt = now,
         )
@@ -81,27 +71,14 @@ object PersonaEngine {
 
     /** 把模型返回的 JSON 解析为有界增量对象；无法解析时返回 null */
     fun parseEvolution(obj: org.json.JSONObject): PersonaEvolution? {
-        return try {
-            val deltas = LinkedHashMap<String, Double>()
-            val d = obj.optJSONObject("traits_delta")
-            if (d != null) {
-                val keys = d.keys()
-                while (keys.hasNext()) {
-                    val k = keys.next()
-                    if (com.wechatai.app.core.model.TraitVector.TRAIT_LABELS.containsKey(k)) {
-                        deltas[k] = Json.clampDouble(d.optDouble(k, 0.0), -1.0, 1.0)
-                    }
-                }
+        val proposed = obj.optJSONObject("traits_delta") ?: return null
+        val deltas = buildMap {
+            for (key in TraitVector.TRAIT_LABELS.keys) {
+                val value = (proposed.opt(key) as? Number)?.toDouble() ?: continue
+                if (value.isFinite()) put(key, value.coerceIn(-1.0, 1.0))
             }
-            PersonaEvolution(
-                selfNarrative = obj.optString("self_narrative", ""),
-                traitDeltas = deltas,
-                style = obj.optString("style", ""),
-                reason = obj.optString("reason", ""),
-            )
-        } catch (e: Exception) {
-            null
         }
+        return if (deltas.isEmpty()) null else PersonaEvolution(deltas)
     }
 
     fun parseAttitudeDelta(obj: org.json.JSONObject): AttitudeDelta? {

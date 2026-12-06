@@ -14,7 +14,9 @@ import com.wechatai.app.core.model.ContactSummary
 import com.wechatai.app.core.model.EvolutionRecord
 import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.core.model.MemoryKind
+import com.wechatai.app.core.model.PersonaState
 import com.wechatai.app.core.model.StoredMessage
+import com.wechatai.app.core.model.TraitVector
 import com.wechatai.app.core.persona.PersonaEngine
 import com.wechatai.app.core.util.Json
 import org.json.JSONObject
@@ -203,10 +205,9 @@ class Consolidator(
         if (!settings.provider.isConfigured()) return false
         val now = clock.now()
         val persona = store.getPersona()
-        val memories = store.allMemories(80).filter { it.importance >= 4 }.takeLast(40)
-        val summaries = store.listSummaries().sortedByDescending { it.updatedAt }.take(8)
+        val memories = store.sharedMemories(80).filter { it.importance >= 4 }.take(25)
         val turns = store.meta(KEY_TURNS)?.toIntOrNull() ?: settings.agent.reflectionEveryTurns
-        val userPrompt = buildReflectionPrompt(persona, memories, summaries, settings)
+        val userPrompt = buildReflectionPrompt(persona, memories, settings)
         val obj = chatJson(
             settings.provider,
             "你是一个人格演化引擎。你只输出 JSON，不输出其他内容。",
@@ -233,9 +234,9 @@ class Consolidator(
                 EvolutionRecord(
                     target = "persona",
                     version = updated.version,
-                    beforeText = persona.selfNarrative.take(300) + " | " + persona.traits.toText(),
-                    afterText = updated.selfNarrative.take(300) + " | " + updated.traits.toText(),
-                    reason = evo.reason.take(300),
+                    beforeText = persona.traits.toText(),
+                    afterText = updated.traits.toText(),
+                    reason = "阶段性人格反思",
                     createdAt = now,
                 )
             )
@@ -302,26 +303,19 @@ class Consolidator(
     }
 
     private fun buildReflectionPrompt(
-        persona: com.wechatai.app.core.model.PersonaState,
+        persona: PersonaState,
         memories: List<MemoryItem>,
-        summaries: List<ContactSummary>,
         settings: AppSettings,
     ): String {
         val sb = StringBuilder()
         sb.append("你在为微信里的一个 AI 聊天人格做阶段性自我反思，让它随着经历自然成长，但不要突兀变化。\n")
-        sb.append("【当前自我认知】\n").append(persona.selfNarrative.ifBlank { "（尚未形成，请开始形成）" }).append("\n")
         sb.append("【当前性格】").append(persona.traits.toText()).append("\n")
-        if (persona.style.isNotBlank()) sb.append("【当前风格】").append(persona.style).append("\n")
         sb.append("【用户初始人设（必须尊重）】\n").append(settings.agent.basePersona.ifBlank { "（无）" }).append("\n\n")
-        sb.append("【近期记忆】\n")
-        memories.takeLast(25).forEach { sb.append("- [").append(it.kind).append("] ").append(it.text.take(120)).append("\n") }
-        sb.append("\n【与各联系人的关系】\n")
-        summaries.take(6).forEach { sb.append("- ").append(it.displayName.ifBlank { it.contactId }).append("：").append(it.summary.take(160)).append("\n") }
-        sb.append("\n要求：\n")
-        sb.append("1. self_narrative 只写新增或变化的部分（第一人称，<=200字），不要重复整篇；若确实没有变化就输出空字符串。\n")
-        sb.append("2. traits_delta 中每项取值范围 -0.05~0.05，必须由记忆中的真实互动支撑，不能凭空大幅改变。\n")
-        sb.append("3. 不要违背用户的初始人设与安全边界。\n")
-        sb.append("输出 JSON：{\"self_narrative\":\"...\",\"traits_delta\":{\"warmth\":0.0},\"style\":\"...\",\"reason\":\"变化依据\"}")
+        sb.append("【近期共享记忆】\n")
+        memories.forEach { sb.append("- [").append(it.kind).append("] ").append(it.text.take(120)).append("\n") }
+        sb.append("\ntraits_delta 只使用以下维度：").append(TraitVector.TRAIT_LABELS.keys.joinToString("、")).append("。\n")
+        sb.append("每项取值范围 -0.05~0.05，须由共享记忆支撑。证据不足时填 0。尊重用户初始人设与安全边界。\n")
+        sb.append("输出 JSON：{\"traits_delta\":{\"warmth\":0.0}}")
         return sb.toString()
     }
 

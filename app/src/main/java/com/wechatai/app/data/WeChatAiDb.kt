@@ -198,6 +198,15 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
         return out
     }
 
+    override fun sharedMemories(limit: Int): List<MemoryItem> {
+        return readableDatabase.rawQuery(
+            "SELECT * FROM memories WHERE contact_id IS NULL ORDER BY created_at DESC LIMIT ?",
+            arrayOf(limit.toString()),
+        ).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(readMemory(cursor)) }
+        }
+    }
+
     override fun deleteMemory(id: Long) {
         writableDatabase.delete("memories", "_id=?", arrayOf(id.toString()))
     }

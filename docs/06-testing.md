@@ -1499,3 +1499,14 @@ python -m unittest discover -s test/e2e-host -v
 14 项通过。前 13 项替换 ADB 与 App HTTP，覆盖设备选择、写入前检查和映射清理。最后 1 项启动真实 Python mock，使用系统分配的回环端口检查就绪、HTTP 响应及重复绑定拒绝。分别在临时副本中移除错误令牌守卫、反向映射清理，两项针对性检查均按预期失败。
 
 离线核对了 `dist/` 四个历史产物的 SHA-256。App 1.8.1 APK 内的 9 个插件文件与 1.4.3 ZIP 逐字节一致。版本和校验值见 `docs/03-installation.md` §2.1。证据在 `.gradle/review-user/offline-closeout-20261206/` 的 `e2e-host.log`、`artifact-inventory.json` 和 `*-mutation.log`。设备 E2E 与 OEM 备份还原仍待独立目标。
+
+### 18.21 12-06 三项审查修复的离线回归
+
+| 测试 | 结果 |
+| --- | --- |
+| App JVM | 346 通过，0 失败，0 跳过。覆盖 debug 路由鉴权矩阵、两联系人的反思隔离和在途反思失效 |
+| WAuxiliary 插件仿真 | 修复前 150 通过、3 失败。修复后 153 通过、0 失败 |
+| E2E 主机 | 14 通过，0 失败 |
+| Android 测试源码 | 编译通过。覆盖真实控制器的私有读取、模型调用和持久化副作用，以及删除联系人时取消在途反思 |
+
+插件仿真用固定时钟跨入配置的静默区间，三个用例分别验证模型等待后的首段、分段等待后的余段、媒体等待后的图片。修复前仅这三个用例失败。日志位于 `.gradle/review-user/three-fixes-20261206/`。本轮只运行离线验证，Android instrumented 测试、设备 E2E 和实际插件部署待独立目标。

@@ -218,10 +218,7 @@ data class AttitudeDelta(
 )
 
 data class PersonaEvolution(
-    val selfNarrative: String = "",
     val traitDeltas: Map<String, Double> = emptyMap(),
-    val style: String = "",
-    val reason: String = "",
 )
 
 /** 演化历史 */

@@ -89,7 +89,7 @@ fun SettingsScreen(
                     "要求令牌鉴权",
                     settings.bridge.authEnabled,
                     { on -> vm.updateSettings { it.copy(bridge = it.bridge.copy(authEnabled = on)) } },
-                    subtitle = "关闭后本机任意应用都可调用桥接接口，不推荐",
+                    subtitle = "关闭后本机应用可调用常规桥接接口。调试接口始终需要令牌",
                 )
                 Spacer(Modifier.height(6.dp))
                 PrimaryButton("保存并重启桥接", {

@@ -137,6 +137,7 @@ class KVRetentionTest {
         override fun updateMemory(m: MemoryItem) {}
         override fun memoriesFor(contactId: String?, limit: Int): List<MemoryItem> = emptyList()
         override fun allMemories(limit: Int): List<MemoryItem> = emptyList()
+        override fun sharedMemories(limit: Int): List<MemoryItem> = emptyList()
         override fun deleteMemory(id: Long) {}
         override fun touchMemories(ids: List<Long>, at: Long) {}
         override fun getSummary(contactId: String): ContactSummary? = null

@@ -24,6 +24,7 @@ import com.wechatai.app.core.memory.InMemoryAgentStore
 import com.wechatai.app.core.memory.KvRetention
 import com.wechatai.app.core.memory.MemoryPolicy
 import com.wechatai.app.core.model.ChatEvent
+import com.wechatai.app.core.model.ContactSummary
 import com.wechatai.app.core.model.HistoryItem
 import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.core.model.StoredMessage
@@ -79,6 +80,43 @@ class AgentEngineTest {
         ),
         loginWxid = "wxid_me",
     )
+
+    @Test
+    fun committedReflectionCannotCarryContactAIntoContactB() {
+        val store = InMemoryAgentStore()
+        val a = "wxid_reflection_a"
+        val marker = "private_reflection_a"
+        store.insertMemory(MemoryItem(contactId = a, text = marker))
+        store.upsertSummary(ContactSummary(a, "reflection_name_a", "reflection_summary_a"))
+        store.savePersona(store.getPersona().copy(selfNarrative = "legacy_narrative_a", style = "legacy_style_a"))
+        val transport = ScriptedTransport()
+        val config = settings()
+        val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, transport)
+        store.setMeta(Consolidator.KEY_TURNS, "3")
+        transport.responder = ScriptedTransport.Responder { _, _ ->
+            ScriptedTransport.openAiText(
+                """{"self_narrative":"$marker","style":"$marker","reason":"$marker","traits_delta":{"warmth":0.04}}""",
+            )
+        }
+        assertTrue(engine.consolidator.reflect(config))
+        assertEquals(2, store.getPersona().version)
+        assertFalse(store.getPersona().toString().contains(marker))
+        assertFalse(store.listEvolutions("persona", 10).toString().contains(marker))
+
+        val b = event().copy(talker = "wxid_reflection_b", sender = "wxid_reflection_b", history = emptyList())
+        transport.responder = ScriptedTransport.Responder { _, body ->
+            assertTrue(body.contains("性格倾向"))
+            listOf(marker, a, "reflection_name_a", "reflection_summary_a", "legacy_narrative_a", "legacy_style_a")
+                .forEach { assertFalse(it, body.contains(it)) }
+            ScriptedTransport.openAiText("""{"type":"reply","text":"收到"}""")
+        }
+        assertEquals("reply", engine.handleEvent(b, config).action)
+        store.clearContactData(a)
+        assertTrue(store.memoriesFor(a, 10).isEmpty())
+        assertNull(store.getSummary(a))
+        assertEquals(2, store.getPersona().version)
+        assertEquals("reply", engine.handleEvent(b.copy(eventId = "after-clear", msgId = 1002), config).action)
+    }
 
     @Test
     fun repliesAndStoresMessages() {

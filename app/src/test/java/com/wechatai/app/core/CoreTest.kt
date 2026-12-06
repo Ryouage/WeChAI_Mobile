@@ -79,7 +79,6 @@ class CoreTest {
     fun personaEvolutionIsBounded() {
         val cur = PersonaState()
         val evo = PersonaEvolution(
-            selfNarrative = "我发现自己越来越愿意表达关心。",
             traitDeltas = mapOf("warmth" to 1.0, "humor" to -1.0),
         )
         val next = PersonaEngine.applyEvolution(cur, evo, 123, rate = 1.0, evidence = 5)
@@ -93,9 +92,46 @@ class CoreTest {
     @Test
     fun personaEvolutionRequiresEvidence() {
         val cur = PersonaState()
-        val evo = PersonaEvolution(selfNarrative = "变", traitDeltas = mapOf("warmth" to 0.05))
+        val evo = PersonaEvolution(traitDeltas = mapOf("warmth" to 0.05))
         val next = PersonaEngine.applyEvolution(cur, evo, 1, rate = 1.0, evidence = 1)
         assertEquals(1, next.version)
+    }
+
+    @Test
+    fun parseEvolutionRejectsUnusableDeltas() {
+        val cases = listOf(
+            "numeric string" to """{"traits_delta":{"warmth":"0.25"}}""",
+            "object" to """{"traits_delta":{"warmth":{"value":0.25}}}""",
+            "unknown trait" to """{"traits_delta":{"unknown_trait":0.25}}""",
+            "empty deltas" to """{"traits_delta":{}}""",
+            "missing deltas" to """{"self_narrative":"unexpected narrative"}""",
+            "overflowing decimal" to """{"traits_delta":{"warmth":1e400}}""",
+        )
+        cases.forEach { (label, json) ->
+            assertNull(label, PersonaEngine.parseEvolution(JSONObject(json)))
+        }
+    }
+
+    @Test
+    fun parseEvolutionRejectsNonFiniteNumbers() {
+        for (value in listOf(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)) {
+            // JSONObject.put rejects non-finite doubles before the parser can inspect them.
+            val deltas = object : JSONObject() {
+                override fun opt(key: String): Any? = if (key == "warmth") value else super.opt(key)
+            }
+            assertNull(value.toString(), PersonaEngine.parseEvolution(JSONObject().put("traits_delta", deltas)))
+        }
+    }
+
+    @Test
+    fun parseEvolutionClampsFiniteDeltas() {
+        val input = JSONObject(
+            """{"traits_delta":{"warmth":2.5,"humor":-2,"empathy":0.25,"unknown_trait":0.5}}""",
+        )
+        assertEquals(
+            PersonaEvolution(traitDeltas = mapOf("warmth" to 1.0, "humor" to -1.0, "empathy" to 0.25)),
+            PersonaEngine.parseEvolution(input),
+        )
     }
 
     @Test

@@ -39,21 +39,44 @@ class BridgeAuthTest {
     }
 
     @Test
-    fun debugWritesRequireTokenAndReleaseHidesDebugRoutes() {
-        val disabled = BridgeConfig(authEnabled = false, token = token)
-        val paths = listOf("/v1/debug/reset", "/v1/debug/settings")
-        for (path in paths) {
-            val request = HttpRequest("POST", path, "", emptyMap(), "{}", "127.0.0.1")
-            assertFalse(BridgeAuth.accepts(disabled, request, debugBuild = true))
-            assertTrue(BridgeAuth.accepts(disabled, request.copy(headers = mapOf("x-wcai-token" to token)), debugBuild = true))
+    fun allDebugRoutesRequireTokenAndAreHiddenInRelease() {
+        val gets = listOf("logs", "state", "media/history")
+        val posts = listOf("reset", "settings", "consolidate", "reflect", "media/reanalyze")
+        for ((method, routes) in mapOf("GET" to gets, "POST" to posts)) {
+            for (route in routes) {
+                val path = "/v1/debug/$route"
+                val request = HttpRequest(method, path, "", emptyMap(), "{}", "127.0.0.1")
+                assertFalse(path, BridgeAuth.visible(path, debugBuild = false))
+                assertTrue(path, BridgeAuth.visible(path, debugBuild = true))
+                for (enabled in listOf(false, true)) {
+                    val config = BridgeConfig(authEnabled = enabled, token = token)
+                    for (header in listOf(null, "", "wrong", token)) {
+                        val headers = header?.let { mapOf("x-wcai-token" to it) }.orEmpty()
+                        assertEquals("$method $path authEnabled=$enabled", header == token,
+                            BridgeAuth.accepts(config, request.copy(headers = headers), debugBuild = true))
+                    }
+                    val blank = config.copy(token = " ")
+                    assertFalse(path, BridgeAuth.accepts(blank,
+                        request.copy(headers = mapOf("x-wcai-token" to " ")), debugBuild = true))
+                }
+            }
         }
-        for (route in paths + listOf("logs", "state", "consolidate", "reflect", "media/history", "media/reanalyze")
-            .map { "/v1/debug/$it" }
-        ) {
-            assertFalse(BridgeAuth.visible(route, debugBuild = false))
-            assertTrue(BridgeAuth.visible(route, debugBuild = true))
+    }
+
+    @Test
+    fun ordinaryRoutesRetainCompatibilitySwitch() {
+        val gets = listOf("/", "/health", "/v1/ping", "/v1/plugin/config")
+        val posts = listOf("/v1/event", "/v1/heartbeat")
+        for ((method, paths) in mapOf("GET" to gets, "POST" to posts)) {
+            for (path in paths) {
+                val request = HttpRequest(method, path, "", emptyMap(), "", "127.0.0.1")
+                for (debug in listOf(false, true)) {
+                    assertTrue(path, BridgeAuth.visible(path, debug))
+                    assertTrue(path, BridgeAuth.accepts(BridgeConfig(authEnabled = false, token = token), request, debug))
+                    assertFalse(path, BridgeAuth.accepts(BridgeConfig(authEnabled = true, token = token), request, debug))
+                }
+            }
         }
-        assertTrue(BridgeAuth.visible("/v1/event", debugBuild = false))
     }
 
     @Before

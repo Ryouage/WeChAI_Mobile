@@ -1,4 +1,5 @@
 // WeChatAI 插件 JVM 仿真：模拟 WAuxiliary 运行时注入的全局变量与 API
+import harness.Calendar;
 String pluginName = "WeChatAI 微信智能体";
 String pluginVersion = "1.0.0";
 String pluginUpdateTime = "20261124";

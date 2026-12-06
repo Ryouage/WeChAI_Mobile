@@ -8,15 +8,18 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.wechatai.app.AppContainer
 import com.wechatai.app.BridgeController
+import com.wechatai.app.core.agent.Consolidator
 import com.wechatai.app.core.bridge.HttpRequest
 import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.config.BridgeConfig
 import com.wechatai.app.core.config.PluginTriggerConfig
 import com.wechatai.app.core.config.ProviderConfig
 import com.wechatai.app.core.config.ToolPermissions
+import com.wechatai.app.core.config.VisionConfig
 import com.wechatai.app.core.llm.HttpResponse
 import com.wechatai.app.core.llm.LlmTransport
 import com.wechatai.app.core.memory.KvRetention
+import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.core.model.StoredMessage
 import com.wechatai.app.service.WakeReceiver
 import com.wechatai.app.service.WakeService
@@ -195,12 +198,101 @@ class ReviewRegressionInstrumentedTest {
     }
 
     @Test
-    fun destructiveDebugEndpointsRequireAuthAndWakeServiceIsPrivate() {
-        container.settings.update { it.copy(bridge = it.bridge.copy(authEnabled = false)) }
-        for (path in listOf("/v1/debug/settings", "/v1/debug/reset")) {
-            val response = controller.handle(HttpRequest("POST", path, "", emptyMap(), "{}", "127.0.0.1"))
-            assertEquals(401, response.code)
+    fun debugRequestsWithoutValidAuthReturnNoPrivateDataAndHaveNoSideEffects() {
+        val talker = "wxid_debug_fixture"
+        val marker = "private-debug-fixture"
+        val image = java.io.File(fixtures.cacheDir, "debug.jpg").apply {
+            writeBytes(byteArrayOf(-1, -40, -1, -32))
         }
+        container.settings.update {
+            it.copy(
+                bridge = it.bridge.copy(authEnabled = false),
+                tools = it.tools.withMode("memory_save", ToolPermissions.MODE_AUTO),
+                vision = VisionConfig(enabled = true, consent = true, provider = it.provider),
+            )
+        }
+        container.db.appendMessages(listOf(StoredMessage(
+            talker = talker, sender = talker, senderName = "测试", isSelf = false, text = marker,
+            createTime = System.currentTimeMillis(), msgType = "image", mediaPath = image.path,
+        )))
+        container.db.insertMemory(MemoryItem(contactId = talker, text = marker))
+        container.db.setMeta(Consolidator.KEY_TURNS, "3")
+        container.log("INFO", marker)
+        val settingsBefore = container.settings.current()
+        val statsBefore = container.db.stats()
+        val personaBefore = container.db.getPersona()
+        val routes = listOf(
+            Triple("GET", "state", ""),
+            Triple("GET", "logs", ""),
+            Triple("GET", "media/history", ""),
+            Triple("POST", "settings", settingsBefore.copy(paused = true).toJson().toString()),
+            Triple("POST", "reset", "{}"),
+            Triple("POST", "consolidate", """{"talker":"$talker"}"""),
+            Triple("POST", "reflect", "{}"),
+            Triple("POST", "media/reanalyze", """{"talker":"$talker","force":true}"""),
+        )
+        for ((method, route, body) in routes) {
+            val request = HttpRequest(method, "/v1/debug/$route", "", emptyMap(), body, "127.0.0.1")
+            for (headers in listOf(emptyMap(), mapOf("x-wcai-token" to "wrong"))) {
+                val rejected = request.copy(headers = headers)
+                assertEquals(route, 401, controller.preflight(rejected)?.code)
+                val response = controller.handle(rejected)
+                assertEquals(route, 401, response.code)
+                assertFalse(route, response.body.contains(marker))
+            }
+        }
+        assertEquals(0, calls.get())
+        assertEquals(settingsBefore, container.settings.current())
+        assertEquals(statsBefore, container.db.stats())
+        assertEquals(personaBefore, container.db.getPersona())
+        assertEquals("3", container.db.meta(Consolidator.KEY_TURNS))
+        assertNull(container.db.getSummary(talker))
+        for (route in listOf("state", "logs", "media/history")) {
+            val allowed = controller.handle(HttpRequest(
+                "GET", "/v1/debug/$route", "", mapOf("x-wcai-token" to token), "", "127.0.0.1",
+            ))
+            assertEquals(route, 200, allowed.code)
+            assertTrue(route, allowed.body.contains(marker))
+            assertFalse(route, allowed.body.contains(token))
+        }
+    }
+
+    @Test
+    fun clearingContactDuringReflectionDiscardsItsResult() {
+        val talker = "wxid_clear_reflection"
+        val marker = "private-reflection-fixture"
+        container.db.insertMemory(MemoryItem(contactId = talker, text = marker))
+        container.db.insertMemory(MemoryItem(text = "shared-reflection-fixture"))
+        container.db.setMeta(Consolidator.KEY_TURNS, "3")
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        responder = { body ->
+            assertFalse(body.contains(marker))
+            assertTrue(body.contains("shared-reflection-fixture"))
+            started.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+            """{"traits_delta":{"warmth":0.04}}"""
+        }
+        val work = Executors.newSingleThreadExecutor()
+        try {
+            val before = container.db.getPersona()
+            val result = work.submit<Boolean> { container.reflectNow() }
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            container.clearContactData(talker)
+            release.countDown()
+            assertFalse(result.get(5, TimeUnit.SECONDS))
+            assertEquals(before, container.db.getPersona())
+            assertTrue(container.db.listEvolutions("persona", 10).isEmpty())
+            assertEquals("3", container.db.meta(Consolidator.KEY_TURNS))
+            assertEquals(listOf("shared-reflection-fixture"), container.db.memoriesFor(talker, 10).map { it.text })
+        } finally {
+            release.countDown()
+            work.shutdownNow()
+        }
+    }
+
+    @Test
+    fun wakeServiceIsPrivate() {
         val target = InstrumentationRegistry.getInstrumentation().targetContext
         val service = target.packageManager.getServiceInfo(ComponentName(target, WakeService::class.java), 0)
         val receiver = target.packageManager.getReceiverInfo(ComponentName(target, WakeReceiver::class.java), 0)
