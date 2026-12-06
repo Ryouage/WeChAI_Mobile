@@ -198,6 +198,31 @@ class ReviewRegressionInstrumentedTest {
     }
 
     @Test
+    fun sharedMemoriesSqliteFiltersNullContactOrdersAndLimits() {
+        val db = container.db
+        val sharedOlder = db.insertMemory(MemoryItem(contactId = null, text = "shared older", createdAt = 200L))
+        val privateANewest = db.insertMemory(MemoryItem(contactId = "wxid_fixture_a", text = "private A newest", createdAt = 700L))
+        val sharedNewest = db.insertMemory(MemoryItem(contactId = null, text = "shared newest", createdAt = 600L))
+        val sharedOldest = db.insertMemory(MemoryItem(contactId = null, text = "shared oldest", createdAt = 100L))
+        val privateB = db.insertMemory(MemoryItem(contactId = "wxid_fixture_b", text = "private B", createdAt = 500L))
+        val privateAOlder = db.insertMemory(MemoryItem(contactId = "wxid_fixture_a", text = "private A older", createdAt = 300L))
+        val sharedNewer = db.insertMemory(MemoryItem(contactId = null, text = "shared newer", createdAt = 400L))
+
+        val expectedSharedIds = listOf(sharedNewest, sharedNewer, sharedOlder, sharedOldest)
+        for (limit in listOf(0, 1, 2, expectedSharedIds.size, 10)) {
+            val shared = db.sharedMemories(limit)
+            assertTrue("limit=$limit", shared.all { it.contactId == null })
+            assertEquals("limit=$limit", expectedSharedIds.take(limit), shared.map { it.id })
+        }
+
+        assertEquals(listOf(privateANewest, sharedNewest), db.memoriesFor(null, 2).map { it.id })
+        assertEquals(
+            listOf(privateANewest, sharedNewest, privateB, sharedNewer, privateAOlder, sharedOlder, sharedOldest),
+            db.memoriesFor(null, 10).map { it.id },
+        )
+    }
+
+    @Test
     fun debugRequestsWithoutValidAuthReturnNoPrivateDataAndHaveNoSideEffects() {
         val talker = "wxid_debug_fixture"
         val marker = "private-debug-fixture"

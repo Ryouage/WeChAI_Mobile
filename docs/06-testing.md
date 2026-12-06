@@ -1510,3 +1510,21 @@ python -m unittest discover -s test/e2e-host -v
 | Android 测试源码 | 编译通过。覆盖真实控制器的私有读取、模型调用和持久化副作用，以及删除联系人时取消在途反思 |
 
 插件仿真用固定时钟跨入配置的静默区间，三个用例分别验证模型等待后的首段、分段等待后的余段、媒体等待后的图片。修复前仅这三个用例失败。日志位于 `.gradle/review-user/three-fixes-20261206/`。本轮只运行离线验证，Android instrumented 测试、设备 E2E 和实际插件部署待独立目标。
+
+### 18.22 12-06 加固后离线终态与分身真机部署验收
+
+加固轮（H-1~H-4）后总指挥独立复跑：App JVM **349 通过、0 失败、0 跳过**（新增 parseEvolution 拒绝/限幅 3 项）；插件仿真 **154 通过、0 失败**（新增静默解除恢复显式断言，端点包含变异 153/1 证明非空转）；E2E 主机 **14 OK**。mock 反思响应恢复叙事/风格/理由字段作为对抗探针，临时恢复生产叙事追加的变异在 JVM 与 e2e 断言均 FAIL，恢复后全绿。证据在 `.gradle/review-user/orchestration-20261206/harden/` 与 `post-harden/`。
+
+原设备（8d70e509）接入后按既有保护流程完成分身真机验收：
+
+| 步骤 | 结果 |
+| --- | --- |
+| 签名核对 | 新 debug APK 与 androidTest APK 证书 SHA-256 均与设备已安装一致（a49d3249…f85aee），同签名覆盖安装，未卸载、未清数据 |
+| 数据保留 | user0 与 user999 设置 SHA-256 安装前后完全一致；DB 尺寸不变（73728B / 90112B） |
+| instrumented 回归（am instrument --user 999） | 20 项：18 通过、0 失败、2 假设跳过（CDN 验收地址未显式提供；真实语音夹具初缺）。新增 `sharedMemoriesSqliteFiltersNullContactOrdersAndLimits` 真机 PASS（NULL 过滤、DESC 排序、limit 0/1/2/4/10 边界、与 memoriesFor(null) 语义对照） |
+| VoiceWav 专项 | 以已验收专用录音的既有转码产物（good.mp3，11-29 探针）经 root 拷入分身私有 filesDir 并 chown 后重跑，**9/9 通过、0 跳过**；临时夹具用后清理 |
+| 插件 1.4.5 部署 | 逐文件覆盖 8 个差异文件，config.prop 未触碰（md5 前后一致）；9 文件与工作区 md5 逐一相同；重启分身微信后 `v1.4.5 已加载 · 构建 20261206a · 桥接 127.0.0.1:18766` + 「已从 App 同步配置」；18766 LISTEN，/v1/ping = 1.8.1/ready，plugin_last_seen_at 非 0 |
+| 构建标记修正 | Service.java 日志构建串同步为 20261206a（原遗漏仍显示 20261205-voice-owner），重推该文件并重启分身微信，17:02:07 日志确认新构建串加载+同步成功；修正后仿真 154/0 复跑留档 `harness-after-buildfix.log`。修正后设备 9 文件 md5 与工作区逐一相同（`device-plugin-md5-final.txt`）；config.prop 仅 `wcai_last_sync_at` 时间戳随运行同步写回，token 与全部配置键不变 |
+| 最终状态 | 分身设置摘要与部署前一致；机主 App paused=true、机主插件 wcai_enabled=false 双关红线保持；分身自动回复沿用启用状态 |
+
+证据目录 `.gradle/review-user/device-999-20261206/`（设置快照与摘要、插件备份 `plugin-999-before/`、instrument 日志、构建日志、设备插件 md5 清单）。未运行设备 E2E 与 OEM 迁移（仍待独立目标）；账号切换护栏真机验证与真实消息闭环需用户配合，另行安排。

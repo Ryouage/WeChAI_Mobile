@@ -1,8 +1,8 @@
 # WeChatAI 交接文档（App 1.8.1 / 插件源码 1.4.5）
 
 > **更新于 2026-12-06**｜App **1.8.1**（versionCode 31）/ 协议 v1 / DB v2
-> 当前工作区为 `D:/WeChatAI_Mobile` 的 `review/20261206-full-audit`，基线 `75264a6`。本轮审查修复见 §0.0-17，设备操作约束见 §0.0-9。
-> 最近一次真机验收覆盖分身 **1.4.4** 常驻构建 `20261205-voice-owner`。分身自动 ASR 已关闭，机主 App 自动回复已暂停且插件停用。`92a0ab3` 中补充的账号切换护栏仅通过仿真，尚未部署真机。
+> 当前工作区为 `D:/WeChatAI_Mobile` 的 `review/20261206-full-audit`，基线 `75264a6`。本轮审查修复见 §0.0-17，加固与分身真机部署验收见 §0.0-18，设备操作约束见 §0.0-9。
+> 最近一次真机验收覆盖分身 **1.4.5** 常驻构建 `20261206a`（12-06 部署，加载+配置同步成功）。分身自动 ASR 已关闭，机主 App 自动回复已暂停且插件停用。`92a0ab3` 的账号切换护栏已随 1.4.5 部署到分身，但其专项真机验证（切换账号场景）仍需用户配合。
 > 最近一次设备记录为同签名覆盖安装 App **1.8.1**，机主插件 **1.4.3**。源码插件为 **1.4.5**（build `20261206a`）。`dist/` 保留 12-04 历史交付的 App 1.8.1 APK 和插件 1.4.3 ZIP，内置插件与 ZIP 的 9 个文件一致。
 > 新会话先读 §0.0-9/11/12/13，再按任务定点查看源码。续做项目直接复制 §9.1 的提示词，完整代码审查入口见 §10。
 > `reports/code-review-20261203.md` 是本轮原始审查报告。`.gradle/review-user/` 只在需要核查本机日志或构建证据时定点读取。
@@ -189,6 +189,13 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 - P1-B 全局反思只读取空联系人归属的共享 L1，输出只接受有界的性格增量。历史叙事、风格及演化记录留存本地，聊天和反思请求均停止使用历史自由文本。联系人删除仍会阻止在途反思提交。反思阈值和反思轮数计数沿用现有逻辑。
 - P2-A 插件在自动回复发送前重新检查静默时段，覆盖文字首段、后续分段及图片。源码版本更新至 1.4.5，设备部署与发行包留待后续。
 - 离线验收见 `docs/06-testing.md` §18.21。P2-B/C/D/E、P3-A/B、P1-R1、C2 与 release 继续暂缓。
+
+### 18. 12-06 加固终态与分身真机部署验收
+
+- 加固轮 H-1~H-4（mock 对抗探针、parseEvolution 拒绝路径单测、静默解除恢复断言、updateTime 同步）后独立复跑：App JVM **349/0/0**、插件仿真 **154/0**、E2E 主机 **14 OK**。审查建议3（sharedMemories SQLite instrumented 用例）已补并真机 PASS。
+- 原设备接入，同签名覆盖安装 App 与测试 APK（证书核对一致），双用户设置 SHA-256 与 DB 尺寸安装前后不变。分身 instrumented 20 项：18 过/0 败/2 假设跳过；VoiceWav 以已授权专用录音的既有转码产物补夹具后 **9/9 通过**，临时夹具已清理。
+- 分身插件逐文件部署 **1.4.5**（build 20261206a，Service.java 构建串同步修正），config.prop 未触碰，9 文件 md5 与工作区一致；重启后加载+配置同步成功，18766 LISTEN、ping ready。机主 App 暂停、机主插件 1.4.3 停用，双关红线保持。
+- 证据见 `docs/06-testing.md` §18.22 与 `.gradle/review-user/device-999-20261206/`（含可恢复的分身原插件备份 `plugin-999-before/`）。账号切换护栏真机验证、真实消息闭环需用户配合；设备 E2E 与 OEM 迁移仍待独立目标。
 
 ---
 
@@ -446,7 +453,7 @@ App(com.wechatai.app, FGS 常驻)
 - adb 已加入 PATH；目标设备序列号 `8d70e509`（USB；**设备有锁屏密码，真机操作前确认已解锁**）
 - 目标机：OnePlus PJZ110 / Android 17 (SDK 37) / KernelSU + Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7.r1499.4dcd678
 - App 包名：`com.wechatai.app`；**App 1.8.1（versionCode 31，targetSdk 34，minSdk 26，debug；DB v2）**；**同时装在 user0 与 user999**
-- 最后一次真机记录见 §0.0-11。机主 user 0 使用 1.4.3，插件目录为 `/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`。分身 user 999 使用 1.4.4 `20261205-voice-owner`，目录为 `/storage/emulated/999/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`。分身自动 ASR 关闭，机主 App 暂停且插件停用。获批更新时先备份，逐文件覆盖并保留 `config.prop`。
+- 最后一次真机记录见 §0.0-18（12-06 部署验收；此前闭环验收见 §0.0-11）。机主 user 0 使用 1.4.3，插件目录为 `/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`。分身 user 999 使用 **1.4.5 `20261206a`**，目录为 `/storage/emulated/999/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`。分身自动 ASR 关闭，机主 App 暂停且插件停用。获批更新时先备份，逐文件覆盖并保留 `config.prop`。
 - 交付物与 sha256：
   - `dist/WeChatAI-App-1.8.1-debug.apk` = `545e8155dca447ebd57a0c093b4f142d1a39b67212c0bf2a6eb248d55f19c93b`（**当前交付，2026-12-04 重构建**：含审查修复批次 1/2 + androidTest；旧构建 `d5961b0c…` 为 11-29 版，不含审查修复，git 历史可回溯；versionCode 仍为 31，覆盖安装无需降级参数）
   - `dist/WeChatAI-App-1.7.12-debug.apk` = `8ad1ab951b7169995b6c4e3278e59ddf2b7961a4a1143ccf056ac0a191ab665b`（上一交付，保留）
