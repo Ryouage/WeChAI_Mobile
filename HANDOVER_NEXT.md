@@ -213,6 +213,14 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 - 复跑要点：次用户须 `am switch-user` 切前台；POST_NOTIFICATIONS 须预授权；每轮须全新空白用户；Windows 用 `python -X utf8`。详见 `docs/06-testing.md` §18.24，证据 `.gradle/review-user/emulator-feasibility-20261206/`。
 - 模拟器与手机互不影响；手机侧状态沿用 §0.0-19。设备 E2E 缺口已补，OEM 迁移与护栏账号替换分支仍待后续。
 
+### 21. 12-06 OEM 备份/还原哨兵测试通过
+
+- 模拟器隔离用户 13 + bmgr LocalTransport：植入哨兵（settings 含哨兵 Key、.bak、DB 哨兵行、WAL/SHM、cache/media）+ 阳性对照（files/sentinel_keep.txt、shared_prefs/sentinel_prefs.xml）→ backupnow Success → 删除哨兵 → restore 成功。
+- **判定：全部排除项还原后 ABSENT（settings/.bak/DB/WAL/SHM/cache 均未带出），阳性对照 md5 与备份前一致（机制正常）**。隐私排除规则在真实 Android 14 FullBackup 管线生效。
+- 踩坑：次用户须 user_setup_complete=1；App 非 stopped 态才允许备份；每用户独立 bmgr enable/activate/transport。.bak/WAL/SHM 会被 App 启动覆盖/清理，验证前需重新注入。
+- 局限：LocalTransport 验证 FullBackup 排除引擎；OEM 云传输与 device-transfer 真实迁移的传输层行为仍需相应环境（排除规则同一引擎执行）。
+- 用户 13 已清理。详见 `docs/06-testing.md` §18.25，证据 `.gradle/review-user/oem-backup-sentinel-20261206/`。
+
 ---
 
 ## 0. 一句话现状

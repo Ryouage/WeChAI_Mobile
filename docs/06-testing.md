@@ -1555,3 +1555,31 @@ python -m unittest discover -s test/e2e-host -v
 已知坑（供复跑）：① 次用户 Activity 需 `am switch-user` 切前台；② POST_NOTIFICATIONS 须 adb 预授权；③ run-as 写入用 cp 绝对路径（sh -c 多词命令在 subprocess 下参数传递异常）；④ Windows 控制台须 `-X utf8`（`-I` 会忽略 PYTHONIOENCODING）；⑤ 每轮 E2E 须全新空白用户（脚本守卫拒绝已有资料）。
 
 证据：`.gradle/review-user/emulator-feasibility-20261206/`（accel-check/avd-create/emulator/sdkmanager 日志、三轮 e2e 日志、初始化脚本）。
+
+### 18.25 12-06 OEM 备份/还原哨兵测试（模拟器 LocalTransport）
+
+目标：验证 `backup_rules.xml` / `data_extraction_rules.xml` 的隐私排除在**真实 Android 14 备份/还原管线**生效（此前仅有 XML/AAPT2 契约与变异测试）。
+
+环境：emulator-5554（API 34 google_apis），隔离用户 13，bmgr LocalTransport。先决条件（踩坑记录）：① 次用户须 `settings --user N put secure user_setup_complete 1`（否则备份/Activity 被拒）；② App 须非 stopped 态（force-stop 后 `PACKAGE_STOPPED` 拒备份，须先 am start）；③ 每用户独立 `bmgr enable true` + `activate true` + `transport com.android.localtransport/.LocalTransport`。
+
+哨兵设计：
+- **应排除**：wechatai_settings.xml（注入哨兵 Key `SENTINEL_KEY_MUST_NOT_BACKUP_7f3a`）、.bak、wechatai.db（kv 注入哨兵行）、-wal/-shm（注入哨兵内容）、cache/media/sentinel_cache.bin。
+- **阳性对照（应备份+还原）**：files/sentinel_keep.txt、shared_prefs/sentinel_prefs.xml（证明备份机制本身工作，排除"全没备份"的假阴性）。
+
+流程：植入哨兵 → `bmgr --user 13 backupnow com.wechatai.app` = Success（5120B）→ 记录 md5 → 删除全部哨兵文件（.bak/WAL/SHM 曾被 App 启动覆盖/清理，还原前重新注入确保验证完整）→ `bmgr --user 13 restore 1 com.wechatai.app` → restoreFinished: 0 → 逐项核验。
+
+| 项目 | 预期 | 还原后 | 判定 |
+| --- | --- | --- | --- |
+| wechatai_settings.xml（含哨兵 Key） | 排除 | ABSENT | ✅ |
+| wechatai_settings.xml.bak | 排除 | ABSENT | ✅ |
+| wechatai.db（含哨兵行） | 排除 | ABSENT | ✅ |
+| wechatai.db-wal / -shm | 排除 | ABSENT | ✅ |
+| cache/media/sentinel_cache.bin | 排除 | ABSENT | ✅ |
+| sentinel_prefs.xml（阳性对照） | 还原 | md5 552d9832… 与备份前一致 | ✅ |
+| sentinel_keep.txt（阳性对照） | 还原 | md5 200c43a5… 内容一致 | ✅ |
+
+**结论：隐私排除规则在真实备份/还原管线生效**——凭证（settings/Key/token）、用户 DB 及侧车、媒体缓存均不会被备份带出；非排除数据正常备份还原。db-journal 为 0 字节空文件未单独注入（规则已覆盖，契约测试锁定）。
+
+清理：用户 13 已删除，模拟器仅剩 Owner。证据：`.gradle/review-user/oem-backup-sentinel-20261206/`（pre/post-restore-md5.txt、verdict.txt）。
+
+局限：LocalTransport 为本地磁盘传输，验证的是 FullBackup 排除管线；OEM 云传输（如 GMS BackupTransportService）与真实设备迁移（device-transfer 段）的传输层行为仍需相应环境，但排除规则由同一 FullBackup 引擎执行，本测试已覆盖规则生效性。
