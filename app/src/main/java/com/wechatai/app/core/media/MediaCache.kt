@@ -35,19 +35,20 @@ class MediaCache(private val dir: File) {
     }
 
     /** 字节内容决定路径。图片与语音入口分别校验允许的格式。 */
-    fun storeBytes(bytes: ByteArray?, voice: Boolean = false): Stored? {
+    fun storeBytes(bytes: ByteArray?, voice: Boolean = false, owner: String? = null): Stored? {
         if (bytes == null || bytes.isEmpty() || bytes.size > MAX_BYTES) return null
         val ext = sniffMagic(bytes) ?: return null
         if (voice != (ext == "mp3")) return null
         return try {
             val digest = hex(MessageDigest.getInstance("SHA-256").digest(bytes))
-            synchronized(FILE_LOCK) { write(bytes, ext, digest) }
+            val name = MediaOwner.key(owner)?.let { "own_${it}_$digest.$ext" } ?: "sha256_$digest.$ext"
+            synchronized(FILE_LOCK) { write(bytes, ext, name) }
         } catch (_: Exception) {
             null
         }
     }
 
-    fun storeBase64(base64: String?, voice: Boolean = false): Stored? {
+    fun storeBase64(base64: String?, voice: Boolean = false, owner: String? = null): Stored? {
         val raw = base64?.trim()
         if (raw.isNullOrEmpty() || raw.length > MAX_BASE64_CHARS) return null
         val bytes = try {
@@ -55,7 +56,7 @@ class MediaCache(private val dir: File) {
         } catch (_: IllegalArgumentException) {
             return null
         }
-        return storeBytes(bytes, voice)
+        return storeBytes(bytes, voice, owner)
     }
 
     /** 哈希也适用于升级前的缓存文件，任何桥接端提供的标签均不参与视觉缓存匹配。 */
@@ -80,11 +81,11 @@ class MediaCache(private val dir: File) {
         }
     }
 
-    private fun write(bytes: ByteArray, ext: String, digest: String): Stored? {
+    private fun write(bytes: ByteArray, ext: String, name: String): Stored? {
         if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) return null
-        val parent = dir.absoluteFile.parentFile ?: return null
-        if (dir.toPath().toRealPath() != parent.toPath().toRealPath().resolve(dir.name)) return null
-        val target = File(dir, "sha256_" + digest + "." + ext)
+        if (!isCacheDirectory()) return null
+        val target = File(dir, name)
+        if (Files.isSymbolicLink(target.toPath())) return null
         if (!target.exists()) {
             val part = File.createTempFile("wcai_", ".part", dir)
             try {
@@ -105,6 +106,37 @@ class MediaCache(private val dir: File) {
     }
 
     fun trim() = synchronized(FILE_LOCK) { trimLocked() }
+
+    fun deleteForOwner(owner: String) {
+        val owned = ownerFiles(owner) ?: return
+        deleteFiles { owned.matches(it) }
+    }
+
+    internal fun isOwnedPath(path: String, owner: String): Boolean =
+        ownerFiles(owner)?.matches(File(path).name) == true
+
+    private fun ownerFiles(owner: String): Regex? = MediaOwner.key(owner)?.let {
+        Regex("own_${it}_[0-9a-f]{64}\\.(jpg|png|gif|webp|mp3)")
+    }
+
+    fun clearAll() = deleteFiles { true }
+
+    private fun deleteFiles(matches: (String) -> Boolean) = synchronized(FILE_LOCK) {
+        if (!isCacheDirectory()) return@synchronized
+        dir.listFiles()?.forEach { file ->
+            if (matches(file.name) &&
+                (file.isFile || Files.isSymbolicLink(file.toPath()))
+            ) file.delete()
+        }
+        Unit
+    }
+
+    private fun isCacheDirectory(): Boolean = try {
+        val parent = dir.absoluteFile.parentFile
+        parent != null && dir.toPath().toRealPath() == parent.toPath().toRealPath().resolve(dir.name)
+    } catch (_: Exception) {
+        false
+    }
 
     /** 临时文件只由创建者处理，刚发布的文件不参与本次淘汰。 */
     private fun trimLocked(protected: File? = null) {

@@ -23,6 +23,7 @@ object DbSchema {
     const val PRUNE_DAILY_REPLIES = "key GLOB 'replies_[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]' AND key < ?"
     const val TRIM_VISION_DESCS = "key GLOB '${KvRetention.VISION_DESC_PREFIX}*' AND rowid NOT IN " +
         "(SELECT rowid FROM kv WHERE key GLOB '${KvRetention.VISION_DESC_PREFIX}*' ORDER BY rowid DESC LIMIT ?)"
+    const val DELETE_OWNER_VISION_DESCS = "key GLOB ? AND instr(substr(key, ?), '_') = 0"
 
 
     /** v2（当前）messages 建表语句（含 C4.2 的 msg_type/media_path/media_md5） */

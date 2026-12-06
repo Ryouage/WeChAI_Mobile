@@ -18,6 +18,8 @@ class VisionDescCacheTest {
         var failGet = false
         var failPut = false
 
+        override fun recentEntries(): List<Pair<String, String>> = map.toList().asReversed()
+
         override fun get(key: String): String? {
             if (failGet) throw IllegalStateException("get boom")
             return map[key]
@@ -113,6 +115,36 @@ class VisionDescCacheTest {
         cache.put("k", provider(), result(desc = "旧描述"), at = 1L)
         cache.put("k", provider(), result(desc = "新描述"), at = 2L)
         assertEquals("新描述", cache.get("k", provider())!!.desc)
+    }
+
+    @Test
+    fun matchingDonorCopiesToRecipientAndSkipsOtherContentAndProviders() {
+        val store = MapStore()
+        val cache = VisionDescCache(store)
+        cache.put("abc", provider(), result("match"), at = 1L, owner = "wxid_a")
+        cache.put("xyz", provider(), result("other image"), at = 2L, owner = "wxid_a")
+        cache.put("abc", provider(model = "other"), result("other model"), at = 3L, owner = "wxid_c")
+        cache.put("abc", provider(baseUrl = "http://other.local"), result("other URL"), at = 4L, owner = "wxid_d")
+        cache.put("abc", provider(type = ProviderConfig.TYPE_ANTHROPIC), result("other type"), at = 5L, owner = "wxid_e")
+        assertNull(cache.get("abc", provider(), owner = "wxid_b"))
+        assertNull(cache.copyFromDonor("abc", provider(model = "missing"), "wxid_b", at = 6L))
+        val copy = cache.copyFromDonor("abc", provider(), "wxid_b", at = 7L)
+        assertEquals("match", copy?.desc)
+        assertEquals(copy, cache.get("abc", provider(), owner = "wxid_b"))
+        assertEquals(7L, copy?.at)
+        assertEquals(1L, cache.get("abc", provider(), owner = "wxid_a")?.at)
+        assertEquals("vision_desc_wxid_b_abc", cache.keyFor("ABC", owner = "wxid_b"))
+    }
+
+    @Test
+    fun legacyDonorIsReadableAndRemainsAfterCopy() {
+        val store = MapStore()
+        val cache = VisionDescCache(store)
+        cache.put("abc", provider(), result("legacy"), at = 1L)
+        assertEquals("legacy", cache.copyFromDonor("abc", provider(), "wxid_a", at = 2L)?.desc)
+        assertEquals("legacy", cache.get("abc", provider(), owner = "wxid_a")?.desc)
+        assertEquals("legacy", cache.get("abc", provider())?.desc)
+        assertEquals(listOf("vision_desc_abc", "vision_desc_wxid_a_abc"), store.map.keys.toList())
     }
 
     @Test

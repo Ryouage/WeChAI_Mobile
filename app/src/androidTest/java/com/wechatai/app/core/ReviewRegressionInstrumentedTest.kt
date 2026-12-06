@@ -18,6 +18,7 @@ import com.wechatai.app.core.config.ToolPermissions
 import com.wechatai.app.core.config.VisionConfig
 import com.wechatai.app.core.llm.HttpResponse
 import com.wechatai.app.core.llm.LlmTransport
+import com.wechatai.app.core.media.VisionDescResult
 import com.wechatai.app.core.memory.KvRetention
 import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.core.model.StoredMessage
@@ -104,7 +105,7 @@ class ReviewRegressionInstrumentedTest {
     }
 
     private fun imageEvent(talker: String, id: String): JSONObject {
-        val bytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+        val bytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()) + ByteArray(12)
         return JSONObject().put("event_id", id).put("message", JSONObject()
             .put("talker", talker).put("sender", talker.trim()).put("text", "[图片]")
             .put("msg_type", "image").put("image_b64", Base64.getEncoder().encodeToString(bytes)))
@@ -123,6 +124,50 @@ class ReviewRegressionInstrumentedTest {
         assertTrue(container.db.recentMessages(talker, 5).isEmpty())
         container.db.deleteMeta("mute_" + talker)
         assertEquals("reply", controller.handlePluginEvent(imageEvent(talker, "allowed")).getString("action"))
+    }
+
+    @Test
+    fun clearingMediaRemovesOnlyOwnedFilesAndDescriptionsUntilFullReset() {
+        val a = "wxid_media"
+        val b = "wxid_media_other"
+        val provider = container.settings.current().provider
+        container.settings.update { it.copy(vision = VisionConfig(provider = provider).withMergedSwitch(true)) }
+        responder = { body -> if (body.contains("image_url")) "一只小猫" else """{"type":"reply","text":"收到"}""" }
+        assertEquals("reply", controller.handlePluginEvent(imageEvent(a, "media-a")).getString("action"))
+        assertEquals("reply", controller.handlePluginEvent(imageEvent(b, "media-b")).getString("action"))
+        val pathA = requireNotNull(container.lastMedia(a)).path
+        val pathB = requireNotNull(container.lastMedia(b)).path
+        assertTrue(pathA != pathB)
+        val fileA = requireNotNull(container.mediaCache.readableFile(pathA))
+        val key = requireNotNull(container.mediaCache.contentKey(fileA))
+        val legacy = requireNotNull(container.mediaCache.storeBytes(fileA.readBytes()))
+        val uniqueA = requireNotNull(container.mediaCache.storeBytes(fileA.readBytes() + 1.toByte(), owner = a))
+        container.visionCache.put(key, provider, VisionDescResult("旧描述"), at = 1L)
+        assertEquals(3, calls.get())
+        assertEquals(1L, container.stateSnapshot().visionApiCalls)
+        assertEquals(1L, container.stateSnapshot().visionCacheHits)
+        assertEquals("一只小猫", container.visionCache.get(key, provider, owner = b)?.desc)
+
+        container.clearContactData(a)
+        assertNull(container.lastMedia(a))
+        assertTrue(container.db.recentMessages(a, 10).isEmpty())
+        assertNull(container.mediaCache.readableFile(pathA))
+        assertNull(container.mediaCache.readableFile(uniqueA.path))
+        assertNull(container.visionCache.get(key, provider, owner = a))
+        assertEquals(pathB, container.lastMedia(b)?.path)
+        assertTrue(container.db.recentMessages(b, 10).any { it.mediaPath == pathB })
+        assertTrue(container.mediaCache.readableFile(pathB) != null)
+        assertEquals("一只小猫", container.visionCache.get(key, provider, owner = b)?.desc)
+        assertTrue(container.mediaCache.readableFile(legacy.path) != null)
+        assertEquals("旧描述", container.visionCache.get(key, provider)?.desc)
+
+        container.resetAllData()
+        assertEquals(0, container.db.stats().messages)
+        assertNull(container.lastMedia(b))
+        assertNull(container.mediaCache.readableFile(pathB))
+        assertNull(container.mediaCache.readableFile(legacy.path))
+        assertNull(container.visionCache.get(key, provider, owner = b))
+        assertNull(container.visionCache.get(key, provider))
     }
 
     @Test

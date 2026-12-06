@@ -30,19 +30,19 @@ class ImageMediaResolver(
     private fun resolveImage(event: ChatEvent): MediaCache.Stored? {
         val b64 = event.imageB64
         if (b64.isNullOrBlank()) return null
-        return cache.storeBase64(b64)
+        return cache.storeBase64(b64, owner = event.talker)
     }
 
     /** 表情包：优先 image_b64，不可用时回落到 image_url 下载（需通过 SSRF 白名单） */
     private fun resolveEmoji(event: ChatEvent): MediaCache.Stored? {
         val b64 = event.imageB64
         if (!b64.isNullOrBlank()) {
-            val stored = cache.storeBase64(b64)
+            val stored = cache.storeBase64(b64, owner = event.talker)
             if (stored != null) return stored
         }
         val url = event.imageUrl
         if (url.isNullOrBlank() || !MediaFetcher.isAllowedUrl(url)) return null
         val bytes = fetcher.fetch(url, MediaCache.MAX_BYTES.toLong())
-        return cache.storeBytes(bytes)
+        return cache.storeBytes(bytes, owner = event.talker)
     }
 }

@@ -111,6 +111,14 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
         return out
     }
 
+    internal fun hasMediaMessage(message: StoredMessage): Boolean {
+        val path = message.mediaPath ?: return false
+        return readableDatabase.rawQuery(
+            "SELECT 1 FROM messages WHERE _id=? AND talker=? AND media_path=?",
+            arrayOf(message.id.toString(), message.talker, path),
+        ).use { it.moveToFirst() }
+    }
+
     override fun lastMessageTime(talker: String): Long {
         readableDatabase.rawQuery("SELECT MAX(${DbSchema.MESSAGE_TIME}) FROM messages WHERE talker=?", arrayOf(talker)).use { c ->
             return if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
@@ -531,7 +539,7 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
         )
     }
 
-    override fun clearContactData(contactId: String) = inTransaction { db ->
+    override fun clearContactData(contactId: String): Unit = inTransaction { db ->
         db.delete("messages", "talker=?", arrayOf(contactId))
         db.delete("memories", "contact_id=?", arrayOf(contactId))
         db.delete("summaries", "contact_id=?", arrayOf(contactId))
@@ -540,6 +548,13 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
         for (key in KvRetention.contactKeys(contactId)) {
             db.delete("kv", "key=?", arrayOf(key))
         }
+        KvRetention.visionDescOwnerPrefix(contactId)?.let { prefix ->
+            db.delete(
+                "kv", DbSchema.DELETE_OWNER_VISION_DESCS,
+                arrayOf(prefix + "?*", (prefix.length + 1).toString()),
+            )
+        }
+        Unit
     }
 
     override fun setMetaIfAbsent(key: String, value: String): Boolean {
@@ -557,6 +572,15 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
     override fun trimVisionDescs(keep: Int): Int {
         if (keep <= 0) return 0
         return writableDatabase.delete("kv", DbSchema.TRIM_VISION_DESCS, arrayOf(keep.toString()))
+    }
+
+    internal fun recentVisionDescs(): List<Pair<String, String>> = buildList {
+        readableDatabase.rawQuery(
+            "SELECT key,value FROM kv WHERE key GLOB ? AND value IS NOT NULL ORDER BY rowid DESC LIMIT ?",
+            arrayOf(KvRetention.VISION_DESC_PREFIX + "*", KvRetention.VISION_DESC_MAX.toString()),
+        ).use { cursor ->
+            while (cursor.moveToNext()) add(cursor.getString(0) to cursor.getString(1))
+        }
     }
 
     fun clearAll() = inTransaction { db ->

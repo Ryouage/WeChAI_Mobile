@@ -1,12 +1,13 @@
 package com.wechatai.app.core.media
 
 import com.wechatai.app.core.config.ProviderConfig
+import com.wechatai.app.core.memory.KvRetention
 import org.json.JSONObject
 
 /**
  * C4.1：视觉描述缓存条目（只存描述与元信息，不含图片字节）。
  *
- * 持久化在 DB kv 表（key = "vision_desc_<图片内容标识>"），App 私有数据库内，清数据会清空。
+ * 持久化在 App 私有数据库的 kv 表，键包含会话归属和图片内容标识。
  * provider 维度用于换服务商/换模型后自动失效（不同模型的描述质量/风格可能不同）。
  */
 data class CachedVisionDesc(
@@ -61,25 +62,28 @@ data class CachedVisionDesc(
 interface VisionDescStore {
     fun get(key: String): String?
     fun put(key: String, value: String)
+    fun recentEntries(): List<Pair<String, String>> = emptyList()
 }
 
 /**
  * C4.1 视觉描述缓存：
- * - key = "vision_desc_" + 实际媒体文件的 SHA-256 标识；
+ * - 按会话保存实际媒体文件 SHA-256 对应的描述，兼容升级前的无归属条目；
  * - 命中条件：provider 类型 / BaseURL / model 与当前视觉配置完全一致，避免换模型后复用旧描述；
  * - 只缓存非空描述；失败不写；任何存储异常静默忽略（缓存永远不影响主流程）。
  */
 class VisionDescCache(private val store: VisionDescStore) {
 
     /** 规范化缓存 key：去空白、转小写；空 key 视为不可缓存 */
-    fun keyFor(cacheKey: String): String? {
+    fun keyFor(cacheKey: String, owner: String? = null): String? {
         val raw = cacheKey.trim().lowercase()
         if (raw.isEmpty() || raw.length > MAX_KEY_LEN) return null
-        return PREFIX + raw
+        val prefix = KvRetention.visionDescOwnerPrefix(owner)
+        if (prefix != null && '_' in raw) return null
+        return (prefix ?: PREFIX) + raw
     }
 
-    fun get(cacheKey: String, provider: ProviderConfig): CachedVisionDesc? {
-        val key = keyFor(cacheKey) ?: return null
+    fun get(cacheKey: String, provider: ProviderConfig, owner: String? = null): CachedVisionDesc? {
+        val key = keyFor(cacheKey, owner) ?: return null
         return try {
             val cached = CachedVisionDesc.fromJson(store.get(key)) ?: return null
             if (providerMatches(cached, provider)) cached else null
@@ -88,9 +92,31 @@ class VisionDescCache(private val store: VisionDescStore) {
         }
     }
 
+    /** 复用同一内容和配置下的描述，同时为接收会话保存自己的条目。 */
+    fun copyFromDonor(cacheKey: String, provider: ProviderConfig, owner: String, at: Long): CachedVisionDesc? {
+        val legacyKey = keyFor(cacheKey) ?: return null
+        val target = keyFor(cacheKey, owner) ?: return null
+        if (target == legacyKey) return null
+        val suffix = "_" + legacyKey.removePrefix(PREFIX)
+        val donor = try {
+            store.recentEntries().asSequence().take(KvRetention.VISION_DESC_MAX)
+                .filter { (key, _) ->
+                    key != target && (key == legacyKey ||
+                        (key.startsWith(PREFIX) && key.removePrefix(PREFIX).endsWith(suffix)))
+                }
+                .mapNotNull { (_, value) -> CachedVisionDesc.fromJson(value) }
+                .firstOrNull { providerMatches(it, provider) }
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        val copy = donor.copy(at = at)
+        storeEntry(target, copy)
+        return copy
+    }
+
     /** 写入一次成功识别结果（失败/空描述调用方不应调用本方法） */
-    fun put(cacheKey: String, provider: ProviderConfig, result: VisionDescResult, at: Long) {
-        val key = keyFor(cacheKey) ?: return
+    fun put(cacheKey: String, provider: ProviderConfig, result: VisionDescResult, at: Long, owner: String? = null) {
+        val key = keyFor(cacheKey, owner) ?: return
         val desc = result.description.trim()
         if (desc.isEmpty()) return
         val entry = CachedVisionDesc(
@@ -103,6 +129,10 @@ class VisionDescCache(private val store: VisionDescStore) {
             completionTokens = result.completionTokens.coerceAtLeast(0),
             at = at,
         )
+        storeEntry(key, entry)
+    }
+
+    private fun storeEntry(key: String, entry: CachedVisionDesc) {
         try {
             store.put(key, entry.toJson().toString())
         } catch (e: Exception) {
@@ -118,7 +148,7 @@ class VisionDescCache(private val store: VisionDescStore) {
     private fun normalizeBaseUrl(baseUrl: String): String = baseUrl.trim().trimEnd('/')
 
     companion object {
-        const val PREFIX = "vision_desc_"
+        const val PREFIX = KvRetention.VISION_DESC_PREFIX
         private const val MAX_KEY_LEN = 96
     }
 }

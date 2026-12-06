@@ -169,6 +169,46 @@ class MediaCacheTest {
     }
 
     @Test
+    fun sameBytesAreDeduplicatedWithinOwnerWithSharedContentKey() {
+        val bytes = jpegBytes()
+        val legacy = requireNotNull(cache.storeBytes(bytes))
+        val a = requireNotNull(cache.storeBytes(bytes, owner = "wxid_a"))
+        val b = requireNotNull(cache.storeBytes(bytes, owner = "wxid_b"))
+        assertTrue(File(a.path).name.matches(Regex("own_wxid_a_[0-9a-f]{64}\\.jpg")))
+        assertEquals(3, setOf(a.path, b.path, legacy.path).size)
+        assertEquals(a.path, cache.storeBase64(b64(bytes), owner = "wxid_a")?.path)
+        assertEquals(legacy.path, cache.storeBytes(bytes, owner = null)?.path)
+        assertEquals(listOf(cache.contentKey(File(legacy.path))),
+            listOf(a, b).map { cache.contentKey(File(it.path)) }.distinct())
+    }
+
+    @Test
+    fun sanitizingAndTruncatingOwnersDoesNotMergeTheirFiles() {
+        val owners = listOf("wxid/猫", "wxid__", "a".repeat(64) + "1", "a".repeat(64) + "2", "wxid_case", "wxid_CASE")
+        val paths = owners.map { requireNotNull(cache.storeBytes(jpegBytes(), owner = it)).path }
+        assertEquals(owners.size, paths.toSet().size)
+        assertTrue(paths.all { File(it).name.matches(Regex("own_[A-Za-z0-9_-]{1,64}_[0-9a-f]{64}\\.jpg")) })
+        assertEquals(paths[0], cache.storeBytes(jpegBytes(), owner = owners[0])?.path)
+    }
+
+    @Test
+    fun deletingOwnerPreservesLegacyAndOtherOwnersUntilReset() {
+        val bytes = jpegBytes()
+        val legacy = requireNotNull(cache.storeBytes(bytes))
+        val a = requireNotNull(cache.storeBytes(bytes, owner = "wxid_a"))
+        val voice = requireNotNull(cache.storeBytes("ID3".toByteArray(), voice = true, owner = "wxid_a"))
+        val b = requireNotNull(cache.storeBytes(bytes, owner = "wxid_a_extra"))
+        cache.deleteForOwner("wxid_a")
+        assertNull(cache.readableFile(a.path))
+        assertNull(cache.readableFile(voice.path))
+        assertNotNull(cache.readableFile(b.path))
+        assertNotNull(cache.readableFile(legacy.path))
+        cache.deleteForOwner("wxid_a")
+        cache.clearAll()
+        assertTrue(files().isEmpty())
+    }
+
+    @Test
     fun trimKeepsAtMostFortyFiles() {
         assertTrue(cacheDir.mkdirs())
         val bytes = jpegBytes(16)
@@ -267,7 +307,7 @@ class MediaCacheTest {
             emojiEvent(imageUrl = "http://vweixinf.tc.qq.com/100/1/stodownload?x=1", imageMd5 = "abc123")
         )
         assertNotNull(stored)
-        assertTrue(File(stored!!.path).name.matches(Regex("sha256_[0-9a-f]{64}\\.png")))
+        assertTrue(File(stored!!.path).name.matches(Regex("own_wxid_friend_[0-9a-f]{64}\\.png")))
         assertTrue(File(stored.path).isFile)
         assertEquals("http://vweixinf.tc.qq.com/100/1/stodownload?x=1", fetchedUrl)
         assertEquals(MediaCache.MAX_BYTES.toLong(), fetchedMax)
@@ -322,7 +362,7 @@ class MediaCacheTest {
         )
         assertNotNull(stored)
         assertEquals("jpg", stored!!.ext)
-        assertTrue(File(stored.path).name.matches(Regex("sha256_[0-9a-f]{64}\\.jpg")))
+        assertTrue(File(stored.path).name.matches(Regex("own_wxid_friend_[0-9a-f]{64}\\.jpg")))
         assertEquals("有 image_b64 时不应下载", 0, calls)
     }
 
@@ -362,7 +402,7 @@ class MediaCacheTest {
         )
         val stored = resolver.resolve(event)
         assertNotNull(stored)
-        assertTrue(File(stored!!.path).name.matches(Regex("sha256_[0-9a-f]{64}\\.png")))
+        assertTrue(File(stored!!.path).name.matches(Regex("own_wxid_friend_[0-9a-f]{64}\\.png")))
     }
 
     @Test

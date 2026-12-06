@@ -747,6 +747,7 @@ class AgentEngineTest {
     private fun visionCacheOf(store: InMemoryAgentStore): VisionDescCache =
         VisionDescCache(object : VisionDescStore {
             override fun get(key: String): String? = store.meta(key)
+            override fun recentEntries(): List<Pair<String, String>> = store.recentVisionDescs()
             override fun put(key: String, value: String) {
                 store.setMeta(key, value)
             }
@@ -768,7 +769,8 @@ class AgentEngineTest {
         val store = InMemoryAgentStore()
         val cache = visionCacheOf(store)
         val visionProvider = visionSettings().vision.provider
-        cache.put(imageContentKey(), visionProvider, VisionDescResult("缓存里的猫咪描述", 77L, 10, 5), 1L)
+        cache.put(imageContentKey(), visionProvider, VisionDescResult("缓存里的猫咪描述", 77L, 10, 5), 1L, owner = "wxid_friend")
+        cache.put(imageContentKey(), visionProvider, VisionDescResult("另一会话的描述"), 2L, owner = "wxid_other")
         val describer = FakeDetailedDescriber(VisionDescResult("不应调用", 1L))
         val outcomes = ArrayList<VisionOutcome>()
         val transport = mainReplyTransport()
@@ -805,12 +807,46 @@ class AgentEngineTest {
         engine.handleEvent(imageEventWithMd5(md5), visionSettings())
         assertEquals("首次应调用视觉 API", 1, describer.calls)
         assertEquals(VisionOutcome.KIND_MISS, outcomes.last().kind)
-        assertNotNull("识别成功应写缓存", store.meta("vision_desc_" + imageContentKey()))
+        assertNotNull("识别成功应写缓存", cache.get(imageContentKey(), visionSettings().vision.provider, owner = "wxid_friend"))
         engine.handleEvent(imageEventWithMd5(md5), visionSettings())
         assertEquals("第二次应命中缓存", 1, describer.calls)
         assertEquals(2, outcomes.size)
         assertEquals(VisionOutcome.KIND_HIT, outcomes[1].kind)
         assertEquals("命中时统计应带上缓存里的 token 用量", 12, outcomes[1].promptTokens)
+    }
+
+    @Test
+    fun sameImageInAnotherContactCopiesDescriptionWithoutAnotherApiCall() {
+        val store = InMemoryAgentStore()
+        val cache = visionCacheOf(store)
+        val settings = visionSettings()
+        val describer = FakeDetailedDescriber(VisionDescResult("跨会话重复图片", 55L, 12, 7))
+        val outcomes = ArrayList<VisionOutcome>()
+        val engine = AgentEngine(
+            store, Clock { 1_700_000_100_000L }, mainReplyTransport(),
+            visionDescriber = describer, visionCache = cache, visionStats = { outcomes.add(it) },
+            mediaCache = mediaCache,
+        )
+        val bytes = File(fixtureImagePath).readBytes()
+        val a = requireNotNull(mediaCache.storeBytes(bytes, owner = "wxid_a"))
+        val b = requireNotNull(mediaCache.storeBytes(bytes, owner = "wxid_a_extra"))
+        engine.handleEvent(imageEvent().copy(talker = "wxid_a", mediaPath = a.path), settings)
+        engine.handleEvent(imageEvent().copy(talker = "wxid_a_extra", mediaPath = b.path), settings)
+
+        assertEquals("B 复用同内容描述，无新增 API 请求", 1, describer.calls)
+        assertEquals(listOf(VisionOutcome.KIND_MISS, VisionOutcome.KIND_HIT), outcomes.map { it.kind })
+        assertEquals(1, outcomes.count { it.apiAttempted })
+        assertEquals("跨会话重复图片", cache.get(imageContentKey(), settings.vision.provider, owner = "wxid_a_extra")?.desc)
+
+        store.clearContactData("wxid_a")
+        mediaCache.deleteForOwner("wxid_a")
+        assertNull("清空 A 后不得残留 A 的描述", cache.get(imageContentKey(), settings.vision.provider, owner = "wxid_a"))
+        assertNull(mediaCache.readableFile(a.path))
+        assertNotNull(mediaCache.readableFile(b.path))
+        assertNotNull(cache.get(imageContentKey(), settings.vision.provider, owner = "wxid_a_extra"))
+        engine.handleEvent(imageEvent().copy(talker = "wxid_a_extra", mediaPath = b.path), settings)
+        assertEquals(VisionOutcome.KIND_HIT, outcomes.last().kind)
+        assertEquals(1, describer.calls)
     }
 
     @Test
@@ -830,7 +866,7 @@ class AgentEngineTest {
         engine.handleEvent(imageEventWithMd5(md5), visionSettings())
         engine.handleEvent(imageEventWithMd5(md5), visionSettings())
         assertEquals("失败不应被缓存，两次都应调用", 2, describer.calls)
-        assertNull("失败不应写缓存", store.meta("vision_desc_" + imageContentKey()))
+        assertNull("失败不应写缓存", cache.get(imageContentKey(), visionSettings().vision.provider, owner = "wxid_friend"))
         assertEquals(2, outcomes.count { it.kind == VisionOutcome.KIND_FAIL })
     }
 
@@ -852,7 +888,7 @@ class AgentEngineTest {
         assertEquals("换模型后应重新调用", 1, describer.calls)
         assertTrue(
             "缓存应更新为新模型",
-            store.meta("vision_desc_" + imageContentKey())!!.contains("\"model\":\"vl2\"")
+            cache.get(imageContentKey(), changedVision.provider, owner = "wxid_friend")?.model == "vl2"
         )
     }
 
@@ -885,7 +921,8 @@ class AgentEngineTest {
             engine.handleEvent(ev, visionSettings())
             engine.handleEvent(ev.copy(eventId = "evt-filehash2-" + System.nanoTime()), visionSettings())
             assertEquals("无 image_md5 时应按文件内容哈希命中缓存", 1, describer.calls)
-            assertNotNull("应按文件 SHA-256 写缓存", store.meta("vision_desc_" + contentKey(temp.toFile())))
+            assertNotNull("应按文件 SHA-256 写缓存",
+                cache.get(contentKey(temp.toFile()), visionSettings().vision.provider, owner = "wxid_friend"))
         } finally {
             Files.deleteIfExists(temp)
         }
@@ -993,8 +1030,7 @@ class AgentEngineTest {
             assertEquals(1, first.apiCalls)
             assertEquals(0, first.cachedHits)
             assertEquals(1, describer.calls)
-            assertNotNull("重识别成功应写缓存", store.meta("vision_desc_" + contentKey(file)))
-            assertTrue(store.meta("vision_desc_" + contentKey(file))!!.contains("历史图片描述"))
+            assertEquals("历史图片描述", cache.get(contentKey(file), visionSettings().vision.provider, owner = "wxid_friend")?.desc)
             val second = engine.reanalyzeMedia(null, 10, visionSettings())
             assertEquals("第二次应命中缓存", 1, second.cachedHits)
             assertEquals(0, second.apiCalls)
@@ -1023,10 +1059,13 @@ class AgentEngineTest {
             assertEquals("force=true 应绕过缓存", 1, forced.apiCalls)
             assertEquals(0, forced.cachedHits)
             assertEquals(1, describer.calls)
-            assertTrue(store.meta("vision_desc_" + contentKey(file))!!.contains("强制重识别描述"))
+            assertEquals("强制重识别描述", cache.get(contentKey(file), visionSettings().vision.provider, owner = "wxid_friend")?.desc)
+            assertEquals("旧缓存", cache.get(contentKey(file), visionSettings().vision.provider)?.desc)
+            val forcedAgain = engine.reanalyzeMedia(null, 10, visionSettings(), force = true)
+            assertEquals("force=true 应绕过本会话缓存", 1, forcedAgain.apiCalls)
             val normal = engine.reanalyzeMedia(null, 10, visionSettings(), force = false)
             assertEquals(1, normal.cachedHits)
-            assertEquals(1, describer.calls)
+            assertEquals(2, describer.calls)
         } finally {
             file.delete()
         }
@@ -1176,7 +1215,8 @@ class AgentEngineTest {
         engine.handleEvent(first, visionSettings())
         engine.handleEvent(first.copy(eventId = "other-image", mediaPath = secondFile.path), visionSettings())
         assertEquals(2, describer.calls)
-        assertEquals(listOf("vision_desc_" + contentKey(file), "vision_desc_" + contentKey(File(secondFile.path))), rec.puts)
+        assertEquals(listOf("vision_desc_wxid_friend_" + contentKey(file),
+            "vision_desc_wxid_friend_" + contentKey(File(secondFile.path))), rec.puts)
     }
 
     @Test

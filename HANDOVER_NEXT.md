@@ -221,6 +221,14 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 - 局限：LocalTransport 验证 FullBackup 排除引擎；OEM 云传输与 device-transfer 真实迁移的传输层行为仍需相应环境（排除规则同一引擎执行）。
 - 用户 13 已清理。详见 `docs/06-testing.md` §18.25，证据 `.gradle/review-user/oem-backup-sentinel-20261206/`。
 
+### 22. 12-06 P2-D 媒体/视觉描述按会话复制（用户批准的产品语义变更）
+
+- **方案（用户拍板）**：同一图片跨会话命中时复制媒体文件与视觉描述各一份（按会话标识区分），视觉识别仍只跑一次；删除联系人连本会话文件+描述一起删，无需引用计数。
+- 实现：媒体文件 `own_<owner>_<内容SHA-256>.<ext>`（MediaOwner 安全编码，wxid 可读、特殊 ID 哈希后缀防大小写/截断别名）；描述键 `vision_desc_<owner>_<内容哈希>`；命中顺序=本会话键→donor 复制（provider 三维匹配、上限 500）→API；`clearContactData` 删本 owner 文件+描述（精确前缀，相似 owner 不误删），`clearAll` 连媒体目录全清。
+- 兼容：legacy `sha256_*` 文件与无归属描述保留作 donor、不迁移不删；协议 v1/插件/DB schema 零改动；重发指针指向新文件。
+- 验证：App JVM **356/0/0**（+7）、插件仿真 154/0（零改动）、E2E 主机 14 OK（总指挥独立复跑）；变异证据 2 用例 FAIL→恢复全绿（`.gradle/p2-d-verification/`）；glm-5.3 子智能体审查 A~F 全 PASS、零阻断。新增 instrumented 用例（容器级全链路）待下次设备复跑。
+- 证据：`.gradle/review-user/orchestration-20261206/post-p2d/`。审查非阻断观察：删除失败静默（语义满足、缺日志）、donor 理论别名（现实不可达）留后续顺手修。
+
 ---
 
 ## 0. 一句话现状
@@ -931,7 +939,7 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 - 触发白名单保持仅 `wxid_lj6mn43zqmhi29`（除非用户明确要求）。
 - **任何 Key/token 不进仓库、文档、日志、截图、提交信息**；视觉图片/表情包只在 enabled+consent 双开后上传。
 - App 媒体缓存只在私有 `cacheDir`，不写外部存储、不落库。
-- **C4.1 缓存边界（不可回退）**：只缓存成功且非空描述；失败/空描述不写；缓存读写异常静默、不影响回复与占位降级；换 provider 类型/BaseURL/model 必须失效；key 使用实际媒体文件完整 SHA-256；C4.2 起 DB 为 v2（只增列，禁止回退到 v1 结构）；不新增插件 config 键、不新增协议字段、插件零改动。
+- **C4.1 缓存边界（不可回退）**：只缓存成功且非空描述；失败/空描述不写；缓存读写异常静默、不影响回复与占位降级；换 provider 类型/BaseURL/model 必须失效；key 的内容段使用实际媒体文件完整 SHA-256；C4.2 起 DB 为 v2（只增列，禁止回退到 v1 结构）；不新增插件 config 键、不新增协议字段、插件零改动。**12-06 P2-D 用户批准演进**：存储键加会话归属（`vision_desc_<owner>_<内容SHA-256>`，媒体文件 `own_<owner>_<哈希>`），跨会话同内容命中时**复制**文件与描述（识别仍只跑一次）；删除联系人连本会话文件+描述一起删；legacy 无归属条目保留作 donor、不迁移不删。详见 §0.0-22。
 - **C4.3 统计边界**：只累计真实 API 调用（缓存命中单列 `cache_hits`，不计耗时/token）；统计只在内存（App 重启清零），debug 接口不输出描述全文/Key。
 - **C2 暂停约束**：不得按「原图在 `image2/<md5>/<md5>.jpg` 且事件处理时可读」的旧假设实现 C2；如需重启必须先完成「原图回补」数据通道设计并取得用户确认。
 - **多用户/分身约束（2026-12-03，不可回退）**：插件**禁止**硬编码 `/data/data/com.tencent.mm/...`，必须走 `wcaiMicroMsgRoot()`（按 `hostContext.getFilesDir()` 父目录解析。无 Context 时仅支持 JVM 夹具注入）；两套实例**必须使用不同桥接端口**（回环地址在 user 间共享，同端口会互相抢占）；分身侧白名单填「给分身发消息的人」而非分身自己（比对的是 sender）。

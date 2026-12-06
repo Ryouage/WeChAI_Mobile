@@ -1,5 +1,7 @@
 package com.wechatai.app.core.memory
 
+import com.wechatai.app.core.media.MediaOwner
+
 /**
  * P1-4：DB kv 表的清理契约（键名/阈值/节流窗口）。
  *
@@ -41,8 +43,12 @@ object KvRetention {
         MemoryPolicy.KEY_PREFIX + contactId,
     )
 
-    /** 是否属于该联系人的指针键（内存实现用；与 contactKeys 语义一致） */
-    fun isContactKey(key: String, contactId: String): Boolean = contactKeys(contactId).contains(key)
+    fun visionDescOwnerPrefix(contactId: String?): String? =
+        MediaOwner.key(contactId)?.let { VISION_DESC_PREFIX + it + "_" }
+
+    fun isContactKey(key: String, contactId: String): Boolean =
+        contactKeys(contactId).contains(key) ||
+            (isVisionDescKey(key) && visionDescOwnerPrefix(contactId) == key.substringBeforeLast('_') + "_")
 
     /** 是否为事件去重键 */
     fun isSeenEventKey(key: String): Boolean =

@@ -124,6 +124,7 @@ class AgentEngine(
     private val mediaCache: MediaCache? = null,
     private val allowVisionUpload: (com.wechatai.app.core.config.VisionConfig) -> Boolean = { true },
     private val liveSettings: (() -> AppSettings)? = null,
+    private val withCurrentMedia: (StoredMessage, () -> Unit) -> Unit = { _, work -> work() },
 ) {
     private val toolRegistry = ToolRegistry(store)
     val consolidator: Consolidator = Consolidator(store, clock, transport)
@@ -201,7 +202,9 @@ class AgentEngine(
         val toolDocs = toolRegistry.toolDocs(settings.tools, false)
         RequestBudget.checkCurrent()
         if (!canReply()) return AgentReply(requestId, "skip", reason = "paused")
-        val imageDescription = resolveImageDescription(event, settings, mediaFile, canReply = canReply)?.description
+        val imageDescription = resolveImageDescription(
+            event.talker, event.msgType, settings, mediaFile, canReply = canReply,
+        )?.description
         val voiceTranscript = if (canReply()) resolveVoiceTranscript(event, settings, mediaFile) else null
         val promptBudget = settings.agent.maxPromptChars.takeIf { it > 0 }?.coerceAtMost(120_000) ?: 12_000
         val systemBudget = (promptBudget - (promptBudget / 3).coerceAtMost(3_500)).coerceAtLeast(1)
@@ -517,46 +520,43 @@ class AgentEngine(
         var missing = 0
         var timedOut = false
         for (m in msgs) {
+            var filePath: String? = null
+            var result: VisionResolution? = null
             try {
                 RequestBudget.checkCurrent()
+                withCurrentMedia(m) {
+                    RequestBudget.checkCurrent()
+                    val file = mediaCache?.readableFile(m.mediaPath)
+                    if (file != null) {
+                        filePath = file.path
+                        result = resolveImageDescription(m.talker, m.msgType, settings, file, ignoreCache = force)
+                    }
+                }
             } catch (_: SocketTimeoutException) {
                 timedOut = true
                 break
             }
-            val file = mediaCache?.readableFile(m.mediaPath)
-            if (file == null) {
+            val path = filePath
+            if (path == null) {
                 missing++
                 items.add(MediaReanalysisItem(m.msgId, m.msgType, MediaReanalysisItem.OUTCOME_MISSING, m.mediaPath.orEmpty()))
                 continue
             }
-            val isEmoji = m.msgType == ChatEvent.MSG_TYPE_EMOJI
-            val ev = ChatEvent(
-                eventId = "reanalyze-" + m.msgId + "-" + System.nanoTime(),
-                msgId = m.msgId,
-                talker = m.talker,
-                sender = m.sender,
-                senderName = m.senderName,
-                text = if (isEmoji) "[表情包]" else "[图片]",
-                createTime = m.createTime,
-                msgType = if (isEmoji) ChatEvent.MSG_TYPE_EMOJI else ChatEvent.MSG_TYPE_IMAGE,
-                mediaPath = file.path,
-                imageMd5 = m.mediaMd5,
-            )
-            val result = resolveImageDescription(ev, settings, file, ignoreCache = force)
+            val resolution = result
             processed++
-            if (result?.outcome?.apiAttempted == true) api++
+            if (resolution?.outcome?.apiAttempted == true) api++
             val outcome = when {
-                result?.description == null -> {
+                resolution?.description == null -> {
                     failures++
                     MediaReanalysisItem.OUTCOME_FAIL
                 }
-                result.outcome.kind == VisionOutcome.KIND_HIT -> {
+                resolution.outcome.kind == VisionOutcome.KIND_HIT -> {
                     hits++
                     MediaReanalysisItem.OUTCOME_HIT
                 }
                 else -> MediaReanalysisItem.OUTCOME_API
             }
-            items.add(MediaReanalysisItem(m.msgId, m.msgType, outcome, file.path))
+            items.add(MediaReanalysisItem(m.msgId, m.msgType, outcome, path))
         }
         return MediaReanalysisReport(
             scanned = msgs.size,
@@ -600,24 +600,27 @@ class AgentEngine(
     private data class VisionResolution(val description: String?, val outcome: VisionOutcome)
 
     private fun resolveImageDescription(
-        event: ChatEvent,
+        talker: String,
+        msgType: String,
         settings: AppSettings,
         file: File?,
         ignoreCache: Boolean = false,
         canReply: () -> Boolean = { true },
     ): VisionResolution? {
-        if (event.msgType != ChatEvent.MSG_TYPE_IMAGE && event.msgType != ChatEvent.MSG_TYPE_EMOJI) return null
+        if (msgType != ChatEvent.MSG_TYPE_IMAGE && msgType != ChatEvent.MSG_TYPE_EMOJI) return null
         if (!settings.vision.isConfigured() || file == null || !allowVisionUpload(settings.vision) || !canReply()) return null
         val describer = visionDescriber ?: return null
         val provider = settings.vision.provider
         val key = mediaCache?.contentKey(file)
         if (!ignoreCache && key != null) {
-            val cached = visionCache?.get(key, provider)
+            val owned = visionCache?.get(key, provider, owner = talker)
+            val cached = owned ?: visionCache?.copyFromDonor(key, provider, talker, clock.now())
             if (cached != null) {
                 val outcome = VisionOutcome(
                     VisionOutcome.KIND_HIT, cached.latencyMs, cached.promptTokens, cached.completionTokens, cached.desc.length,
                 )
-                logger?.invoke("视觉描述缓存命中: ${cached.desc.length} 字")
+                val source = if (owned == null) "复用同内容描述" else "本会话缓存命中"
+                logger?.invoke("视觉描述$source: ${cached.desc.length} 字")
                 notifyVision(outcome)
                 return VisionResolution(cached.desc, outcome)
             }
@@ -649,7 +652,7 @@ class AgentEngine(
         notifyVision(outcome)
         if (description != null) {
             logger?.invoke("视觉识别成功: ${description.length} 字 · ${latency}ms")
-            if (key != null) visionCache?.put(key, provider, requireNotNull(result), clock.now())
+            if (key != null) visionCache?.put(key, provider, requireNotNull(result), clock.now(), owner = talker)
         } else {
             logger?.invoke("视觉识别未返回描述 · ${latency}ms")
         }

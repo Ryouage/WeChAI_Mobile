@@ -149,8 +149,7 @@ class InMemoryAgentStore : AgentStore {
         synchronized(memories) { memories.removeAll { it.contactId == contactId } }
         summaries.remove(contactId)
         attitudes.remove(contactId)
-        // P1-4a：与 WeChatAiDb 同口径清空该联系人的 kv 指针
-        for (key in KvRetention.contactKeys(contactId)) metas.remove(key)
+        metas.keys.removeAll { KvRetention.isContactKey(it, contactId) }
     }
 
     /** P1-4b：内存实现同样按「value < cutoff 的 seen_event_* 可删」语义清理 */
@@ -175,4 +174,11 @@ class InMemoryAgentStore : AgentStore {
         drop.forEach { metas.remove(it) }
         return drop.size
     }
+
+    internal fun recentVisionDescs(): List<Pair<String, String>> = metas.entries.toList().asReversed()
+        .asSequence()
+        .filter { KvRetention.isVisionDescKey(it.key) }
+        .take(KvRetention.VISION_DESC_MAX)
+        .map { it.key to it.value }
+        .toList()
 }

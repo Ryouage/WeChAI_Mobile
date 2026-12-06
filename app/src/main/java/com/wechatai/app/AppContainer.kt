@@ -93,6 +93,8 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
     // C4.1：视觉描述缓存（复用 DB kv 表，不新增表；C4.2 起 DB 为 v2）
     // P1-4c：写入成功后按上限（KvRetention.VISION_DESC_MAX）裁剪，防止 kv 随图片数无限增长
     private val visionDescStore = object : VisionDescStore {
+        override fun recentEntries(): List<Pair<String, String>> = db.recentVisionDescs()
+
         override fun get(key: String): String? = try {
             db.meta(key)
         } catch (e: Exception) {
@@ -132,6 +134,11 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
         visionStats = { outcome -> onVisionOutcome(outcome) },
         allowVisionUpload = { vision -> settings.current().vision == vision },
         liveSettings = settings::current,
+        withCurrentMedia = { message, work ->
+            withContact(message.talker) {
+                if (db.hasMediaMessage(message)) work()
+            }
+        },
         // 语音 ASR（2026-11-29）：AsrClient 适配（读落盘 mp3 → MediaCodec 解码转 WAV → 上传；
         // 实测 SiliconFlow 对 WA silkToMp3 产出的低采样率 mp3 服务端解码 500，WAV 正常）
         asrTranscriber = transcribe@{ mp3Path, provider, maxSeconds ->
@@ -278,7 +285,7 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
      *  失败返回 null（回落占位）。与图片通道同构：字节只在 App 私有 cacheDir，不落库。 */
     fun resolveVoice(event: ChatEvent): String? {
         if (event.msgType != ChatEvent.MSG_TYPE_VOICE) return null
-        val stored = mediaCache.storeBase64(event.voiceB64, voice = true)
+        val stored = mediaCache.storeBase64(event.voiceB64, voice = true, owner = event.talker)
         if (stored != null) log("INFO", "语音缓存成功: ${stored.bytes}B")
         return stored?.path
     }
@@ -465,6 +472,12 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
             memoryJobs[talker]?.invalidated = true
             memoryJobs[null]?.invalidated = true
         }
+        mediaCache.deleteForOwner(talker)
+        updateState {
+            if (mediaCache.isOwnedPath(it.lastMediaPath, talker)) {
+                it.copy(lastMediaAt = 0L, lastMediaPath = "", lastMediaBytes = 0, lastMediaOk = false)
+            } else it
+        }
     }
 
     fun tick() {
@@ -488,6 +501,8 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
             db.clearAll()
             memoryJobs.values.forEach { it.invalidated = true }
         }
+        mediaCache.clearAll()
+        updateState { it.copy(lastMediaAt = 0L, lastMediaPath = "", lastMediaBytes = 0, lastMediaOk = false) }
         log("WARN", "全部记忆/人格数据已清空")
     }
 }

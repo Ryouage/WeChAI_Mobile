@@ -118,6 +118,26 @@ class DbMigrationSqliteTest {
     }
 
     @Test
+    fun ownerVisionDeletionPreservesLegacyAndSimilarOwnerPrefixes() {
+        openMemoryDb().use { conn ->
+            exec(conn, "CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT)")
+            exec(conn, "INSERT INTO kv VALUES ('vision_desc_sha256-content','legacy')," +
+                "('vision_desc_wxid_a_sha256-content','a'),('vision_desc_wxid_a_extra_sha256-content','b')")
+            val prefix = requireNotNull(com.wechatai.app.core.memory.KvRetention.visionDescOwnerPrefix("wxid_a"))
+            conn.prepareStatement("DELETE FROM kv WHERE ${DbSchema.DELETE_OWNER_VISION_DESCS}").use {
+                it.setString(1, prefix + "?*")
+                it.setInt(2, prefix.length + 1)
+                assertEquals(1, it.executeUpdate())
+            }
+            conn.createStatement().use {
+                it.executeQuery("SELECT value FROM kv ORDER BY value").use { result ->
+                    assertEquals(listOf("b", "legacy"), buildList { while (result.next()) add(result.getString(1)) })
+                }
+            }
+        }
+    }
+
+    @Test
     fun v1ToV2MigrationKeepsAllOldRowsAndAddsColumns() {
         openMemoryDb().use { conn ->
             createV1Database(conn)
