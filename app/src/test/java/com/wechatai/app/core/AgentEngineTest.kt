@@ -168,6 +168,76 @@ class AgentEngineTest {
     }
 
     @Test
+    fun notesBelongToTheConversationThatSavedThem() {
+        val store = InMemoryAgentStore()
+        val transport = ScriptedTransport()
+        val now = 1_700_000_100_000L
+        val engine = AgentEngine(store, Clock { now }, transport)
+        val tools = ToolPermissions(mapOf("note_add" to ToolPermissions.MODE_AUTO, "note_list" to ToolPermissions.MODE_AUTO))
+        val config = settings(tools = tools)
+        val a = event().copy(talker = "notes@chatroom", isGroup = true, isAtMe = true, history = emptyList())
+        val b = event().copy(talker = "wxid_notes_b", sender = "wxid_notes_b", history = emptyList())
+        val legacyNote = "legacy_unowned_note"
+        val noteA = "contact_a_note"
+        val noteB = "contact_b_note"
+        store.insertMemory(MemoryItem(text = legacyNote, importance = 7, source = "note", createdAt = now - 1))
+
+        fun callTool(event: ChatEvent, tool: String, args: String = "{}"): List<String> {
+            val requestStart = transport.requests.size
+            transport.responder = ScriptedTransport.Responder { _, _ ->
+                if (transport.requests.size == requestStart + 1) {
+                    ScriptedTransport.openAiText("""{"type":"tool","tool":"$tool","args":$args}""")
+                } else {
+                    ScriptedTransport.openAiText("""{"type":"reply","text":"收到"}""")
+                }
+            }
+            val reply = engine.handleEvent(event, config)
+            assertEquals("reply", reply.action)
+            assertTrue(reply.toolCalls.single().ok)
+            return transport.requests.drop(requestStart)
+        }
+
+        callTool(a, "note_add", """{"text":"$noteA"}""")
+        val savedA = store.allMemories(10).single { it.text == noteA }
+        assertEquals(a.talker, savedA.contactId)
+        assertEquals(7, savedA.importance)
+        assertEquals("note", savedA.source)
+        assertEquals(listOf("note"), savedA.tags)
+        assertTrue(store.sharedMemories(80).isEmpty())
+        callTool(b, "note_add", """{"text":"$noteB"}""")
+
+        val requestsA = callTool(a.copy(eventId = "list-a", msgId = 1002), "note_list")
+        val requestsB = callTool(b.copy(eventId = "list-b", msgId = 1002), "note_list")
+        assertTrue(requestsA.last().substringAfter("[tool_result:note_list]", "").contains("- $noteA"))
+        assertTrue(requestsB.last().substringAfter("[tool_result:note_list]", "").contains("- $noteB"))
+        assertFalse(requestsA.any { it.contains(noteB) || it.contains(legacyNote) })
+        assertFalse(requestsB.any { it.contains(noteA) || it.contains(legacyNote) })
+        assertTrue(store.allMemories(10).any { it.contactId == null && it.text == legacyNote })
+    }
+
+    @Test
+    fun noteAddIsDeniedByDefault() {
+        val store = InMemoryAgentStore()
+        val transport = ScriptedTransport()
+        var step = 0
+        transport.responder = ScriptedTransport.Responder { _, _ ->
+            if (step++ == 0) {
+                ScriptedTransport.openAiText("""{"type":"tool","tool":"note_add","args":{"text":"unauthorized_note"}}""")
+            } else {
+                ScriptedTransport.openAiText("""{"type":"reply","text":"收到"}""")
+            }
+        }
+        val config = settings()
+        val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, transport)
+
+        assertEquals(ToolPermissions.MODE_OFF, config.tools.modeOf("note_add"))
+        val reply = engine.handleEvent(event(), config)
+        assertEquals("reply", reply.action)
+        assertFalse(reply.toolCalls.single().ok)
+        assertTrue(store.allMemories(10).isEmpty())
+    }
+
+    @Test
     fun memorySearchCannotWidenGroupConversationToGlobal() {
         val store = InMemoryAgentStore()
         val current = event("回忆这件事").copy(talker = "group@chatroom", isGroup = true, isAtMe = true)
@@ -176,6 +246,7 @@ class AgentEngineTest {
         store.insertMemory(MemoryItem(contactId = current.sender, text = "sender private fact", createdAt = now))
         store.insertMemory(MemoryItem(contactId = "wxid_other", text = "other private fact", createdAt = now))
         store.insertMemory(MemoryItem(contactId = null, text = "shared fact", createdAt = now))
+        store.insertMemory(MemoryItem(text = "legacy unowned note", source = "note", importance = 7, createdAt = now))
         val transport = ScriptedTransport()
         var step = 0
         transport.responder = ScriptedTransport.Responder { _, _ ->
@@ -200,6 +271,7 @@ class AgentEngineTest {
         assertTrue(result.contains("shared fact"))
         assertFalse(result.contains("sender private fact"))
         assertFalse(result.contains("other private fact"))
+        assertFalse(result.contains("legacy unowned note"))
     }
 
     @Test

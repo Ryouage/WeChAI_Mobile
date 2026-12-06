@@ -191,7 +191,7 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
             sql = "SELECT * FROM memories ORDER BY created_at DESC LIMIT ?"
             args = arrayOf(limit.toString())
         } else {
-            sql = "SELECT * FROM memories WHERE contact_id IS NULL OR contact_id=? ORDER BY created_at DESC LIMIT ?"
+            sql = "SELECT * FROM memories WHERE contact_id=? OR (contact_id IS NULL AND source IS NOT 'note') ORDER BY created_at DESC LIMIT ?"
             args = arrayOf(contactId, limit.toString())
         }
         readableDatabase.rawQuery(sql, args).use { c -> while (c.moveToNext()) out.add(readMemory(c)) }
@@ -208,7 +208,7 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
 
     override fun sharedMemories(limit: Int): List<MemoryItem> {
         return readableDatabase.rawQuery(
-            "SELECT * FROM memories WHERE contact_id IS NULL ORDER BY created_at DESC LIMIT ?",
+            "SELECT * FROM memories WHERE contact_id IS NULL AND source IS NOT 'note' ORDER BY created_at DESC LIMIT ?",
             arrayOf(limit.toString()),
         ).use { cursor ->
             buildList { while (cursor.moveToNext()) add(readMemory(cursor)) }

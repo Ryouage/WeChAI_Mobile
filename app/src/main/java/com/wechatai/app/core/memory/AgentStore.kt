@@ -34,9 +34,10 @@ interface AgentStore {
     // L1 情景记忆
     fun insertMemory(m: MemoryItem): Long
     fun updateMemory(m: MemoryItem)
+    /** For a contact, returns its own and shared L1 memories, excluding legacy notes with no owner. */
     fun memoriesFor(contactId: String?, limit: Int): List<MemoryItem>
     fun allMemories(limit: Int): List<MemoryItem>
-    /** Shared L1 memories, ordered newest first. */
+    /** Shared L1 memories, excluding legacy notes with no owner, ordered newest first. */
     fun sharedMemories(limit: Int): List<MemoryItem>
     fun deleteMemory(id: Long)
     fun touchMemories(ids: List<Long>, at: Long)

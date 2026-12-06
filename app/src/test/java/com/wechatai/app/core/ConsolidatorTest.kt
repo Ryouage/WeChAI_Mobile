@@ -168,8 +168,13 @@ class ConsolidatorTest {
     fun reflectionEvolvesPersonaBoundedAndLogged() {
         val store = InMemoryAgentStore()
         val talker = "wxid_private_a"
-        val privateMarkers = listOf(talker, "private_name_a", "private_l1_a", "private_l2_a", "legacy_narrative_a", "legacy_style_a")
+        val privateMarkers = listOf(
+            talker, "private_name_a", "private_l1_a", "private_l2_a",
+            "private_note_a", "legacy_unowned_note", "legacy_narrative_a", "legacy_style_a",
+        )
         repeat(80) { store.insertMemory(MemoryItem(contactId = talker, text = "private_l1_a", createdAt = it + 1L)) }
+        store.insertMemory(MemoryItem(contactId = talker, text = "private_note_a", importance = 7, source = "note"))
+        store.insertMemory(MemoryItem(text = "legacy_unowned_note", importance = 7, source = "note"))
         store.insertMemory(MemoryItem(text = "shared_l1_fixture"))
         store.upsertSummary(ContactSummary(talker, "private_name_a", "private_l2_a"))
         store.savePersona(store.getPersona().copy(selfNarrative = "legacy_narrative_a", style = "legacy_style_a"))

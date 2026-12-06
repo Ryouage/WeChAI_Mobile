@@ -127,7 +127,7 @@ class NoteAddTool : AgentTool {
         if (text.isEmpty()) return ToolResult.error("text 不能为空")
         val id = ctx.store.insertMemory(
             MemoryItem(
-                contactId = null, kind = MemoryKind.OTHER, text = text, importance = 7,
+                contactId = ctx.contactId, kind = MemoryKind.OTHER, text = text, importance = 7,
                 tags = listOf("note"), source = "note", createdAt = ctx.now,
             )
         )
@@ -140,7 +140,9 @@ class NoteListTool : AgentTool {
     override val description = "列出最近保存的个人笔记"
     override val argsHint = "{}"
     override fun run(ctx: ToolContext, args: JSONObject): ToolResult {
-        val notes = ctx.store.allMemories(200).filter { it.source == "note" }.take(10)
+        val notes = ctx.store.memoriesFor(ctx.contactId, 200)
+            .filter { it.source == "note" && it.contactId == ctx.contactId }
+            .take(10)
         if (notes.isEmpty()) return ToolResult(true, "（暂无笔记）", "0 条")
         val sb = StringBuilder()
         notes.forEach { sb.append("- ").append(it.text).append('\n') }

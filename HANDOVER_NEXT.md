@@ -1,7 +1,7 @@
 # WeChatAI 交接文档（App 1.8.1 / 插件源码 1.4.5）
 
 > **更新于 2026-12-06**｜App **1.8.1**（versionCode 31）/ 协议 v1 / DB v2
-> 当前工作区为 `D:/WeChatAI_Mobile` 的 `master`，HEAD `8b8809b`，工作区干净。12-06 全天工作见 §0.0-17~22（审查修复→加固→分身部署→真实闭环→模拟器 E2E→OEM 哨兵→P2-D 按会话媒体），设备操作约束见 §0.0-9。
+> 当前工作区为 `D:/WeChatAI_Mobile` 的 `master`，HEAD `8b8809b`，工作区干净。12-06 全天工作见 §0.0-17~23（审查修复→加固→分身部署→真实闭环→模拟器 E2E→OEM 哨兵→P2-D 按会话媒体），设备操作约束见 §0.0-9。
 > 最近一次真机验收覆盖分身 **1.4.5** 常驻构建 `20261206a`（12-06 部署，加载+配置同步成功，**真实消息闭环用户确认通过**，见 §0.0-19）。分身自动 ASR 已关闭，机主 App 自动回复已暂停且插件停用。账号切换护栏的登出分支已真机佐证（fail-closed），账号替换分支仍仅仿真覆盖（§0.0-19）。
 > 最近一次设备记录为同签名覆盖安装 App **1.8.1**，机主插件 **1.4.3**。源码插件为 **1.4.5**（build `20261206a`）。`dist/` 保留 12-04 历史交付的 App 1.8.1 APK 和插件 1.4.3 ZIP，内置插件与 ZIP 的 9 个文件一致（**注意：dist 落后于源码，含 P1-A/B、P2-A/D 修复的新交付包未重构建**）。
 > 新会话先读 §0.0-9 与 §0.0-17~22，再按任务定点查看源码。续做项目直接复制 §9.1 的提示词，完整代码审查入口见 §10。
@@ -226,8 +226,18 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 - **方案（用户拍板）**：同一图片跨会话命中时复制媒体文件与视觉描述各一份（按会话标识区分），视觉识别仍只跑一次；删除联系人连本会话文件+描述一起删，无需引用计数。
 - 实现：媒体文件 `own_<owner>_<内容SHA-256>.<ext>`（MediaOwner 安全编码，wxid 可读、特殊 ID 哈希后缀防大小写/截断别名）；描述键 `vision_desc_<owner>_<内容哈希>`；命中顺序=本会话键→donor 复制（provider 三维匹配、上限 500）→API；`clearContactData` 删本 owner 文件+描述（精确前缀，相似 owner 不误删），`clearAll` 连媒体目录全清。
 - 兼容：legacy `sha256_*` 文件与无归属描述保留作 donor、不迁移不删；协议 v1/插件/DB schema 零改动；重发指针指向新文件。
-- 验证：App JVM **356/0/0**（+7）、插件仿真 154/0（零改动）、E2E 主机 14 OK（总指挥独立复跑）；变异证据 2 用例 FAIL→恢复全绿（`.gradle/p2-d-verification/`）；glm-5.3 子智能体审查 A~F 全 PASS、零阻断。新增 instrumented 用例（容器级全链路）待下次设备复跑。
+- 验证：App JVM 356/0/0（+7）、插件仿真 154/0（零改动）、E2E 主机 14 OK；变异证据 2 用例 FAIL→恢复全绿（`.gradle/p2-d-verification/`）。**表述更正（§0.0-23 F1）**：post-p2d 的 JVM 日志为 UP-TO-DATE 未真实执行，"独立复跑"已由 `--rerun-tasks` 强制真跑补正（`p2d-rerun-verified/`，25 tasks executed）。此前各轮"子智能体审查"为**同模型独立上下文**审查（未满足跨模型要求），真正跨模型复审见 §0.0-23。新增 instrumented 用例（容器级全链路）待下次设备复跑。
 - 证据：`.gradle/review-user/orchestration-20261206/post-p2d/`。审查非阻断观察：删除失败静默（语义满足、缺日志）、donor 理论别名（现实不可达）留后续顺手修。
+
+### 23. 12-06 跨模型复审（glm-5.4）与 C1 返工闭合
+
+- **审查模型更正**：此前子智能体审查继承会话模型（qwen4-max），非用户要求的独立模型。用户已在客户端创建 `code-reviewer` 子智能体（固定 **glm-5.4**、档位高），对 20bac6f+8b8809b 做真正跨模型复审。
+- **复审发现 2 阻断项（总指挥亲自核验属实）**：① C1——`note_add` 写 contactId=null 笔记进共享 L1 被反思读取（note_add 默认 OFF 但可开启），`note_list` 跨会话读笔记；② F1——post-p2d JVM 复跑 UP-TO-DATE 未真实执行。
+- **F1 修正**：`--rerun-tasks` 强制真跑 356/0/0（25 executed），证据 `p2d-rerun-verified/`。**教训：此后所有复跑一律 --rerun-tasks，UP-TO-DATE 不算独立验证。**
+- **C1 返工（返工 1/3，已闭合）**：note_add 写 ctx.contactId（会话归属）；note_list 只读本会话；sharedMemories/memoriesFor 读时排除 legacy note 行（`source IS NOT 'note'`，内存/SQLite 同口径，NULL source 保留），数据不删。新笔记随清空联系人删除（归属自然结果）。
+- **返工验证**：JVM **359/0/0**（+3，含真实 SQLite 排除用例）、仿真 154/0、E2E 14 OK，全部 --rerun-tasks 真实执行（`post-c1/`）；变异 contactId 改回 null→FAIL→恢复全绿（`rework-c1-20261206/`）；glm-5.4 复审返工增量 **C1 闭合、零阻断**。
+- 复审建议项留后续：删除窗口（A1）、删除失败日志（A2）、trim 指针悬挂（E1）、donor 延迟元信息（E2）、接线层 instrumented 待设备（F2）、路径变体集成测试（F3）；note_list 先限 200 再过滤的上限问题（旧有）。
+- 文档同步：docs/05 note_add/note_list 行已更正。
 
 ---
 
@@ -299,7 +309,7 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 ### 0.1 交接速览
 
 - `master` HEAD `8b8809b`，工作区干净，12-06 六批已提交（§0.0-17~22）。下一步候选：ASR 日常启用决策（需用户拍板）、护栏账号替换分支（待自然场景）、P2-B/C/E 与 P3 遗留、dist 交付包刷新；续做用 §9.1 提示词。
-- 版本保持协议 v1、DB v2。**当前离线基线：App JVM 356 项、插件仿真 154 项、E2E 主机 14 项通过**（12-06 独立复跑）。既有 APK 与 ZIP 的交付记录见 §3（dist 落后于源码）。
+- 版本保持协议 v1、DB v2。**当前离线基线：App JVM 359 项、插件仿真 154 项、E2E 主机 14 项通过**（12-06 独立复跑）。既有 APK 与 ZIP 的交付记录见 §3（dist 落后于源码）。
 - 最近一次真机复核中，机主 user 0 的桥接端口为 18765，App 自动回复暂停，插件停用（1.4.3）。分身 user 999 的端口为 18766，插件为 **1.4.5 `20261206a`**，ASR 服务配置保留且自动转写关闭，自动回复启用（真实闭环已验证）。历史事故和兼容性说明见 §0.0-6、§0.0-8，当前设备约束见 §0.0-9。模拟器（emulator-5554，AVD wcai_e2e_test）可用且干净，E2E/OEM 哨兵已跑通（§0.0-20/21）。
 - 保留 `config.prop`、App 设置、DB 和微信数据。`/v1/debug/settings` 整体替换设置，只用于隔离环境。凭据不写入仓库、文档、日志、截图或提交。媒体字节保存在 App 私有缓存，数据库只记媒体元信息。
 - 语音以消息标识和账号目录进行精确归属，没有可靠关联时保留 `[语音]`。图片继续使用现有宿主缓存解析，调试剩余插件改动时保持单个消息 worker。
@@ -499,7 +509,7 @@ App(com.wechatai.app, FGS 常驻)
 cd D:/WeChatAI_Mobile
 export JAVA_HOME='C:/Program Files/HBuilderX.4.76.2025082103/HBuilderX/plugins/amazon-corretto'
 export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
-./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon   # App 单测 356 项应全绿（构建会 preBuild 同步插件 assets）
+./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon   # App 单测 359 项应全绿（构建会 preBuild 同步插件 assets）
 python tools/build_plugin.py                                      # 生成 dist/WeChatAI-Plugin-<version>.zip
 ```
 
@@ -976,14 +986,14 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 
 1. 在 `D:/WeChatAI_Mobile` 核对 `git log --oneline -5`、`git status --short --branch`、`git diff`、`git diff --cached` 和 `git ls-files --others --exclude-standard`，保留现有工作区和未跟踪文件。
 2. 先读 §0.0-9 和 §0.0-17–22、`docs/06-testing.md` §18.21–18.25。复盘真机语音闭环时读 §0.0-10/11 与测试报告 §18.13/14。
-3. 离线基线为 App JVM **356** 项、插件仿真 **154** 项、插件到 App JVM 回环 1 项、E2E 主机检查 14 项通过（12-06 独立复跑）。设备 E2E 已在模拟器跑通 30/0（§18.24），OEM 备份哨兵已通过（§18.25）。
+3. 离线基线为 App JVM **359** 项、插件仿真 **154** 项、插件到 App JVM 回环 1 项、E2E 主机检查 14 项通过（12-06 独立复跑）。设备 E2E 已在模拟器跑通 30/0（§18.24），OEM 备份哨兵已通过（§18.25）。
 4. 设备 E2E 可用模拟器（AVD wcai_e2e_test，emulator-5554）：每轮须全新空白次用户（pm create-user + am switch-user + POST_NOTIFICATIONS 预授权 + 桥接初始化），Windows 用 `python -X utf8`。OEM 云传输/真实设备迁移仍需相应环境。需要操作手机界面、发消息或录音时，直接请用户配合。
 5. 真机更新分身插件时，逐文件备份和覆盖，保留 `config.prop`，加载后核对构建标记及配置同步。真实语音样本须经用户单独授权后才发往 ASR 服务或将转写交给主模型。
 
 ### 9.1 可复制的新对话提示词
 
 ```text
-请在 D:\WeChatAI_Mobile 的工作区继续推进 WeChatAI。先读 HANDOVER_NEXT.md §0.0-9、§0.0-17–22 和 docs/06-testing.md §18.21–18.25。核对 git status、git diff、git diff --cached 和 git ls-files --others --exclude-standard，保留现有改动。当前离线基线为 App JVM 356 项、插件仿真 154 项、插件到 App JVM 回环 1 项、E2E 主机 14 项通过。
+请在 D:\WeChatAI_Mobile 的工作区继续推进 WeChatAI。先读 HANDOVER_NEXT.md §0.0-9、§0.0-17–23 和 docs/06-testing.md §18.21–18.25。核对 git status、git diff、git diff --cached 和 git ls-files --others --exclude-standard，保留现有改动。当前离线基线为 App JVM 359 项、插件仿真 154 项、插件到 App JVM 回环 1 项、E2E 主机 14 项通过。
 
 设备 E2E 可用模拟器（AVD wcai_e2e_test）：每轮全新空白次用户，复跑要点见 §18.24。OEM 云传输与真实设备迁移仍需相应环境。现有手机禁止 connectedDebugAndroidTest、卸载、清空数据或运行会整体替换设置的 E2E。分身 ASR 保持关闭，机主 App 自动回复暂停且插件停用。需要操作手机界面、录音或发消息时直接告诉我。上传新语音样本或将转写交给主模型前先征得我同意。P1-R1 继续排除，C2 和 release 暂缓。完成后更新交接并附结果和证据位置。
 ```

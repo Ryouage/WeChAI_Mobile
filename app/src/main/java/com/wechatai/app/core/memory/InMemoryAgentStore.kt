@@ -67,7 +67,9 @@ class InMemoryAgentStore : AgentStore {
     }
 
     override fun memoriesFor(contactId: String?, limit: Int): List<MemoryItem> = synchronized(memories) {
-        memories.filter { contactId == null || it.contactId == null || it.contactId == contactId }
+        memories.filter {
+            contactId == null || it.contactId == contactId || (it.contactId == null && it.source != "note")
+        }
             .sortedByDescending { it.createdAt }
             .take(limit)
     }
@@ -77,7 +79,9 @@ class InMemoryAgentStore : AgentStore {
     }
 
     override fun sharedMemories(limit: Int): List<MemoryItem> = synchronized(memories) {
-        memories.filter { it.contactId == null }.sortedByDescending { it.createdAt }.take(limit)
+        memories.filter { it.contactId == null && it.source != "note" }
+            .sortedByDescending { it.createdAt }
+            .take(limit)
     }
 
     override fun deleteMemory(id: Long) {

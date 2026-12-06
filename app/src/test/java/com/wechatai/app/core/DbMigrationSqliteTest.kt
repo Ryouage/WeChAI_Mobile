@@ -138,6 +138,29 @@ class DbMigrationSqliteTest {
     }
 
     @Test
+    fun sharedAndContactMemoryQueriesExcludeLegacyNotesButKeepOtherSharedRows() {
+        openMemoryDb().use { conn ->
+            exec(conn, "CREATE TABLE memories (_id INTEGER PRIMARY KEY, contact_id TEXT, source TEXT, text TEXT, created_at INTEGER)")
+            exec(conn, "INSERT INTO memories VALUES (1,'wxid_a','note','a-note',50)," +
+                "(2,NULL,'note','legacy-note',40),(3,NULL,'extract','shared-fact',30)," +
+                "(4,NULL,NULL,'null-source',20),(5,'wxid_b','extract','b-fact',10)")
+            // 与 WeChatAiDb.sharedMemories 同口径：无归属且非 note；NULL source 保留（IS NOT 语义）
+            conn.prepareStatement("SELECT text FROM memories WHERE contact_id IS NULL AND source IS NOT 'note' ORDER BY created_at DESC").use {
+                it.executeQuery().use { r ->
+                    assertEquals(listOf("shared-fact", "null-source"), buildList { while (r.next()) add(r.getString(1)) })
+                }
+            }
+            // 与 WeChatAiDb.memoriesFor(contactId) 同口径：本会话 + 非 note 的共享行；legacy note 不返回
+            conn.prepareStatement("SELECT text FROM memories WHERE contact_id=? OR (contact_id IS NULL AND source IS NOT 'note') ORDER BY created_at DESC").use {
+                it.setString(1, "wxid_a")
+                it.executeQuery().use { r ->
+                    assertEquals(listOf("a-note", "shared-fact", "null-source"), buildList { while (r.next()) add(r.getString(1)) })
+                }
+            }
+        }
+    }
+
+    @Test
     fun v1ToV2MigrationKeepsAllOldRowsAndAddsColumns() {
         openMemoryDb().use { conn ->
             createV1Database(conn)
