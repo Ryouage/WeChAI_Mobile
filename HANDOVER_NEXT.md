@@ -205,6 +205,14 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 - **观察（非缺陷）**：同进程重新登录不触发 onLoad，插件 worker 心跳一度停滞约 5 分钟；重启分身微信后 17:24:07 恢复正常（登录 wxid_lj6mn43zqmhi29 + 配置同步 + 心跳）。期间 App 曾被 ColorOS 冻结，拉前台恢复。
 - 证据：`plugin-closed-loop.log`、`plugin-account-switch-episode.log`（device-999-20261206/）。分身自动回复沿用启用，ASR 仍关闭，机主双关保持。
 
+### 20. 12-06 模拟器设备 E2E 首次完整跑通
+
+- 用户启用 WHPX 后搭建模拟器：emulator 37.3.10 + android-34 google_apis x86_64，AVD `wcai_e2e_test`，accel-check 确认 WHPX 可用，引导约 40s。
+- **设备 E2E 终跑 30 通过/0 失败（exit 0）**：隔离用户 12（无微信、空资料），覆盖鉴权/回复/工具/去重/记忆/人格/暂停/心跳/媒体边界 + 插件↔App 真实桥接联调。此前两跑业务断言亦全过，仅 Windows GBK 控制台编码崩溃（`-X utf8` 解决）。
+- 测试用户 10/11/12 已删除，模拟器仅剩 Owner；bmgr 已启用 LocalTransport，**OEM 备份/还原测试具备执行条件**（待安排）。
+- 复跑要点：次用户须 `am switch-user` 切前台；POST_NOTIFICATIONS 须预授权；每轮须全新空白用户；Windows 用 `python -X utf8`。详见 `docs/06-testing.md` §18.24，证据 `.gradle/review-user/emulator-feasibility-20261206/`。
+- 模拟器与手机互不影响；手机侧状态沿用 §0.0-19。设备 E2E 缺口已补，OEM 迁移与护栏账号替换分支仍待后续。
+
 ---
 
 ## 0. 一句话现状

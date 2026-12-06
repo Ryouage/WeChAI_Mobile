@@ -1535,3 +1535,23 @@ python -m unittest discover -s test/e2e-host -v
 - **账号切换尝试（用户操作）**：切换账号时新账号因微信版本限制登录失败，原账号已登出——17:18:40 插件重载日志登录 wxid 为空。登出态下语音归属护栏 `wcaiSameVoiceAccount`（入队账号==当前登录账号）必然不匹配，在途语音回落 `[语音]` 占位（fail-closed，代码级确认 + 日志佐证）。**账号替换分支**（转码期间活动消息库换账号）需另一账号成功登录，本次未触发，仍仅仿真覆盖；不绕过版本限制强行登录。
 - **恢复过程观察**：同进程重新登录不触发 onLoad，worker 心跳停滞约 5 分钟（plugin_last_seen 停在 17:18）；期间 App 被 ColorOS 冻结（18766 在 tcp6 LISTEN 但进程后台）。拉 App 前台 + 重启分身微信后 17:24:07 恢复：登录 wxid_lj6mn43zqmhi29、配置同步、心跳 age 27s、engine ready。证据 `plugin-account-switch-episode.log`。
 - 最终状态：分身自动回复启用、ASR 关闭、机主双关保持。护栏专项结论：**登出分支真机佐证，账号替换分支待自然场景或维持仿真**。
+
+### 18.24 12-06 模拟器设备 E2E 首次完整跑通
+
+环境：用户启用 WHPX 后，sdkmanager 安装 emulator 37.3.10 + `system-images;android-34;google_apis;x86_64`；AVD `wcai_e2e_test`（pixel_6  profile，4GB RAM，8GB 数据分区）。`emulator -accel-check` = WHPX(10.0.22621) installed and usable；引导约 40 秒。模拟器序列号 emulator-5554，与手机 8d70e509 互不影响。
+
+隔离用户准备（脚本要求 user>0、已装 App、无微信、设置/资料全空）：`pm create-user` → `am start-user` → `am switch-user`（**必须切前台用户，否则 Activity 不启动**）→ 装 App → `pm grant POST_NOTIFICATIONS`（**Android 13+ 通知权限弹窗会阻塞 FGS 启动，须先授权**）→ 启动 App 生成默认设置 → run-as 写入桥接端口 18776/随机令牌/鉴权开（cp 方式，临时文件用后即删）→ 重启 App。
+
+| 轮次 | 用户 | 结果 |
+| --- | --- | --- |
+| 首跑 | 10 | 28 项业务断言 PASS；末项打印时 Windows GBK 控制台编码崩溃（`↔` 字符），非功能失败 |
+| 二跑 | 11 | 30 项 PASS（含插件↔App 联调），同编码崩溃；`-I` 隔离模式忽略 PYTHONIOENCODING |
+| 终跑 | 12 | **30 通过、0 失败，exit 0**（`python -X utf8` 强制 UTF-8 模式） |
+
+终跑覆盖：桥接鉴权（无令牌/错误令牌 401）、消息回复/延迟分段、工具调用与审计、重复去重、记忆巩固/摘要/长期记忆/态度落库、人格反思（版本递增、仅结构化性格、有界 0.05、演化历史）、暂停跳过、插件心跳与在线状态、媒体历史/重识别边界（视觉未配置 400）、**插件↔App 真实桥接联调（harness real 模式全部通过）**。
+
+清理与后续：测试用户 10/11/12 均已删除，模拟器仅剩 Owner；脚本自清理 forward/reverse 映射。bmgr 已启用并选择 LocalTransport（`bmgr enable true` + `bmgr transport com.android.localtransport/.LocalTransport`），**OEM 备份/还原测试在模拟器上具备执行条件**（待安排哨兵数据验证）。
+
+已知坑（供复跑）：① 次用户 Activity 需 `am switch-user` 切前台；② POST_NOTIFICATIONS 须 adb 预授权；③ run-as 写入用 cp 绝对路径（sh -c 多词命令在 subprocess 下参数传递异常）；④ Windows 控制台须 `-X utf8`（`-I` 会忽略 PYTHONIOENCODING）；⑤ 每轮 E2E 须全新空白用户（脚本守卫拒绝已有资料）。
+
+证据：`.gradle/review-user/emulator-feasibility-20261206/`（accel-check/avd-create/emulator/sdkmanager 日志、三轮 e2e 日志、初始化脚本）。
