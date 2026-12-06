@@ -4,13 +4,16 @@
 用法: python tools/mock_llm.py [port]
 """
 import json
+import os
+import socket
 import sys
 import time
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 19090
-LOG_FILE = "tools/mock_llm_requests.log"
+LOG_FILE = os.environ.get("WCAI_MOCK_LOG", "tools/mock_llm_requests.log")
 lock = threading.Lock()
 ASR_MOCK_TEXT = "明天下午三点记得开会，把材料也带上"
 stats = {"requests": 0, "tool_calls": 0, "consolidations": 0, "reflections": 0, "vision": 0, "asr": 0}
@@ -293,8 +296,23 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
 
 
+class IsolatedMockServer(ThreadingHTTPServer):
+    allow_reuse_address = False
+    allow_reuse_port = False
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 if __name__ == "__main__":
-    open(LOG_FILE, "w", encoding="utf-8").close()
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
-    print(f"mock LLM listening on 0.0.0.0:{PORT}", flush=True)
-    server.serve_forever()
+    ready = os.environ.get("WCAI_MOCK_READY")
+    bind = "127.0.0.1" if ready else os.environ.get("WCAI_MOCK_BIND", "0.0.0.0")
+    server_type = IsolatedMockServer if ready else ThreadingHTTPServer
+    with server_type((bind, PORT), Handler) as server:
+        Path(LOG_FILE).write_text("", encoding="utf-8")
+        if ready:
+            Path(ready).touch()
+        print(f"mock LLM listening on {bind}:{server.server_port}", flush=True)
+        server.serve_forever()

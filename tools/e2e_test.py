@@ -7,46 +7,41 @@
 
 覆盖：桥接鉴权、消息回复、工具调用、记忆巩固、人格反思、暂停、去重、心跳。
 """
+import argparse
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
-from html import unescape
+from contextlib import ExitStack
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ADB = os.environ.get("ADB", "adb")
 PKG = "com.wechatai.app"
-APK = os.path.join(ROOT, "app", "build", "outputs", "apk", "debug", "app-debug.apk")
-BRIDGE = "http://127.0.0.1:18765"
-LLM_PORT = 19090
-BRIDGE_PORT = 18765
-# 与 plugin/WeChatAI/info.prop 的 version 保持一致（审查文档不一致 #9：e2e 曾上报失真的 1.0.0）。
-# 协议向后兼容、字段可选，此值仅用于心跳/事件上报展示。
-PLUGIN_VERSION = "1.3.4"
+WECHAT_PKG = "com.tencent.mm"
+SERIAL = ""
+USER_ID = 0
+BRIDGE = ""
+LLM_PORT = 0
+BRIDGE_PORT = 0
+FORWARD_PORT = 0
+PLUGIN_VERSION = ""
 TOKEN = ""
 passed = 0
 failed = []
 
 
-def run(cmd, check=False, timeout=120):
-    # 显式指定 UTF-8：中文 Windows 下 text=True 会用 GBK 解码 adb 输出的中文/UTF-8 字节，
-    # 解码失败会让捕获线程崩溃、stdout 变成 None（历史 bug：e2e 在国区 Windows 直接抛 TypeError）。
-    r = subprocess.run(
-        cmd, shell=True, capture_output=True, timeout=timeout,
+def adb(*args, timeout=120):
+    return subprocess.run(
+        [ADB, "-s", SERIAL, *args], capture_output=True, timeout=timeout,
         text=True, encoding="utf-8", errors="replace",
     )
-    if check and r.returncode != 0:
-        raise RuntimeError(f"command failed: {cmd}\n{r.stdout}\n{r.stderr}")
-    return r
-
-
-def adb(*args, timeout=120):
-    return run(" ".join([ADB] + list(args)), timeout=timeout)
 
 
 def check(name, ok, detail=""):
@@ -69,7 +64,7 @@ def http(method, path, body=None, token=None, timeout=150):
         headers["X-WCAI-Token"] = token
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with HTTP_OPENER.open(req, timeout=timeout) as resp:
             return resp.status, json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
         raw = e.read().decode("utf-8", "ignore")
@@ -82,8 +77,8 @@ def http(method, path, body=None, token=None, timeout=150):
 
 
 def wait_ping(timeout=40):
-    end = time.time() + timeout
-    while time.time() < end:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
         code, body = http("GET", "/v1/ping", token=TOKEN, timeout=5)
         if code == 200 and body.get("ok"):
             return body
@@ -92,24 +87,25 @@ def wait_ping(timeout=40):
 
 
 def read_token():
-    last = ""
     for _ in range(15):
-        r = adb("shell", "run-as", PKG, "cat", "shared_prefs/wechatai_settings.xml")
-        text = r.stdout or ""
-        m = re.search(r"<string name=\"settings_json\">(.*?)</string>", text, re.S)
-        if m:
-            raw = unescape(m.group(1))
-            settings = json.loads(raw)
-            token = settings.get("bridge", {}).get("token", "")
-            if token:
-                return token, settings
-        last = text
+        result = adb("shell", "run-as", PKG, "--user", str(USER_ID),
+                     "cat", "shared_prefs/wechatai_settings.xml")
+        if result.returncode == 0:
+            try:
+                node = ET.fromstring(result.stdout).find("./string[@name='settings_json']")
+                settings = json.loads(node.text) if node is not None else {}
+                bridge = settings.get("bridge") if isinstance(settings, dict) else None
+                token = bridge.get("token") if isinstance(bridge, dict) else None
+                if isinstance(token, str) and token.strip():
+                    return token, settings
+            except (ET.ParseError, ValueError, TypeError):
+                pass
         time.sleep(1)
-    raise RuntimeError("无法读取 settings_json，请确认已启动过 App\n" + last[:500])
+    raise RuntimeError("无法读取隔离用户的桥接设置，请确认使用 debug App")
 
 
-def base_settings(token, old):
-    """构造完整设置 JSON（保留旧设置中的未知字段结构，覆盖测试所需字段）"""
+def base_settings(token):
+    """创建隔离测试配置。"""
     return {
         "provider": {
             "type": "openai",
@@ -190,52 +186,167 @@ def event_payload(event_id, text, talker="wxid_e2e_friend", name="测试好友",
     }
 
 
-def main():
-    global TOKEN
-    print("==== WeChatAI 真机 E2E 测试 ====")
-    if not os.path.exists(APK):
-        print(f"APK 不存在: {APK}，请先构建")
-        return 2
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
-    # 1. 安装并启动
-    r = adb("install", "-r", "-t", f'"{APK}"')
-    check("安装 APK", "Success" in r.stdout, r.stdout.strip().splitlines()[-1] if r.stdout.strip() else "")
-    adb("shell", "am", "force-stop", PKG)
-    start = adb("shell", "am", "start", "-W", "-n", f"{PKG}/.ui.MainActivity")
-    print("launch:", (start.stdout + start.stderr).strip()[-160:])
-    time.sleep(3)
 
-    # 2. 端口转发与令牌
-    adb("forward", "--remove", f"tcp:{BRIDGE_PORT}")
-    r = adb("forward", f"tcp:{BRIDGE_PORT}", f"tcp:{BRIDGE_PORT}")
-    check("adb forward 桥接端口", "error" not in (r.stdout + r.stderr).lower(), (r.stdout + r.stderr).strip())
-    TOKEN, old_settings = read_token()
-    check("读取桥接令牌", len(TOKEN) > 8)
-    ping = wait_ping()
-    check("App 桥接服务可用", ping is not None, str(ping)[:120])
+HTTP_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
-    # 3. 启动 mock LLM 并反向映射
-    adb("reverse", "--remove", f"tcp:{LLM_PORT}")
-    r = adb("reverse", f"tcp:{LLM_PORT}", f"tcp:{LLM_PORT}")
-    check("adb reverse LLM 端口", "error" not in (r.stdout + r.stderr).lower(), (r.stdout + r.stderr).strip())
-    mock = subprocess.Popen([sys.executable, os.path.join(ROOT, "tools", "mock_llm.py"), str(LLM_PORT)],
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    time.sleep(1.5)
+
+def port(value):
+    number = int(value)
+    if not 1024 <= number <= 65535:
+        raise argparse.ArgumentTypeError("端口应在 1024–65535")
+    return number
+
+
+def plugin_version():
+    props = Path(ROOT, "plugin", "WeChatAI", "info.prop").read_text(encoding="utf-8-sig")
+    match = re.search(r"^version\s*=\s*(\S+)", props, re.MULTILINE)
+    if not match:
+        raise RuntimeError("插件源码缺少版本号")
+    return match.group(1)
+
+
+def stop_mock(mock):
+    mock.terminate()
     try:
-        # 4. 鉴权
-        code, body = http("GET", "/v1/ping")
-        check("无令牌被拒绝", code == 401, f"code={code}")
-        code, _ = http("GET", "/v1/ping", token="wrong-token")
-        check("错误令牌被拒绝", code == 401, f"code={code}")
+        mock.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        mock.kill()
+        mock.wait(timeout=5)
 
-        # 5. 下发测试配置并重启桥接
-        settings = base_settings(TOKEN, old_settings)
-        code, body = http("POST", "/v1/debug/settings", settings, token=TOKEN)
-        check("下发模型/行为配置", code == 200 and body.get("ok"), f"code={code}")
-        ping = wait_ping()
-        check("重启后桥接可用", ping is not None)
-        code, body = http("POST", "/v1/debug/reset", token=TOKEN)
-        check("清空历史数据", code == 200 and body.get("ok"))
+
+def require_isolated_user():
+    result = adb("shell", "pm", "list", "packages", "--user", str(USER_ID))
+    packages = set(result.stdout.splitlines())
+    if result.returncode or f"package:{PKG}" not in packages:
+        raise RuntimeError("无法确认目标用户已安装测试 App")
+    if f"package:{WECHAT_PKG}" in packages:
+        raise RuntimeError("目标用户已安装微信，请使用空白的独立测试用户")
+
+
+def require_blank_settings(settings):
+    bridge = settings["bridge"]
+    if bridge.get("port") != BRIDGE_PORT or bridge.get("authEnabled") is not True:
+        raise RuntimeError("测试用户的桥接端口或鉴权设置与测试参数不符")
+    providers = (
+        settings["provider"], settings["vision"]["provider"], settings["asr"]["provider"],
+        settings["search"],
+    )
+    if (settings.get("setupCompleted") or settings.get("paused") or settings.get("modelProfiles")
+            or settings["agent"].get("basePersona") or settings["triggers"].get("owner_wxid")
+            or any(provider.get("apiKey") for provider in providers)):
+        raise RuntimeError("检测到已有设置，请使用尚未初始化的独立测试用户")
+
+
+def require_empty_bridge():
+    code, state = http("GET", "/v1/debug/state", token=TOKEN)
+    if code != 200 or state.get("ok") is not True:
+        raise RuntimeError("调试桥不可用")
+    stats = state.get("stats")
+    if (not isinstance(stats, dict)
+            or any(type(stats.get(key)) is not int or stats[key] != 0
+                   for key in ("messages", "memories", "contacts", "replies_today"))
+            or type(stats.get("persona_version")) is not int or stats["persona_version"] not in (0, 1)
+            or any(state.get(key) != [] for key in ("attitudes", "summaries", "memories", "tool_audit", "evolutions"))):
+        raise RuntimeError("无法确认 App 资料为空，请使用空白的独立测试用户")
+
+
+def remove_mapping(direction, endpoint):
+    result = adb(direction, "--remove", endpoint)
+    if result.returncode:
+        raise RuntimeError(f"无法撤销本次申请的 adb {direction} {endpoint}")
+
+
+def wait_mock(mock, ready_file):
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if mock.poll() is not None:
+            break
+        if ready_file.is_file():
+            return
+        time.sleep(0.05)
+    raise RuntimeError("本地 mock 模型未就绪，请核对宿主端口")
+
+
+def save_settings(settings):
+    code, response = http("POST", "/v1/debug/settings", settings, token=TOKEN)
+    if code != 200 or response.get("ok") is not True or wait_ping() is None:
+        raise RuntimeError("写入隔离测试设置失败或桥接未就绪")
+
+
+def main():
+    global SERIAL, USER_ID, TOKEN, BRIDGE, BRIDGE_PORT, FORWARD_PORT, LLM_PORT, PLUGIN_VERSION
+    parser = argparse.ArgumentParser(description="对已安装的隔离 Android 用户运行 WeChatAI E2E")
+    parser.add_argument("--serial", required=True, help="指定 adb 设备序列号")
+    parser.add_argument("--user", type=int, required=True, help="仅限独立 Android 测试用户")
+    parser.add_argument("--device-bridge-port", type=port, required=True)
+    parser.add_argument("--host-bridge-port", type=port, required=True)
+    parser.add_argument("--device-llm-port", type=port, required=True)
+    parser.add_argument("--host-llm-port", type=port, required=True)
+    parser.add_argument("--plugin-version", default=None, help="默认为插件源码版本")
+    args = parser.parse_args()
+    if args.user <= 0:
+        parser.error("请使用独立测试用户")
+    if args.host_bridge_port == args.host_llm_port or args.device_bridge_port == args.device_llm_port:
+        parser.error("同一侧的桥接端口和 mock 模型端口须分开")
+
+    SERIAL, USER_ID = args.serial, args.user
+    BRIDGE_PORT, FORWARD_PORT = args.device_bridge_port, args.host_bridge_port
+    LLM_PORT, PLUGIN_VERSION = args.device_llm_port, args.plugin_version or plugin_version()
+    BRIDGE = f"http://127.0.0.1:{FORWARD_PORT}"
+    require_isolated_user()
+    print(f"==== WeChatAI Android E2E · user {USER_ID} ====")
+    start = adb("shell", "am", "start", "--user", str(USER_ID), "-W", "-n", f"{PKG}/.ui.MainActivity")
+    if start.returncode or "Error" in start.stdout or "Error" in start.stderr:
+        raise RuntimeError("无法启动隔离用户中已安装的 App")
+    TOKEN, old = read_token()
+    require_blank_settings(old)
+
+    with ExitStack() as cleanup:
+        forwarded = adb("forward", "--no-rebind", f"tcp:{FORWARD_PORT}", f"tcp:{BRIDGE_PORT}")
+        if forwarded.returncode:
+            raise RuntimeError("无法申请专用 adb forward")
+        cleanup.callback(remove_mapping, "forward", f"tcp:{FORWARD_PORT}")
+        if wait_ping() is None:
+            raise RuntimeError("隔离用户的桥接服务未就绪")
+        check("App 桥接服务可用", True)
+        require_empty_bridge()
+
+        code, _ = http("GET", "/v1/ping")
+        if code != 401:
+            raise RuntimeError("桥接未拒绝无令牌请求，停止写入测试设置")
+        check("无令牌被拒绝", True)
+        code, _ = http("GET", "/v1/ping", token="wrong-token")
+        if code != 401:
+            raise RuntimeError("桥接未拒绝错误令牌，停止写入测试设置")
+        check("错误令牌被拒绝", True)
+
+        log_dir = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix="wcai-e2e-")))
+        ready_file = log_dir / "ready"
+        env = {**os.environ, "WCAI_MOCK_BIND": "127.0.0.1",
+               "WCAI_MOCK_LOG": str(log_dir / "requests.log"), "WCAI_MOCK_READY": str(ready_file)}
+        mock = subprocess.Popen(
+            [sys.executable, os.path.join(ROOT, "tools", "mock_llm.py"), str(args.host_llm_port)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
+        )
+        cleanup.callback(stop_mock, mock)
+        wait_mock(mock, ready_file)
+        reversed_port = adb("reverse", "--no-rebind", f"tcp:{LLM_PORT}", f"tcp:{args.host_llm_port}")
+        if reversed_port.returncode:
+            raise RuntimeError("无法申请专用 adb reverse")
+        cleanup.callback(remove_mapping, "reverse", f"tcp:{LLM_PORT}")
+
+        # 首次写入前复核，避免覆盖准备期间出现的配置或资料。
+        token, latest = read_token()
+        if token != TOKEN or latest != old:
+            raise RuntimeError("测试准备期间桥接配置已变化")
+        require_empty_bridge()
+        settings = base_settings(TOKEN)
+        save_settings(settings)
+        check("下发模型/行为配置且桥接可用", True)
 
         # 6. 插件配置接口
         code, body = http("GET", "/v1/plugin/config", token=TOKEN)
@@ -298,13 +409,10 @@ def main():
         # 12. 暂停
         paused_settings = json.loads(json.dumps(settings))
         paused_settings["paused"] = True
-        http("POST", "/v1/debug/settings", paused_settings, token=TOKEN)
-        time.sleep(0.8)
+        save_settings(paused_settings)
         code, body = http("POST", "/v1/event", event_payload("e2e-paused", "暂停时不要回复"), token=TOKEN)
         check("暂停后跳过回复", body.get("action") == "skip" and body.get("reason") == "paused", json.dumps(body, ensure_ascii=False))
-        paused_settings["paused"] = False
-        http("POST", "/v1/debug/settings", paused_settings, token=TOKEN)
-        time.sleep(0.8)
+        save_settings(settings)
 
         # 13. 心跳
         code, body = http("POST", "/v1/heartbeat", {"login_wxid": "wxid_e2e_self", "plugin_version": PLUGIN_VERSION, "host_ver": "8.0.71"}, token=TOKEN)
@@ -330,23 +438,17 @@ def main():
         # 14. 插件 ↔ App 联调：JVM 仿真插件 + 真实 App + Mock LLM
         run_sh = os.path.join(ROOT, "test", "plugin-harness", "run.sh")
         try:
-            harness = subprocess.run(["bash", run_sh, "real", str(BRIDGE_PORT), TOKEN],
+            harness = subprocess.run(["bash", run_sh, "real", str(FORWARD_PORT)],
+                                     env={**os.environ, "WCAI_HARNESS_TOKEN": TOKEN},
                                      capture_output=True, text=True, encoding="utf-8", errors="replace",
                                      timeout=240, cwd=ROOT)
             out = (harness.stdout or "") + (harness.stderr or "")
-            check("插件↔App 联调全部通过", "全部通过" in out, out.strip().splitlines()[-1] if out.strip() else "no output")
-            if "全部通过" not in out:
+            harness_ok = harness.returncode == 0 and "全部通过" in out
+            check("插件↔App 联调全部通过", harness_ok, out.strip().splitlines()[-1] if out.strip() else "no output")
+            if not harness_ok:
                 print(out[-1500:])
         except Exception as exc:
             check("插件↔App 联调全部通过", False, str(exc))
-    finally:
-        mock.terminate()
-        try:
-            mock.wait(timeout=5)
-        except Exception:
-            mock.kill()
-        adb("forward", "--remove", f"tcp:{BRIDGE_PORT}")
-        adb("reverse", "--remove", f"tcp:{LLM_PORT}")
 
     print("\n===== App E2E 结果 =====")
     print(f"通过: {passed}，失败: {len(failed)}")
@@ -356,4 +458,8 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (RuntimeError, subprocess.SubprocessError, OSError, KeyError, TypeError) as exc:
+        print("E2E 中止:", exc, file=sys.stderr)
+        sys.exit(2)
