@@ -1,11 +1,11 @@
-# WeChatAI 交接文档（App 1.8.1 / 插件源码 1.4.6）
+# WeChatAI 交接文档（App 1.8.1 / 插件源码 1.4.7）
 
-> **更新于 2026-12-07**｜App **1.8.1**（versionCode 31）/ 协议 v1 / DB v2
-> 当前工作区为 `D:/WeChatAI_Mobile` 的 `master`，HEAD 见 `git log -1`（12-07 交接核对修正后），工作区干净，仓库仅 master 一个分支。12-07 工作见 §0.0-24~27（旧分支清理→P2-B/C/E 与 P3-A/B 修复→复审非阻断建议收口→真机设备验证，修复全部经 glm-5.4 跨模型审查通过）；12-06 全天工作见 §0.0-17~23，设备操作约束见 §0.0-9。
+> **更新于 2026-12-07**｜App **1.8.1**（versionCode 31）/ 协议 v1 / **DB v3**（contacts 通讯录表，迁移只增表）
+> 当前工作区为 `D:/WeChatAI_Mobile`，分支 **feat/contact-sync-20261207**（HEAD 见 `git log -1`；master 停在 `92391ef`，待用户决定合并），工作区干净。12-07 工作见 §0.0-24~28（旧分支清理→P2-B/C/E 与 P3-A/B 修复→复审收口→真机设备验证→**通讯录同步离线交付**）；12-06 全天工作见 §0.0-17~23，设备操作约束见 §0.0-9。
 > 最近一次真机验收为 **12-07 设备验证（§0.0-26）**：分身插件 **1.4.6** 常驻构建 `20261207b` 部署+加载成功，instrumented 22 项（20 过/2 假设跳过，P3-B 新用例 PASS），**真实文本闭环用户确认通过**（P2-B 新写路径首次真机业务验证）。分身自动 ASR 已关闭，机主 App 自动回复已暂停且插件停用。账号切换护栏的登出分支已真机佐证（fail-closed），账号替换分支仍仅仿真覆盖（§0.0-19）。
-> 最近一次设备记录为同签名覆盖安装 App **1.8.1**（12-07 重构建，含 12-06/07 全部修复）+ 分身插件 **1.4.6**，机主插件 **1.4.3**。`dist/` 已于 12-07 刷新：App 1.8.1 APK（内置插件 1.4.6）+ 插件 1.4.6 ZIP，与源码/设备一致（§0.0-27）；历史产物保留。
-> 新会话先读 §0.0-9 与 §0.0-17~27，再按任务定点查看源码。续做项目直接复制 §9.1 的提示词，完整代码审查入口见 §10。
-> `reports/code-review-20261206.md` 是 12-06 完整审查报告（基线 75264a6；**P1-A/B、P2-A/B/C/D/E、P3-A/B 均已修**，P1-R1/C2/release 按用户决定暂缓）；12-07 修复与审查证据在 `.gradle/review-user/p2bce-p3-20261207/`（含 mutation-manifest.md 变异清单）；`reports/code-review-20261203.md` 为更早一轮。`.gradle/review-user/` 只在需要核查本机日志或构建证据时定点读取。
+> **源码已领先设备一个版本**：插件源码 **1.4.7**（build 20261207c，通讯录同步，§0.0-28）尚未部署；设备仍为分身 1.4.6 / 机主 1.4.3，App 设备侧 DB 仍 v2（覆盖安装新 APK 时自动迁移 v3）。`dist/` 仍为 12-07 刷新的 1.4.6 产物（与设备一致，未随 1.4.7 刷新）。
+> 新会话先读 §0.0-9 与 §0.0-17~28，再按任务定点查看源码。续做项目直接复制 §9.1 的提示词，完整代码审查入口见 §10。
+> `reports/code-review-20261206.md` 是 12-06 完整审查报告（基线 75264a6；**P1-A/B、P2-A/B/C/D/E、P3-A/B 均已修**，P1-R1/C2/release 按用户决定暂缓）；12-07 修复与审查证据在 `.gradle/review-user/p2bce-p3-20261207/`（含 mutation-manifest.md 变异清单）；**12-07 通讯录同步证据在 `.gradle/review-user/contact-sync-20261207/`**；`reports/code-review-20261203.md` 为更早一轮。`.gradle/review-user/` 只在需要核查本机日志或构建证据时定点读取。
 
 ---
 
@@ -283,6 +283,24 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 - **§18.27 待设备验证四项全部完成**。踩坑：模拟器次用户先 `am start-user -w` 再 switch；停读探针时序须 epoch 对齐归因。详见 docs/06 §18.29。
 - 剩余遗留：OEM 云传输/真实迁移（需环境）、护栏账号替换分支（待自然场景）、P3 观察项、ASR 日常启用决策（需用户拍板）。
 
+### 28. 12-07 账号好友通讯录同步（feat/contact-sync-20261207，离线交付，待真机验收）
+
+**需求**：用户要求"读取账号联系人"——此前联系人=attitudes 行，仅收到消息才建档。本轮插件经 WAuxiliary `getFriendList()`（官方文档 PluginContactMethod.md:63，SettingsUi 白名单选择器已在用）读当前登录账号好友通讯录，同步到 App，未聊过天的好友也出现在联系人列表。
+
+**流程**：总指挥任务书 → Codex CLI（gpt-6.2-sol，workspace-write 沙箱）实现 → 总指挥核验真实 diff + 独立 --rerun-tasks 复跑 + 变异验证 → glm-5.4 code-reviewer 两轮跨模型审查（均通过零阻断）→ 返工 R1（P2×2 收口）/R2（N-1~N-6 顺手收口）→ 分批提交（代码 `904b072` + 文档 `bf6e80d`）。全程离线，无设备操作，未推送远程，dist 未刷新（仍 1.4.6，与设备一致）。
+
+**实现要点**：
+- **插件 1.4.7（build 20261207c）**：单 worker 心跳流程触发；每次加载后首次心跳全量、同账号运行期内每 24h 一次（wcai_contacts_synced_at 持久化）；本地键 wcai_contacts_sync_enabled 默认 true（App 下发不覆盖）；过滤群/公众号 gh_/系统账号/本人 wxid；≤200 条分批 POST /v1/contacts（8s 期限，仅 127.0.0.1）；停用/登出/换账号（发送前后双核对）fail-closed；404/401 退避 1h→6h→24h 封顶（内存态，重载清零）；409 stale_generation 停止本轮；日志只计数不含昵称备注。
+- **App DB v2→v3**：新增 contacts 表（wxid PK/nickname/remark/synced_at/owner_wxid），迁移只 CREATE TABLE IF NOT EXISTS（幂等，旧数据零触碰）；attitudes 语义零改动（人格/巩固/反思/工具不动）。联系人列表=attitudes ∪ contacts 合并视图（仅通讯录条目带「通讯录」徽标，显示名 remark>nickname>wxid，互动名优先只补空）；首页计数=UNION 去重；clearContactData/clearAll/debugDataIsEmpty 均覆盖新表。
+- **新路由 POST /v1/contacts**（常开+令牌鉴权，与 /v1/event 同准入/读取期限/2MiB）：限频 60 批/分；complete&&offset=0 快照重建，owner 切换清旧（fail-closed）；**代次护栏**（ContactsSync 组件，清理与 generation++ 同临界区）：offset>0 批携带 sync_generation 不符→409 零写入；首批响应带 generation；旧插件不带代次仍接受（兼容窗口文档注明）。debug/state 新增 contacts_sync{last_sync_at,owner_wxid,stored,last_batch_accepted}。
+- **协议 v1 不变**；旧 App+新插件=404 退避放弃，消息链路零影响；新 App+旧插件=行为不变。docs/02 §4.1 已更新。
+
+**验证（全部独立 --rerun-tasks/全新编译，总指挥亲自执行）**：App JVM **406/0/0**（+21）、插件仿真 **199/0**（+30）、E2E 主机 **22 OK**。变异 4 处全部捕获后恢复全绿：M1 插件发送前账号核对禁用→4 harness FAIL；M2 startsSnapshot=false→2 JVM FAIL；M3 generation++ 禁用→2 竞态用例 FAIL；M4 CLEAR_ALL_TABLES 去 contacts→1 契约用例 FAIL。证据 `.gradle/review-user/contact-sync-20261207/`（task-brief/rework-r1/r2-brief、codex 三轮日志与终报、supervisor-*/final-* 复跑日志、mutation-manifest.md）。
+
+**审查（glm-5.4 两轮）**：第 1 轮通过零阻断（P2-1 接线/真实 SQLite 测试缺口、P2-2 清空竞态→R1 闭合）；第 2 轮增量复审通过零阻断（N-1~N-6 文档/一致性→R2 闭合）。已接受观察：清空后通讯录最迟下次心跳恢复（文案已注明）；旧插件无代次窗口；contacts 生产适配层（事务包装）仅 Android 可跑，instrumented 待设备；暂停自动回复会联动停同步（符合任务书 D4③）；排序/搜索 UI 与 refresh 缓存优化留后续。
+
+**待真机验收（下次设备窗口）**：① getFriendList() 真机行为专项（本人是否出现、昵称/备注字段、大列表 worker 耗时 cost=）；② 插件 1.4.7 部署（升版本+整目录重推+重启微信，保留 config.prop）+ App v3 覆盖安装（迁移真机验证）；③ 真实同步闭环（分身 user 999，联系人列表出现未聊天好友）；④ contacts instrumented 用例（可选补）。dist 刷新与 App versionCode 决策随真机验收一并安排。
+
 ---
 
 ## 0. 一句话现状
@@ -352,8 +370,8 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 
 ### 0.1 交接速览
 
-- `master` 工作区干净（HEAD 以 git log 为准，避免文档自指滞后）。12-07 全天：修复批次合并（§0.0-25）→真机设备验证（§0.0-26）→待办全量收口（§0.0-27，dist 已刷新至 1.4.6）。插件 **1.4.6 build 20261207b** 源码/设备/dist 三者一致，glm-5.4 三轮审查通过零阻断。下一步候选：ASR 日常启用决策（需用户拍板）、护栏账号替换分支（待自然场景）、OEM 云传输/真实迁移（需环境）、遗留 P3 观察项；续做用 §9.1 提示词。
-- 版本保持协议 v1、DB v2。**当前离线基线：App JVM 385 项、插件仿真 169 项、E2E 主机 22 项通过**（12-07 合并后独立 --rerun-tasks 复跑）。既有 APK 与 ZIP 的交付记录见 §3（dist 已于 12-07 刷新至 1.4.6，与源码一致）。
+- `master` 停在 `92391ef`；**当前分支 `feat/contact-sync-20261207`**（HEAD 以 git log 为准），工作区干净。12-07 全天：修复批次合并（§0.0-25）→真机设备验证（§0.0-26）→待办全量收口（§0.0-27）→**通讯录同步离线交付（§0.0-28，插件源码 1.4.7/DB v3，glm-5.4 两轮审查通过，待真机验收与合并决定）**。设备仍为插件 1.4.6（分身）/1.4.3（机主停用），dist 与设备一致未刷新。下一步候选：通讯录真机验收（§0.0-28 四项）、ASR 日常启用决策（需用户拍板）、护栏账号替换分支（待自然场景）、OEM 云传输/真实迁移（需环境）、遗留 P3 观察项；续做用 §9.1 提示词。
+- 版本保持协议 v1、**DB v3**（v2→v3 只增 contacts 表）。**当前离线基线：App JVM 406 项、插件仿真 199 项、E2E 主机 22 项通过**（12-07 通讯录同步 R2 后独立 --rerun-tasks 复跑）。既有 APK 与 ZIP 的交付记录见 §3（dist 为 1.4.6，落后源码一个版本，随真机验收刷新）。
 - 最近一次真机复核中，机主 user 0 的桥接端口为 18765，App 自动回复暂停，插件停用（1.4.3）。分身 user 999 的端口为 18766，插件为 **1.4.6 `20261207b`**（12-07 部署，真实闭环用户确认通过，§0.0-26），ASR 服务配置保留且自动转写关闭，自动回复启用。历史事故和兼容性说明见 §0.0-6、§0.0-8，当前设备约束见 §0.0-9。模拟器（emulator-5554，AVD wcai_e2e_test）可用且干净，E2E/OEM 哨兵已跑通（§0.0-20/21）。
 - 保留 `config.prop`、App 设置、DB 和微信数据。`/v1/debug/settings` 整体替换设置，只用于隔离环境。凭据不写入仓库、文档、日志、截图或提交。媒体字节保存在 App 私有缓存，数据库只记媒体元信息。
 - 语音以消息标识和账号目录进行精确归属，没有可靠关联时保留 `[语音]`。图片继续使用现有宿主缓存解析，调试剩余插件改动时保持单个消息 worker。
@@ -372,7 +390,7 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 | `app/` | Android App（Kotlin/Compose） | 必读关键文件见下 |
 | `app/src/main/java/com/wechatai/app/core/media/` | **Phase B/C1/C3/C4**：图片缓存/解析/视觉描述 + `MediaFetcher`（表情包 URL 下载/SSRF 白名单）+ `LastMedia`（最近媒体指针/重发）+ `VisionDescCache`（C4.1 描述缓存） | 改图片/表情包/重发/视觉链路时必读 |
 | `plugin/WeChatAI/` | WAuxiliary 插件（BeanShell：main.java + src/*.java） | 必读 |
-| `test/plugin-harness/` | 插件 JVM 仿真测试（BeanShell + MockHost，完整工作区 **169 项通过**） | 改插件时读 |
+| `test/plugin-harness/` | 插件 JVM 仿真测试（BeanShell + MockHost，完整工作区 **199 项通过**） | 改插件时读 |
 | `tools/` | 构建/部署/测试脚本、Mock LLM（含视觉模式） | 用到时读 |
 | `docs/` | 01 架构、02 桥接协议、03 安装、04 记忆人格、05 工具安全、06 测试、07 限制 | 选读（细节权威文档） |
 | `dist/` | 交付物：App 1.8.1 APK（12-04 重构建）+ 插件 1.4.3 zip（保留上一交付 1.7.12 / 1.4.2） | 发布时更新 |
@@ -399,7 +417,7 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 16. `app/src/main/java/com/wechatai/app/core/config/Config.kt`（**VisionConfig(enabled/consent/provider/maxTokens)** + AppSettings；**SettingsRedaction 掩码六组凭证**、KvRetention 清理契约见 §4.2）
 17. `app/src/main/java/com/wechatai/app/core/agent/Consolidator.kt`（L1 提取跳过纯占位消息）
 18. `app/src/main/java/com/wechatai/app/data/WeChatAiDb.kt`（SQLite schema **v2**（C4.2）：messages 含 msg_type/media_path/media_md5，onUpgrade v1→v2 只 ADD COLUMN、onDowngrade 保留数据；媒体字节不落库，仅 `kv` 存 `media_last_*`/`vision_desc_*`）
-19. `plugin/WeChatAI/main.java`（入口回调 + 构建注释行，配合版本强制重编译；当前 build 20261207b，version 1.4.6）
+19. `plugin/WeChatAI/main.java`（入口回调 + 构建注释行，配合版本强制重编译；当前 build 20261207c，version 1.4.7）
 20. `plugin/WeChatAI/src/Service.java`（**消息入口/非文本分流/单 worker/B1 缩略图解析与 base64/C1 表情 XML md5+cdnurl 解析/语音 bufid 精确定位（P1-N1，无全局回退）/定时 tick**）
 21. `plugin/WeChatAI/src/Bridge.java`（事件组装：**image_md5/image_url/image_key/image_b64/image_mime 可选字段**（C1 中 image_md5/image_url 复用为表情语义）、HTTP、回复处理、history 归一化；**C3：`wcaiSendAppMedia` 解析 reply.media → 写文件 → sendImage**）
 22. `plugin/WeChatAI/src/Config.java`（插件 config.prop 键；Phase B/C1/C3 未新增键；`wcai_trace_enabled` 默认 false）
@@ -525,7 +543,7 @@ App(com.wechatai.app, FGS 常驻)
 
 ### 2.3 App 数据库与媒体缓存
 
-表：`messages`（_id,msg_id,talker,sender,sender_name,is_self,text,create_time,event_id,**msg_type,media_path,media_md5（C4.2 DB v2）**）、`memories`、`summaries`、`persona`、`evolutions`、`attitudes`、`tool_audit`、`kv`。**schema = v2（C4.2）**：`onUpgrade` v1→v2 只执行 3 条 `ALTER TABLE ADD COLUMN`（旧数据 msg_type 默认 text、media_* NULL，不丢数据；SQL 在 `DbMigrations`，有纯 JVM 契约单测），`onDowngrade` 保留数据（**1.5.0 起**；≤1.4.0 旧版无该处理，回装会因版本降级抛错，需清数据回退）。媒体**字节不落库**：messages 只存元信息（media_path 指向私有 `cache/media/`）。**C3 起 `kv` 保存 `media_last_<talker>` 重发指针；C4.1 起 `kv` 保存 `vision_desc_<内容标识>` 视觉描述缓存**（均不含图片字节）。
+表：`messages`（_id,msg_id,talker,sender,sender_name,is_self,text,create_time,event_id,**msg_type,media_path,media_md5（C4.2 DB v2）**）、`memories`、`summaries`、`persona`、`evolutions`、`attitudes`、**`contacts`（§0.0-28 DB v3：wxid PK/nickname/remark/synced_at/owner_wxid，通讯录同步专用，与 attitudes 分表）**、`tool_audit`、`kv`。**schema = v3**：`onUpgrade` v1→v2 只执行 3 条 `ALTER TABLE ADD COLUMN`（旧数据 msg_type 默认 text、media_* NULL，不丢数据），v2→v3 只 `CREATE TABLE IF NOT EXISTS contacts`（SQL 在 `DbMigrations`，有纯 JVM 契约单测），`onDowngrade` 保留数据（**1.5.0 起**；≤1.4.0 旧版无该处理，回装会因版本降级抛错，需清数据回退；旧版打开 v3 库忽略多出的 contacts 表）。媒体**字节不落库**：messages 只存元信息（media_path 指向私有 `cache/media/`）。**C3 起 `kv` 保存 `media_last_<talker>` 重发指针；C4.1 起 `kv` 保存 `vision_desc_<内容标识>` 视觉描述缓存**（均不含图片字节）。
 
 媒体缓存（不入库）：`<cacheDir>/media/img_<md5或eventId>.<jpg|png|gif|webp>`（`/data/user/0/com.wechatai.app/cache/media/`）；先写 `.part` 再 rename；trim：最多 40 个文件且总量 ≤32MB，按修改时间删旧；系统清缓存/卸载会删除。C1 起表情包下载的字节也走 `MediaCache.storeBytes`（同一套魔数校验/原子写/trim），文件名优先用表情 md5。**C3 重发直接读取该目录中最近一张缓存文件**（不复制、不重新下载），文件被 trim/清理后重发失效。
 
@@ -554,11 +572,11 @@ App(com.wechatai.app, FGS 常驻)
 cd D:/WeChatAI_Mobile
 export JAVA_HOME='C:/Program Files/HBuilderX.4.76.2025082103/HBuilderX/plugins/amazon-corretto'
 export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
-./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon   # App 单测 385 项应全绿（构建会 preBuild 同步插件 assets；独立验证加 --rerun-tasks）
+./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon   # App 单测 406 项应全绿（构建会 preBuild 同步插件 assets；独立验证加 --rerun-tasks）
 python tools/build_plugin.py                                      # 生成 dist/WeChatAI-Plugin-<version>.zip
 ```
 
-插件仿真测试（改插件必跑，当前 **169/169**）：
+插件仿真测试（改插件必跑，当前 **199/199**）：
 ```bash
 bash test/plugin-harness/run.sh mock                  # BeanShell JVM 仿真（Harness 82 项断言）
 bash test/plugin-harness/run.sh real 18765 <token>    # 真实 App 桥接（可选）
@@ -1030,15 +1048,15 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 ## 9. 新会话启动检查清单
 
 1. 在 `D:/WeChatAI_Mobile` 核对 `git log --oneline -5`、`git status --short --branch`、`git diff`、`git diff --cached` 和 `git ls-files --others --exclude-standard`，保留现有工作区和未跟踪文件。
-2. 先读 §0.0-9 和 §0.0-17–27、`docs/06-testing.md` §18.21–18.29。复盘真机语音闭环时读 §0.0-10/11 与测试报告 §18.13/14。
-3. 离线基线为 App JVM **385** 项、插件仿真 **169** 项、插件到 App JVM 回环 1 项、E2E 主机检查 **22** 项通过（12-07 合并后独立 --rerun-tasks 复跑）。设备 E2E 已在模拟器跑通 30/0（§18.24 旧合同；**新 CAS/恢复合同 12-07 复跑 30/0、退出恢复成功**，§18.29），OEM 备份哨兵已通过（§18.25）。
+2. 先读 §0.0-9 和 §0.0-17–28、`docs/06-testing.md` §18.21–18.30。复盘真机语音闭环时读 §0.0-10/11 与测试报告 §18.13/14。
+3. 离线基线为 App JVM **406** 项、插件仿真 **199** 项、E2E 主机检查 **22** 项通过（12-07 通讯录同步 R2 后独立 --rerun-tasks 复跑，§0.0-28）。设备 E2E 已在模拟器跑通 30/0（§18.24 旧合同；**新 CAS/恢复合同 12-07 复跑 30/0、退出恢复成功**，§18.29），OEM 备份哨兵已通过（§18.25）。
 4. 设备 E2E 可用模拟器（AVD wcai_e2e_test，emulator-5554）：每轮须全新空白次用户（pm create-user + am switch-user + POST_NOTIFICATIONS 预授权 + 桥接初始化），Windows 用 `python -X utf8`。OEM 云传输/真实设备迁移仍需相应环境。需要操作手机界面、发消息或录音时，直接请用户配合。
 5. 真机更新分身插件时，逐文件备份和覆盖，保留 `config.prop`，加载后核对构建标记及配置同步。真实语音样本须经用户单独授权后才发往 ASR 服务或将转写交给主模型。
 
 ### 9.1 可复制的新对话提示词
 
 ```text
-请在 D:\WeChatAI_Mobile 的工作区继续推进 WeChatAI。先读 HANDOVER_NEXT.md §0.0-9、§0.0-17–27 和 docs/06-testing.md §18.21–18.29。核对 git status、git diff、git diff --cached 和 git ls-files --others --exclude-standard，保留现有改动。当前离线基线为 App JVM 385 项、插件仿真 169 项、插件到 App JVM 回环 1 项、E2E 主机 22 项通过（独立验证一律 --rerun-tasks）。分身插件 1.4.6（build 20261207b）已部署并真实闭环验证（§0.0-26）；§18.27 待设备四项已全部完成（§0.0-27）。
+请在 D:\WeChatAI_Mobile 的工作区继续推进 WeChatAI。先读 HANDOVER_NEXT.md §0.0-9、§0.0-17–28 和 docs/06-testing.md §18.21–18.30。核对 git status、git diff、git diff --cached 和 git ls-files --others --exclude-standard，保留现有改动。当前分支 feat/contact-sync-20261207（通讯录同步，插件源码 1.4.7/DB v3，离线交付待真机验收，master 停在 92391ef 待合并决定）。当前离线基线为 App JVM 406 项、插件仿真 199 项、E2E 主机 22 项通过（独立验证一律 --rerun-tasks）。设备仍为分身插件 1.4.6（build 20261207b，真实闭环已验证 §0.0-26）/机主 1.4.3 停用；dist 为 1.4.6 与设备一致。通讯录真机验收四项见 §0.0-28（getFriendList 专项/1.4.7 部署/App v3 迁移/真实同步闭环）。
 
 设备 E2E 可用模拟器（AVD wcai_e2e_test）：每轮全新空白次用户（先 am start-user -w 再 switch-user），复跑要点见 §18.24/§18.29。OEM 云传输与真实设备迁移仍需相应环境。现有手机禁止 connectedDebugAndroidTest、卸载、清空数据或运行会整体替换设置的 E2E。分身 ASR 保持关闭，机主 App 自动回复暂停且插件停用。需要操作手机界面、录音或发消息时直接告诉我。上传新语音样本或将转写交给主模型前先征得我同意。P1-R1 继续排除，C2 和 release 暂缓。完成后更新交接并附结果和证据位置。
 ```
