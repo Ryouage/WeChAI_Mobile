@@ -206,8 +206,11 @@ class AgentEngine(
             event.talker, event.msgType, settings, mediaFile, canReply = canReply,
         )?.description
         val voiceTranscript = if (canReply()) resolveVoiceTranscript(event, settings, mediaFile) else null
-        val promptBudget = settings.agent.maxPromptChars.takeIf { it > 0 }?.coerceAtMost(120_000) ?: 12_000
-        val systemBudget = (promptBudget - (promptBudget / 3).coerceAtMost(3_500)).coerceAtLeast(1)
+        val promptBudget = settings.agent.maxPromptChars.takeIf { it > 0 }
+            ?.coerceIn(PromptBuilder.MIN_PROMPT_CHARS + PromptBuilder.CURRENT_MESSAGE_FLOOR, 120_000)
+            ?: 12_000
+        val systemBudget = (promptBudget - (promptBudget / 3).coerceAtMost(3_500))
+            .coerceAtLeast(PromptBuilder.MIN_PROMPT_CHARS)
         // Phase C3：本会话最近一张已缓存媒体（仅在模型明确要求重发时使用）
         val lastMedia = lastMediaProvider?.invoke(event.talker)
         val systemPrompt = PromptBuilder.buildSystem(

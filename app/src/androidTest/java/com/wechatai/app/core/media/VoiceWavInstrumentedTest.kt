@@ -134,6 +134,15 @@ class VoiceWavInstrumentedTest {
     }
 
     @Test
+    fun 同一静音夹具连续快速解码三次() {
+        val fixture = silentMp3(5)
+        repeat(3) { i ->
+            val result = VoiceWav.decodeMp3ToPcm(fixture)
+            assertNotNull("第 ${i + 1} 次解码应成功: " + VoiceWav.lastDiag, result)
+        }
+    }
+
+    @Test
     fun 真实微信语音转码产物解码成功() {
         val fixture = realFixture()
         assumeTrue("缺少真实语音夹具（adb push <mp3> /data/local/tmp/wcai_voicewav_test.mp3），跳过", fixture != null)

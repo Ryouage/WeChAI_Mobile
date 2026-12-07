@@ -12,8 +12,8 @@ import java.nio.ByteOrder
  * 服务端解码该类 mp3 返回空 500，但 WAV 均正常。Android MediaCodec 原生支持 mp3 解码，
  * 因此在上传前统一转 WAV（16-bit PCM），与具体 ASR 服务解耦。
  *
- * P1-N3（2026-12-04 审查修复）：codec/extractor/回调线程统一由 finally 释放（顺序：
- * closed 置位 → stop → release → quitSafely → 限时 join → extractor.release）；
+ * codec/extractor/回调线程统一由 finally 释放（顺序：
+ * closed 置位 → quitSafely → 限时 join → stop → release → extractor.release）；
  * 使用单一单调总期限（多解码器回退共享，[decodeMp3ToWav] 计算一次）；只有收到 EOS 才算成功
  * （超时的部分输出不再当作可用结果）；校验实际 PCM 编码（仅接受 16-bit）与块对齐，
  * 并按 maxSeconds 与硬字节预算 [MAX_PCM_BYTES] 限制解码输出（超限即失败回落占位）。
@@ -103,11 +103,16 @@ object VoiceWav {
                     try {
                         val ibuf = codec.getInputBuffer(index) ?: return
                         ibuf.clear()
+                        // 每次访问 extractor 前检查，收窄收尾竞态窗口。检查与原生调用仍非原子操作。
+                        if (closed.get()) return
                         val sampleSize = extractor.readSampleData(ibuf, 0)
                         if (sampleSize < 0) {
                             codec.queueInputBuffer(index, 0, 0, 0, android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                         } else {
-                            codec.queueInputBuffer(index, 0, sampleSize, extractor.sampleTime, 0)
+                            if (closed.get()) return
+                            val sampleTime = extractor.sampleTime
+                            codec.queueInputBuffer(index, 0, sampleSize, sampleTime, 0)
+                            if (closed.get()) return
                             extractor.advance()
                         }
                     } catch (t: Throwable) {
@@ -217,15 +222,15 @@ object VoiceWav {
             android.util.Log.e("VoiceWav", "decode failed: " + t)
             null
         } finally {
-            // P1-N3：统一释放——先关回调（closed）再 stop/release codec，
-            // 随后 quitSafely + 限时 join 等待正在执行的回调退出，最后释放 extractor。
+            // 先等待正在执行的回调退出，再释放 codec 和 extractor。设备复跑待下次真机窗口。
             closed.set(true)
-            try { codec?.stop() } catch (_: Throwable) {}
-            try { codec?.release() } catch (_: Throwable) {}
             try {
                 handlerThread?.quitSafely()
+                // 等待上限为 2 秒。若超时或被中断，仍尽力释放，未退出的回调可能与释放并发。
                 handlerThread?.join(2_000L)
             } catch (_: Throwable) {}
+            try { codec?.stop() } catch (_: Throwable) {}
+            try { codec?.release() } catch (_: Throwable) {}
             try { extractor.release() } catch (_: Throwable) {}
         }
     }
