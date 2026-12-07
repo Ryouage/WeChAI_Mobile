@@ -2,6 +2,7 @@ package com.wechatai.app.core
 
 import com.wechatai.app.data.DbMigrations
 import com.wechatai.app.data.DbSchema
+import com.wechatai.app.data.WeChatAiDb
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -157,6 +158,40 @@ class DbMigrationSqliteTest {
                     assertEquals(listOf("a-note", "shared-fact", "null-source"), buildList { while (r.next()) add(r.getString(1)) })
                 }
             }
+        }
+    }
+
+    @Test
+    fun contactNotesAreFilteredBeforeLimitingInSqlite() {
+        openMemoryDb().use { conn ->
+            exec(conn, "CREATE TABLE memories (_id INTEGER PRIMARY KEY, contact_id TEXT, source TEXT, text TEXT, created_at INTEGER)")
+            val contact = "fixture-a"
+            fun insert(contactId: String?, source: String, text: String, at: Int) {
+                conn.prepareStatement("INSERT INTO memories (contact_id, source, text, created_at) VALUES (?,?,?,?)").use {
+                    it.setString(1, contactId)
+                    it.setString(2, source)
+                    it.setString(3, text)
+                    it.setInt(4, at)
+                    it.executeUpdate()
+                }
+            }
+            fun notes(): List<String> =
+                conn.prepareStatement(WeChatAiDb.SELECT_CONTACT_NOTES).use { query ->
+                    query.setString(1, contact)
+                    query.setInt(2, 10)
+                    query.executeQuery().use { rows ->
+                        buildList { while (rows.next()) add(rows.getString("text")) }
+                    }
+                }
+
+            repeat(250) { insert(contact, "extract", "fact-$it", 100 + it) }
+            insert("fixture-b", "note", "other", 500)
+            insert(null, "note", "legacy", 500)
+            for (index in 1..5) insert(contact, "note", "note-$index", index)
+            assertEquals((5 downTo 1).map { "note-$it" }, notes())
+
+            for (index in 6..12) insert(contact, "note", "note-$index", index)
+            assertEquals((12 downTo 3).map { "note-$it" }, notes())
         }
     }
 

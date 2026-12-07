@@ -10,6 +10,7 @@ import com.wechatai.app.core.config.AgentConfig
 import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.config.AsrConfig
 import com.wechatai.app.core.config.ProviderConfig
+import com.wechatai.app.core.config.SearchConfig
 import com.wechatai.app.core.config.ToolPermissions
 import com.wechatai.app.core.config.VisionConfig
 import com.wechatai.app.core.media.CachedMedia
@@ -28,6 +29,9 @@ import com.wechatai.app.core.model.ContactSummary
 import com.wechatai.app.core.model.HistoryItem
 import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.core.model.StoredMessage
+import com.wechatai.app.core.tools.NoteListTool
+import com.wechatai.app.core.tools.ToolContext
+import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -213,6 +217,33 @@ class AgentEngineTest {
         assertFalse(requestsA.any { it.contains(noteB) || it.contains(legacyNote) })
         assertFalse(requestsB.any { it.contains(noteA) || it.contains(legacyNote) })
         assertTrue(store.allMemories(10).any { it.contactId == null && it.text == legacyNote })
+    }
+
+    @Test
+    fun noteListFindsOlderNotesAndReturnsAtMostTenFromThisContact() {
+        val store = InMemoryAgentStore()
+        val contact = "fixture-a"
+        repeat(250) { store.insertMemory(MemoryItem(contactId = contact, text = "fact-$it", createdAt = 100L + it)) }
+        store.insertMemory(MemoryItem(contactId = "fixture-b", text = "other", source = "note", createdAt = 500L))
+        store.insertMemory(MemoryItem(text = "legacy", source = "note", createdAt = 500L))
+        val context = ToolContext(
+            requestId = "req-notes", talker = contact, contactId = contact, isGroup = false,
+            now = 1_000L, search = SearchConfig(), transport = ScriptedTransport(), store = store,
+        )
+        val tool = NoteListTool()
+        fun addNote(index: Int) {
+            store.insertMemory(MemoryItem(contactId = contact, text = "note-$index", source = "note", createdAt = index.toLong()))
+        }
+
+        for (index in 1..5) addNote(index)
+        val five = tool.run(context, JSONObject())
+        assertEquals("5 条", five.summary)
+        assertEquals((5 downTo 1).map { "- note-$it" }, five.output.lines())
+
+        for (index in 6..12) addNote(index)
+        val ten = tool.run(context, JSONObject())
+        assertEquals("10 条", ten.summary)
+        assertEquals((12 downTo 3).map { "- note-$it" }, ten.output.lines())
     }
 
     @Test
@@ -1239,19 +1270,23 @@ class AgentEngineTest {
         val transport = ScriptedTransport()
         transport.responder = ScriptedTransport.Responder { _, _ -> ScriptedTransport.openAiText("{\"type\":\"reply\",\"text\":\"嗯\"}") }
         var now = 1_700_000_000_000L
-        val engine = AgentEngine(store, Clock { now }, transport)
+        var mediaPrunes = 0
+        val engine = AgentEngine(store, Clock { now }, transport, pruneDanglingMediaPointers = { mediaPrunes++ })
 
         // 第一条事件：进程内首次清理（lastSeenEventPruneAt=0）
         engine.handleEvent(event("first"), settings())
+        assertEquals(1, mediaPrunes)
         // 再放一条过期键，1 小时内不应被清理
         store.setMeta(KvRetention.SEEN_EVENT_PREFIX + "evt-old", (now - 30L * 24 * 60 * 60 * 1000).toString())
         now += 60L * 60 * 1000
         engine.handleEvent(event("second"), settings())
+        assertEquals(1, mediaPrunes)
         assertNotNull("节流窗口内（未满 24h）不清理", store.meta(KvRetention.SEEN_EVENT_PREFIX + "evt-old"))
 
         // 25 小时后再来一条事件 → 节流窗口已过，应清理
         now += 25L * 60 * 60 * 1000
         engine.handleEvent(event("third"), settings())
+        assertEquals(2, mediaPrunes)
         assertNull("超过 24h 节流窗口后清理过期键", store.meta(KvRetention.SEEN_EVENT_PREFIX + "evt-old"))
     }
 

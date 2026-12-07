@@ -22,6 +22,7 @@ import com.wechatai.app.core.media.LlmVisionDescriber
 import com.wechatai.app.core.media.MediaCache
 import com.wechatai.app.core.media.VisionDescCache
 import com.wechatai.app.core.media.VisionDescStore
+import com.wechatai.app.core.memory.AgentStore
 import com.wechatai.app.core.memory.KvRetention
 import com.wechatai.app.core.memory.MemoryPolicy
 import com.wechatai.app.core.model.ChatEvent
@@ -119,10 +120,11 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
 
     // Phase B1：图片接收缓存（App 私有 cacheDir，失败不阻塞主流程）
     // Phase C1：表情包可回落 http image_url 下载，下载器负责 SSRF 白名单与超时
-    val mediaCache = MediaCache(File(context.cacheDir, "media"))
+    val mediaCache = MediaCache(File(context.cacheDir, "media"), logger = ::log)
     val engine = AgentEngine(
         store = db,
         mediaCache = mediaCache,
+        pruneDanglingMediaPointers = ::pruneDanglingMediaPointers,
         clock = Clock.SYSTEM,
         transport = transport,
         visionDescriber = visionDescriber,
@@ -314,7 +316,7 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
                 md5 = event.imageMd5 ?: File(stored.path).name,
                 at = System.currentTimeMillis(),
             )
-            db.setMeta("media_last_" + event.talker, cached.toJson().toString())
+            db.setMeta(KvRetention.MEDIA_LAST_PREFIX + event.talker, cached.toJson().toString())
         } catch (e: Exception) {
             // 记录失败不影响主流程
         }
@@ -322,9 +324,19 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
 
     /** Phase C3：该会话最近一次成功缓存的媒体（无则 null） */
     fun lastMedia(talker: String): CachedMedia? = try {
-        CachedMedia.fromJson(db.meta("media_last_" + talker))
+        CachedMedia.fromJson(db.meta(KvRetention.MEDIA_LAST_PREFIX + talker))
     } catch (e: Exception) {
         null
+    }
+
+    internal fun pruneDanglingMediaPointers() {
+        // 扫描与删除共用事务，避免误删同一键刚写入的新指针。
+        db.inTransaction { removeDanglingMediaPointers(db, mediaCache) }
+        updateState {
+            if (it.lastMediaPath.isNotEmpty() && mediaCache.readableFile(it.lastMediaPath) == null) {
+                it.copy(lastMediaAt = 0L, lastMediaPath = "", lastMediaBytes = 0, lastMediaOk = false)
+            } else it
+        }
     }
 
     /**
@@ -483,10 +495,12 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
     fun clearContactData(talker: String) = withContact(talker) {
         synchronized(memoryWorkLock) {
             db.clearContactData(talker)
+            // 文件删除独立于 SQLite 事务。共享临界区使记忆作业看不到中间态。
+            // 锁序：memoryWorkLock → MediaCache 的 FILE_LOCK。
+            mediaCache.deleteForOwner(talker)
             memoryJobs[talker]?.invalidated = true
             memoryJobs[null]?.invalidated = true
         }
-        mediaCache.deleteForOwner(talker)
         updateState {
             if (mediaCache.isOwnedPath(it.lastMediaPath, talker)) {
                 it.copy(lastMediaAt = 0L, lastMediaPath = "", lastMediaBytes = 0, lastMediaOk = false)
@@ -518,5 +532,12 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
         mediaCache.clearAll()
         updateState { it.copy(lastMediaAt = 0L, lastMediaPath = "", lastMediaBytes = 0, lastMediaOk = false) }
         log("WARN", "全部记忆/人格数据已清空")
+    }
+}
+
+internal fun removeDanglingMediaPointers(store: AgentStore, mediaCache: MediaCache) {
+    for (key in store.metaKeysWithPrefix(KvRetention.MEDIA_LAST_PREFIX)) {
+        val pointer = CachedMedia.fromJson(store.meta(key))
+        if (mediaCache.readableFile(pointer?.path) == null) store.deleteMeta(key)
     }
 }

@@ -209,6 +209,46 @@ class MediaCacheTest {
     }
 
     @Test
+    fun failedOwnerDeleteLogsOneWarningAndStillDeletesOtherFiles() {
+        val logs = mutableListOf<Pair<String, String>>()
+        val owner = "fixture-owner"
+        val blocked = File(requireNotNull(cache.storeBytes(jpegBytes(), owner = owner)).path)
+        val other = File(requireNotNull(cache.storeBytes(jpegBytes(36), owner = owner)).path)
+        // Inject a deterministic delete failure on every test host.
+        val failingCache = MediaCache(cacheDir, { level, message -> logs.add(level to message) }) {
+            it != blocked && it.delete()
+        }
+
+        failingCache.deleteForOwner(owner)
+
+        assertTrue(blocked.isFile)
+        assertTrue(!other.exists())
+        assertEquals(listOf("WARN" to "媒体文件删除失败: ${blocked.name}"), logs)
+    }
+
+    @Test
+    fun trimReportsOnlySuccessfulDeletionsAndWarnsAboutFailure() {
+        assertTrue(cacheDir.mkdirs())
+        val blocked = File(cacheDir, "oldest.jpg").apply {
+            writeBytes(jpegBytes())
+            assertTrue(setLastModified(1_700_000_000_000L))
+        }
+        val logs = mutableListOf<Pair<String, String>>()
+        val trimmingCache = MediaCache(cacheDir, { level, message -> logs.add(level to message) }) {
+            it != blocked && it.delete()
+        }
+        repeat(MediaCache.MAX_FILES) { File(cacheDir, "newer_$it.jpg").writeBytes(jpegBytes()) }
+        val before = files().map { it.name }.toSet()
+
+        val removed = trimmingCache.trim()
+
+        assertEquals(1, removed.size)
+        assertEquals(before - files().map { it.name }.toSet(), removed.toSet())
+        assertTrue(blocked.isFile)
+        assertEquals(listOf("WARN" to "媒体文件删除失败: ${blocked.name}"), logs)
+    }
+
+    @Test
     fun trimKeepsAtMostFortyFiles() {
         assertTrue(cacheDir.mkdirs())
         val bytes = jpegBytes(16)

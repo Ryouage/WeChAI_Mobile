@@ -1,10 +1,13 @@
 package com.wechatai.app.core
 
 import com.wechatai.app.core.config.ProviderConfig
+import com.wechatai.app.core.media.CachedVisionDesc
 import com.wechatai.app.core.media.VisionDescCache
 import com.wechatai.app.core.media.VisionDescResult
 import com.wechatai.app.core.media.VisionDescStore
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -145,6 +148,27 @@ class VisionDescCacheTest {
         assertEquals("legacy", cache.get("abc", provider(), owner = "wxid_a")?.desc)
         assertEquals("legacy", cache.get("abc", provider())?.desc)
         assertEquals(listOf("vision_desc_abc", "vision_desc_wxid_a_abc"), store.map.keys.toList())
+    }
+
+    @Test
+    fun copiedDescriptionsRecordDonorTypeAndPreserveApiMetrics() {
+        val store = MapStore()
+        val cache = VisionDescCache(store)
+        val provider = provider()
+        for ((owner, expectedSource) in listOf("fixture-a" to "owner", null to "legacy")) {
+            val key = "content-$expectedSource"
+            cache.put(key, provider, result(), at = 1L, owner = owner)
+            val originalJson = store.map.getValue(requireNotNull(cache.keyFor(key, owner)))
+            assertFalse(JSONObject(originalJson).has("copied_from"))
+            val original = requireNotNull(CachedVisionDesc.fromJson(originalJson))
+            assertNull(original.copiedFrom)
+
+            val copy = cache.copyFromDonor(key, provider, "fixture-b", at = 2L)
+            val copyJson = store.map.getValue(requireNotNull(cache.keyFor(key, "fixture-b")))
+            assertEquals(expectedSource, JSONObject(copyJson).getString("copied_from"))
+            assertEquals(original.copy(at = 2L, copiedFrom = expectedSource), copy)
+            assertEquals(copy, CachedVisionDesc.fromJson(copyJson))
+        }
     }
 
     @Test

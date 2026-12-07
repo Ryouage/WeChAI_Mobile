@@ -140,9 +140,7 @@ class NoteListTool : AgentTool {
     override val description = "列出最近保存的个人笔记"
     override val argsHint = "{}"
     override fun run(ctx: ToolContext, args: JSONObject): ToolResult {
-        val notes = ctx.store.memoriesFor(ctx.contactId, 200)
-            .filter { it.source == "note" && it.contactId == ctx.contactId }
-            .take(10)
+        val notes = ctx.store.notesFor(ctx.contactId, 10)
         if (notes.isEmpty()) return ToolResult(true, "（暂无笔记）", "0 条")
         val sb = StringBuilder()
         notes.forEach { sb.append("- ").append(it.text).append('\n') }

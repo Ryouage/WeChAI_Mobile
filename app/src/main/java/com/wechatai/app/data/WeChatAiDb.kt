@@ -198,6 +198,13 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
         return out
     }
 
+    override fun notesFor(contactId: String, limit: Int): List<MemoryItem> {
+        require(limit >= 0)
+        return readableDatabase.rawQuery(SELECT_CONTACT_NOTES, arrayOf(contactId, limit.toString())).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(readMemory(cursor)) }
+        }
+    }
+
     override fun allMemories(limit: Int): List<MemoryItem> {
         val out = ArrayList<MemoryItem>()
         readableDatabase.rawQuery("SELECT * FROM memories ORDER BY created_at DESC LIMIT ?", arrayOf(limit.toString())).use { c ->
@@ -510,6 +517,11 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
         }
     }
 
+    override fun metaKeysWithPrefix(prefix: String): List<String> =
+        readableDatabase.rawQuery(SELECT_META_KEYS_WITH_PREFIX, arrayOf(prefix)).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
+        }
+
     override fun setMeta(key: String, value: String) {
         val cv = ContentValues().apply {
             put("key", key)
@@ -602,6 +614,10 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
     }
 
     companion object {
+        internal const val SELECT_CONTACT_NOTES =
+            "SELECT * FROM memories WHERE contact_id=? AND source='note' ORDER BY created_at DESC LIMIT ?"
+        internal const val SELECT_META_KEYS_WITH_PREFIX = "SELECT key FROM kv WHERE instr(key, ?) = 1"
+
         private const val DB_NAME = "wechatai.db"
         private const val DB_VERSION = DbMigrations.VERSION
     }

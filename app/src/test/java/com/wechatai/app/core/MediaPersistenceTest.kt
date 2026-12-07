@@ -1,15 +1,98 @@
 package com.wechatai.app.core
 
+import com.wechatai.app.core.media.CachedMedia
+import com.wechatai.app.core.media.MediaCache
+import com.wechatai.app.core.memory.AgentStore
 import com.wechatai.app.core.memory.InMemoryAgentStore
+import com.wechatai.app.core.memory.KvRetention
 import com.wechatai.app.core.model.StoredMessage
 import com.wechatai.app.data.DbMigrations
+import com.wechatai.app.data.WeChatAiDb
+import com.wechatai.app.removeDanglingMediaPointers
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.sql.DriverManager
 
 /** C4.2（DB v2）：媒体落库模型/内存 store/迁移 SQL 契约单测（纯 JVM） */
 class MediaPersistenceTest {
+
+    @get:Rule val temp = TemporaryFolder()
+
+    @Test
+    fun danglingMediaPointersArePrunedInMemory() {
+        verifyMediaPointerPrune(InMemoryAgentStore())
+    }
+
+    @Test
+    fun danglingMediaPointersArePrunedInSqlite() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { conn ->
+            conn.createStatement().use { it.execute("CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT)") }
+            val store = object : AgentStore by InMemoryAgentStore() {
+                override fun metaKeysWithPrefix(prefix: String): List<String> =
+                    conn.prepareStatement(WeChatAiDb.SELECT_META_KEYS_WITH_PREFIX).use { query ->
+                        query.setString(1, prefix)
+                        query.executeQuery().use { rows ->
+                            buildList { while (rows.next()) add(rows.getString(1)) }
+                        }
+                    }
+
+                override fun meta(key: String): String? =
+                    conn.prepareStatement("SELECT value FROM kv WHERE key=?").use { query ->
+                        query.setString(1, key)
+                        query.executeQuery().use { rows -> if (rows.next()) rows.getString(1) else null }
+                    }
+
+                override fun setMeta(key: String, value: String) {
+                    conn.prepareStatement("INSERT INTO kv (key, value) VALUES (?, ?)").use { insert ->
+                        insert.setString(1, key)
+                        insert.setString(2, value)
+                        insert.executeUpdate()
+                    }
+                }
+
+                override fun deleteMeta(key: String) {
+                    conn.prepareStatement("DELETE FROM kv WHERE key=?").use { delete ->
+                        delete.setString(1, key)
+                        delete.executeUpdate()
+                    }
+                }
+            }
+            verifyMediaPointerPrune(store)
+        }
+    }
+
+    private fun verifyMediaPointerPrune(store: AgentStore) {
+        val dir = temp.newFolder("media")
+        val cache = MediaCache(dir)
+        val prefix = KvRetention.MEDIA_LAST_PREFIX
+        val deleted = File(dir, "oldest.jpg").apply {
+            writeText("old file")
+            assertTrue(setLastModified(1_700_000_000_000L))
+        }
+        val retained = File(dir, "retained.jpg").apply { writeText("retained file") }
+        repeat(MediaCache.MAX_FILES - 1) { File(dir, "fixture-$it.jpg").writeText("fixture") }
+        fun pointer(file: File) = CachedMedia(file.absolutePath, "image", "image/jpeg").toJson().toString()
+        val retainedPointer = pointer(retained)
+        store.setMeta(prefix + "deleted", pointer(deleted))
+        store.setMeta(prefix + "retained", retainedPointer)
+        store.setMeta(prefix + "malformed", "invalid JSON")
+        store.setMeta(prefix + "outside", pointer(temp.newFile("outside.jpg")))
+        store.setMeta("mediaXlast_fixture", "unrelated")
+        assertEquals(listOf(deleted.name), cache.trim())
+
+        removeDanglingMediaPointers(store, cache)
+
+        assertNull(store.meta(prefix + "deleted"))
+        assertNull(store.meta(prefix + "malformed"))
+        assertNull(store.meta(prefix + "outside"))
+        assertEquals(retainedPointer, store.meta(prefix + "retained"))
+        assertEquals("unrelated", store.meta("mediaXlast_fixture"))
+    }
 
     private fun msg(
         msgId: Long = 1L,

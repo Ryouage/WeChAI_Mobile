@@ -125,6 +125,7 @@ class AgentEngine(
     private val allowVisionUpload: (com.wechatai.app.core.config.VisionConfig) -> Boolean = { true },
     private val liveSettings: (() -> AppSettings)? = null,
     private val withCurrentMedia: (StoredMessage, () -> Unit) -> Unit = { _, work -> work() },
+    private val pruneDanglingMediaPointers: (() -> Unit)? = null,
 ) {
     private val toolRegistry = ToolRegistry(store)
     val consolidator: Consolidator = Consolidator(store, clock, transport)
@@ -664,7 +665,7 @@ class AgentEngine(
 
     /**
      * P1-4b：按 24h 节流清理过期的事件去重键（7 天前的 seen_event_*）。
-     * 去重标记和历史日计数共用一次节流，清理失败不影响回复。
+     * 去重标记、历史日计数和失效媒体指针共用一次节流，清理失败不影响回复。
      */
     private fun maybePruneSeenEvents(now: Long) {
         synchronized(this) {
@@ -675,6 +676,7 @@ class AgentEngine(
             val cutoff = KvRetention.seenEventCutoff(now)
             val removed = store.pruneSeenEvents(cutoff)
             store.pruneDailyReplies(replyDay(cutoff))
+            pruneDanglingMediaPointers?.invoke()
             if (removed > 0) logger?.invoke("已清理过期事件去重键: " + removed + " 条")
         } catch (e: Exception) {
             // 清理失败不影响主流程
