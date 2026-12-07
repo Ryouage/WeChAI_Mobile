@@ -1590,3 +1590,23 @@ python -m unittest discover -s test/e2e-host -v
 - 默认退出时，在撤销映射与停止 mock 前调用 `/v1/debug/reset`，清空本轮测试资料并恢复原设置，以便复跑。业务断言失败时也会尝试恢复。输出的测试实例行包含用户、序列号及恢复结果。恢复失败会告警并以非零状态退出，复跑前需手工清理或新建用户。
 - `--keep-data` 保留测试资料和测试设置，供人工检查现场。旧 debug App 若缺少修订号，脚本会省略 `expect_revision`。自动恢复需要支持 `settings_restored` 的 debug App，使用旧版人工留档时可显式传入 `--keep-data`。
 - 本轮验证在主机离线执行。设备 E2E 待模拟器窗口，仅限预装 debug App、无微信且设置和资料为空白的独立次用户。现有手机的 user 0 和 user 999 不参与。
+
+### 18.27 12-07 P2-B/C/E 与 P3-A/B 修复批次
+
+| 批次 | 提交或状态 | 验收范围 |
+| --- | --- | --- |
+| 1 | `3089c81` | P2-B 插件写请求总期限及后续文本派发。P2-E 缺宿主标识的 XML-only 语音回落占位。 |
+| 2 | `efc110f` | P3-A 提示词预算地板与视觉数据围栏。P3-B 解码收尾先限时等待回调，再释放 codec。 |
+| 3 | `58191ce` | P2-C 设置首写 CAS、空资料准入及退出恢复合同。 |
+| 返工 | `58191ce` 工作区，未提交 | 补齐引擎级预算与视觉转义、CAS 参数类型校验、解码线程中断位恢复和 worker 跳过诊断。插件构建标识为 `20261207b`。 |
+
+离线回归证据集中在 `.gradle/review-user/p2bce-p3-20261207/`。插件 mock harness 全新编译后 169 通过、0 失败（`rework1-harness.log`）。App JVM 从 370 增至 377 项，使用 `--rerun-tasks --no-daemon` 强制重跑后 377 通过、0 失败、0 跳过（`rework1-jvm.log`）。主机 E2E 重新运行，22 项通过（`rework1-host.log`）。历次变异对照见 `mutation-manifest.md`。临时降低引擎预算下限和绕过用户消息视觉转义各触发 1 项预期失败，恢复后全量 JVM 通过（`rework1-mutation.log`）。
+
+待设备验证
+
+1. **P2-B** 在真机核验 `SocketChannel` 非阻塞分块写、回环缓冲区行为、写超时后 worker 继续派发。harness 仅覆盖对端停止读取的主机夹具。
+2. **P3-B** 在厂商 codec 上核验先 `join` 再释放的收尾顺序，并执行 `VoiceWavInstrumentedTest` 的同一静音夹具连续快速解码三次用例。
+3. **P2-C** 在模拟器空白独立次用户复跑设备 E2E。该用户需预装 debug App、无微信、设置和资料为空。核验首写 CAS、空资料准入及退出清理并恢复原设置。
+4. **插件 1.4.6** 获批后部署真机。版本升至 `1.4.6`，`main.java` 与 onLoad 构建串均为 `20261207b`。备份后整目录重推并保留设备上的 `config.prop`，重启微信使 WAuxiliary 重新加载脚本，再核对加载日志。
+
+现有手机继续遵守 `HANDOVER_NEXT.md` §0.0-9 的数据保护约束。设备 E2E 仅使用模拟器，现有手机禁止运行 `connectedDebugAndroidTest`、卸载或清空数据。获批执行分身插桩时，仅同签名覆盖测试 APK，并使用 `am instrument --user 999` 和独立夹具。

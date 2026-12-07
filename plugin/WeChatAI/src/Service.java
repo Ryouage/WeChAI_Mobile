@@ -23,7 +23,7 @@ void wcaiInitRuntime() {
 void wcaiOnLoad() {
     wcaiLoadConfig();
     wcaiInitRuntime();
-    log(pluginName + " v" + pluginVersion + " 已加载 · 构建 20261207a · 桥接 " + wcaiBridgeAddress() + " · 登录 " + wcaiSafeLoginWxid());
+    log(pluginName + " v" + pluginVersion + " 已加载 · 构建 20261207b · 桥接 " + wcaiBridgeAddress() + " · 登录 " + wcaiSafeLoginWxid());
     if (!wcaiRepliesEnabled()) log("WeChatAI 当前为停用状态（/ai on 或在设置中开启）");
     // 所有脚本调用都集中到 worker 单线程（BeanShell 解释器锁不可重入跨线程，独立定时线程会阻塞 worker）
     wcaiWorkerThread = new Thread(new Runnable() {
@@ -384,7 +384,9 @@ void wcaiWorker(JSONObject job) {
         long voiceMs = job.optLong("voice_ms", 0L);
         String voiceAccount = job.optString("voice_account", "");
         String voiceHostId = job.optString("voice_host_id", "");
-        if ("voice".equals(msgType) && voiceHostId.length() > 0 && job.optLong("msg_id", 0L) > 0L
+        if ("voice".equals(msgType) && voiceHostId.length() == 0) {
+            wcaiTrace("[VOICE] worker 跳过：宿主标识缺失");
+        } else if ("voice".equals(msgType) && job.optLong("msg_id", 0L) > 0L
             && wcaiSameVoiceAccount(voiceAccount)) {
             String silkPath = wcaiResolveVoiceFile(job.optString("voice_bufid", ""), voiceHostId);
             if (silkPath.length() > 0) {

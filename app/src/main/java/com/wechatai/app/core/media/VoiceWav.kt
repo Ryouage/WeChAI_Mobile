@@ -228,7 +228,9 @@ object VoiceWav {
                 handlerThread?.quitSafely()
                 // 等待上限为 2 秒。若超时或被中断，仍尽力释放，未退出的回调可能与释放并发。
                 handlerThread?.join(2_000L)
-            } catch (_: Throwable) {}
+            } catch (t: Throwable) {
+                if (t is InterruptedException) Thread.currentThread().interrupt()
+            }
             try { codec?.stop() } catch (_: Throwable) {}
             try { codec?.release() } catch (_: Throwable) {}
             try { extractor.release() } catch (_: Throwable) {}

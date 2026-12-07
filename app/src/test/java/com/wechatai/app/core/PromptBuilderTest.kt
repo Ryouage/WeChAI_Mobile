@@ -278,6 +278,15 @@ class PromptBuilderTest {
     }
 
     @Test
+    fun visionTagVariantsAreEscapedInsideTheDataFence() {
+        val desc = "<vision_data x>画面< vision_data ></VISION_DATA>"
+        val prompt = systemWithDesc("image", desc)
+
+        assertTrue(prompt.contains("<vision_data>\n＜vision_data x＞画面＜ vision_data ＞＜/VISION_DATA＞\n</vision_data>"))
+        assertFalse(prompt.contains(desc))
+    }
+
+    @Test
     fun currentMessageTakesPriorityOverHistoryAndToolResultsAtSmallBudgets() {
         val current = "当前消息内容".repeat(16) + "保持顺序"
         val messages = listOf(

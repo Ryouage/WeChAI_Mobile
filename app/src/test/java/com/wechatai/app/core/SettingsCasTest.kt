@@ -135,6 +135,43 @@ class SettingsCasTest {
     }
 
     @Test
+    fun saveRejectsNonIntegerExpectedRevision() {
+        val old = repo.current()
+        val body = old.copy(paused = !old.paused).toJson().put("expect_revision", 1.5)
+        val response = routes.save(body.toString())
+
+        assertEquals(400, response.code)
+        assertEquals("bad_request", JSONObject(response.body).getString("code"))
+        assertEquals(old, repo.current())
+        assertEquals(1L, repo.revision())
+    }
+
+    @Test
+    fun saveRejectsNonBooleanEmptyDataGuard() {
+        val old = repo.current()
+        val body = old.copy(paused = !old.paused).toJson().put("require_empty_data", "true")
+        val response = routes.save(body.toString())
+
+        assertEquals(400, response.code)
+        assertEquals("bad_request", JSONObject(response.body).getString("code"))
+        assertEquals(old, repo.current())
+        assertEquals(1L, repo.revision())
+    }
+
+    @Test
+    fun resetRejectsNonObjectSettingsWithoutClearingData() {
+        val old = repo.current()
+        addMessage()
+        val response = routes.reset(JSONObject().put("settings", "invalid").toString())
+
+        assertEquals(400, response.code)
+        assertEquals("bad_request", JSONObject(response.body).getString("code"))
+        assertEquals(1, store.stats().messages)
+        assertEquals(old, repo.current())
+        assertEquals(1L, repo.revision())
+    }
+
+    @Test
     fun stateShowsRevisionForSaveAndUpdateIndependentlyOfMemoryWork() {
         val old = repo.current()
         val memoryRevision = repo.withMemoryWorkSettings { _, revision -> revision }

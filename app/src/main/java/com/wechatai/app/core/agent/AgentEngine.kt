@@ -244,7 +244,8 @@ class AgentEngine(
         }
         // 当前消息文本附带视觉识别结果，避免主模型把历史里的 [图片] 占位误当成「图没加载出来」
         val currentText = when {
-            !imageDescription.isNullOrBlank() -> event.text + "（图片内容：" + imageDescription.trim().take(800) + "）"
+            !imageDescription.isNullOrBlank() ->
+                event.text + "（图片内容：" + PromptBuilder.escapeVisionData(imageDescription.trim().take(800)) + "）"
             !voiceTranscript.isNullOrBlank() -> event.text + "\n[语音转写] " + org.json.JSONObject.quote(voiceTranscript.trim().take(800))
             else -> event.text
         }

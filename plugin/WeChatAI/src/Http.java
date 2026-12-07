@@ -89,6 +89,7 @@ String wcaiHttpRequest(String method, String path, String body, int timeoutMs) {
 }
 
 void wcaiHttpWrite(SocketChannel channel, ByteBuffer bytes, long deadline) {
+    // 非阻塞分块写的真机回环行为待验证（harness 夹具为最坏情形），见 docs/06 §18.27。
     int end = bytes.limit();
     while (bytes.position() < end) {
         if (deadline - System.nanoTime() <= 0L) throw new SocketTimeoutException();
