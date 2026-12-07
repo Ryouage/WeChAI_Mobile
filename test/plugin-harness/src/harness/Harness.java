@@ -574,10 +574,7 @@ public class Harness {
 
         // 精确命中文件与另一账号的更新语音同时存在。
         String bufid = "abcdef1234567890abcdef1234567890";
-        String hash = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("MD5")
-            .digest(bufid.getBytes(StandardCharsets.UTF_8)));
-        String relativeVoicePath = "voice2/" + hash.substring(0, 2) + "/" + hash.substring(2, 4)
-            + "/msg_" + bufid + ".amr";
+        String relativeVoicePath = voiceFixturePath(bufid);
         Path exact = mmAcct.toPath().resolve(relativeVoicePath);
         Files.createDirectories(exact.getParent());
         byte[] silkBytes = new byte[64];
@@ -593,15 +590,23 @@ public class Harness {
         Path otherUserVoice = mainMmRoot.resolve(mockMmRoot.toPath().relativize(exact));
         Files.createDirectories(otherUserVoice.getParent());
         Files.write(otherUserVoice, otherBytes);
-        String resolveBufid = "wcaiResolveVoiceFile(\"" + bufid + "\", \"\");";
-        check("当前账号无法确认时不定位语音", "".equals(interp.eval(resolveBufid)));
+        String otherBufid = "0123456789abcdef0123456789abcdef";
+        Path exactB = mmAcct.toPath().resolve(voiceFixturePath(otherBufid));
+        Files.createDirectories(exactB.getParent());
+        Files.write(exactB, otherBytes);
+        String hostIdA = "msg_" + bufid + ".amr";
+        String hostIdB = "msg_" + otherBufid;
+        String resolveHostVoice = "wcaiResolveVoiceFile(\"" + bufid + "\", \"" + hostIdA + "\");";
+        check("当前账号无法确认时不定位语音", "".equals(interp.eval(resolveHostVoice)));
         interp.set("testVoiceAccount", null);
         interp.eval("java.io.File wcaiVoiceAccountRoot(java.io.File root) { return testVoiceAccount; }");
         interp.set("testVoiceAccount", otherAccount.toFile().getCanonicalFile());
-        check("即使文件唯一，也拒绝其它账号的语音", "".equals(interp.eval(resolveBufid)));
+        check("即使文件唯一，也拒绝其它账号的语音", "".equals(interp.eval(resolveHostVoice)));
         interp.set("testVoiceAccount", mmAcct.getCanonicalFile());
         check("语音精确路径归属分身 Context", exact.toFile().getCanonicalPath().equals(
-            interp.eval(resolveBufid)));
+            interp.eval(resolveHostVoice)));
+        check("定位器拒绝空宿主标识和有效 XML bufid", "".equals(interp.eval(
+            "wcaiResolveVoiceFile(\"" + bufid + "\", \"\");")));
         int callsBeforeVoice = host.silkToMp3Calls;
         int logsBeforeVoice = host.logs.size();
 
@@ -609,6 +614,7 @@ public class Harness {
         String voiceXml = "<msg><voicemsg endflag=\"1\" length=\"1024\" voicelength=\"3200\" bufid=\"" + bufid + "\" fromusername=\"wxid_friend\" /></msg>";
         MockMsg voiceMsg = new MockMsg(++msgIdSeq, "wxid_friend", "wxid_friend", false, voiceXml, System.currentTimeMillis());
         voiceMsg.msgType = "voice";
+        voiceMsg.imgPath = hostIdA;
         deliver(voiceMsg);
         boolean voiceReplied = waitUntil(() -> host.sent.size() >= 1, 8000);
         check("语音消息触发回复", voiceReplied);
@@ -631,17 +637,17 @@ public class Harness {
         }
 
         host.sent.clear();
-        MockMsg hostVoice = new MockMsg(++msgIdSeq, "wxid_friend", "wxid_friend", false, "1024", System.currentTimeMillis());
+        MockMsg hostVoice = new MockMsg(++msgIdSeq, "wxid_friend2", "wxid_friend2", false, "1024", System.currentTimeMillis());
         hostVoice.msgType = "voice";
-        hostVoice.imgPath = "msg_" + bufid;
+        hostVoice.imgPath = hostIdB;
         deliver(hostVoice);
         boolean hostVoiceReplied = waitUntil(() -> host.sent.size() >= 1, 8000);
         check("真机语音格式无 XML 仍触发回复", hostVoiceReplied);
         if (hostVoiceReplied && !realMode) {
             JSONObject vm = new JSONObject(host.lastEventBody).getJSONObject("message");
             byte[] decoded = java.util.Base64.getDecoder().decode(vm.optString("voice_b64", ""));
-            check("语音 getImgPath 精确命中原消息文件", decoded.length >= 2
-                && Arrays.equals(silkBytes, Arrays.copyOfRange(decoded, 2, decoded.length)));
+            check("第二会话语音 getImgPath 精确命中原消息文件", decoded.length >= 2
+                && Arrays.equals(otherBytes, Arrays.copyOfRange(decoded, 2, decoded.length)));
         }
         check("宿主标识与 XML bufid 冲突时拒绝语音", "".equals(interp.eval(
             "wcaiResolveVoiceFile(\"" + bufid + "\", \"msg_other_voice\");")));
@@ -655,7 +661,7 @@ public class Harness {
         host.loginWxidAfterVoiceConversion = "wxid_other_account";
         MockMsg switchedVoice = new MockMsg(++msgIdSeq, "wxid_friend", "wxid_friend", false, "1024", System.currentTimeMillis());
         switchedVoice.msgType = "voice";
-        switchedVoice.imgPath = hostVoice.imgPath;
+        switchedVoice.imgPath = hostIdA;
         try {
             deliver(switchedVoice);
             boolean switchReplied = waitUntil(() -> host.sent.size() >= 1, 8000);
@@ -669,17 +675,22 @@ public class Harness {
             host.loginWxid = loginBeforeConversion;
         }
 
-        // 缺少精确文件、无 XML、账号间重复 bufid：都保留占位，且不打开其它文件。
+        // 同账号双会话交错，宿主标识缺失或与 XML 冲突时保留占位。
+        // 文件缺失、无任何标识和账号间路径重复也都回落。
         Path ambiguous = otherAccount.resolve(relativeVoicePath);
         String[] missContents = {
+            voiceXml,
+            "<msg><voicemsg voicelength=\"2400\" bufid=\"" + otherBufid + "\" /></msg>",
             "<msg><voicemsg voicelength=\"1600\" bufid=\"ffffffffffffffffffffffffffffffff\" /></msg>",
             "1024",
             voiceXml
         };
-        String[] cases = { "精确文件缺失", "无语音 XML", "账号间 bufid 重复" };
-        long[] durations = { 1600L, 0L, 3200L };
+        String[] missHostIds = { "", hostIdA, "msg_ffffffffffffffffffffffffffffffff", "", hostIdA };
+        String[] cases = { "第二会话 XML 引用第一会话文件且缺宿主标识", "第一会话宿主标识与第二会话 bufid 冲突",
+            "精确文件缺失", "无语音 XML 和宿主标识", "账号间 bufid 重复" };
+        long[] durations = { 3200L, 2400L, 1600L, 0L, 3200L };
         for (int i = 0; i < missContents.length; i++) {
-            if (i == 2) {
+            if (i == missContents.length - 1) {
                 Files.createDirectories(ambiguous.getParent());
                 Files.write(ambiguous, otherBytes);
             }
@@ -688,8 +699,9 @@ public class Harness {
             String talker = i == 0 ? "wxid_friend2" : "wxid_friend";
             MockMsg miss = new MockMsg(++msgIdSeq, talker, talker, false, missContents[i], System.currentTimeMillis());
             miss.msgType = "voice";
+            miss.imgPath = missHostIds[i];
             deliver(miss);
-            boolean repliedToMiss = waitUntil(() -> host.sent.size() >= 1, 8000);
+            boolean repliedToMiss = waitUntil(() -> sentTo(talker) == 1, 8000);
             check(cases[i] + "仍触发回复", repliedToMiss);
             if (repliedToMiss && !realMode) {
                 JSONObject vm = new JSONObject(host.lastEventBody).getJSONObject("message");
@@ -728,7 +740,7 @@ public class Harness {
             int beforeOversizeVoice = host.silkToMp3Calls;
             host.sent.clear();
             MockMsg oversizedMsg = mediaMsg("wxid_voice_limit", "wxid_voice_limit", false, false, "voice", false);
-            oversizedMsg.imgPath = hostVoice.imgPath;
+            oversizedMsg.imgPath = hostIdA;
             deliver(oversizedMsg);
             check("转码附件超限时，实际 POST 仍带有语音占位",
                 waitUntil(() -> sentTo("wxid_voice_limit") == 1, 8000)
@@ -788,6 +800,7 @@ public class Harness {
         if (!realMode) {
             checkQuietHoursDuringReplies();
             checkSlowResponseDeadline(port);
+            checkStalledRequestDeadline(port);
             host.sent.clear();
             int beforeQueue = host.eventCount;
             CountDownLatch releaseQueue = new CountDownLatch(1);
@@ -1017,6 +1030,55 @@ public class Harness {
                 interp.set("wcaiBridgePort", bridgePort);
             }
         }
+    }
+
+    static void checkStalledRequestDeadline(int bridgePort) throws Exception {
+        CountDownLatch accepted = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        try (ServerSocket listener = new ServerSocket()) {
+            listener.setReceiveBufferSize(1024);
+            listener.bind(new java.net.InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
+            listener.setSoTimeout(5000);
+            Thread server = new Thread(() -> {
+                try (Socket socket = listener.accept()) {
+                    socket.setReceiveBufferSize(1024);
+                    accepted.countDown();
+                    // 不读取任何数据，也不响应。兜底释放旧客户端的阻塞写。
+                    release.await(6, TimeUnit.SECONDS);
+                } catch (IOException ignored) {
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }, "stalled-request-test");
+            server.setDaemon(true);
+            server.start();
+            try {
+                interp.set("wcaiBridgePort", listener.getLocalPort());
+                interp.set("testStalledBody", "A".repeat(2 * 1024 * 1024));
+                long start = System.nanoTime();
+                Object result = interp.eval("wcaiHttpRequest(\"POST\", \"/v1/event\", testStalledBody, 1500);");
+                long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+                check("对端停止读取时 2 MiB POST 按总期限退出（" + elapsedMs + " ms）",
+                    accepted.getCount() == 0 && server.isAlive() && result == null
+                        && "SocketTimeoutException".equals(interp.get("wcaiHttpLastError"))
+                        && elapsedMs >= 1200 && elapsedMs <= 4500);
+            } finally {
+                interp.set("wcaiBridgePort", bridgePort);
+                interp.unset("testStalledBody");
+                release.countDown();
+                listener.close();
+                server.join(1000);
+            }
+        }
+        String talker = "wxid_post_timeout_next";
+        deliver(msg(talker, talker, false, false, "请求超时后的文本", false));
+        check("请求写入超时后 worker 仍能处理文本", waitUntil(() -> sentTo(talker) == 1, 8000));
+    }
+
+    static String voiceFixturePath(String id) throws Exception {
+        String hash = HexFormat.of().formatHex(java.security.MessageDigest.getInstance("MD5")
+            .digest(id.getBytes(StandardCharsets.UTF_8)));
+        return "voice2/" + hash.substring(0, 2) + "/" + hash.substring(2, 4) + "/msg_" + id + ".amr";
     }
 
     static MockMsg msg(String talker, String sender, boolean send, boolean group, String content, boolean atMe) {

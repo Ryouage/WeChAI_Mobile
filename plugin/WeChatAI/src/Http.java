@@ -1,7 +1,8 @@
-// WeChatAI 插件 HTTP 客户端（原生 Socket，纯文本读写，规避 BeanShell 的 byte[] 兼容问题）
+// WeChatAI 插件 HTTP 客户端（SocketChannel 限时写入，Socket 分块读取）
 import java.net.*;
 import java.io.*;
-import java.util.*;
+import java.nio.ByteBuffer;
+import java.nio.channels.SocketChannel;
 
 String wcaiHttpLastError = "";
 
@@ -14,10 +15,11 @@ String wcaiHttpPost(String path, String body, int timeoutMs) {
 }
 
 String wcaiHttpRequest(String method, String path, String body, int timeoutMs) {
+    long deadline = System.nanoTime() + ((long) timeoutMs) * 1000000L;
     wcaiTrace("http " + method + " " + path + " timeout=" + timeoutMs);
-    Socket socket = null;
+    SocketChannel channel = null;
     String result = null;
-    wcaiHttpLastError = "";
+    String error = "";
     String bodyText = (body == null) ? "" : body;
     byte[] bodyBytes = bodyText.getBytes(java.nio.charset.StandardCharsets.UTF_8);
     if (bodyBytes.length > 2097152) {
@@ -25,8 +27,13 @@ String wcaiHttpRequest(String method, String path, String body, int timeoutMs) {
         return null;
     }
     try {
-        socket = new Socket();
-        socket.connect(new InetSocketAddress(wcaiBridgeHost, wcaiBridgePort), 5000);
+        InetSocketAddress address = new InetSocketAddress(wcaiBridgeHost, wcaiBridgePort);
+        channel = SocketChannel.open();
+        Socket socket = channel.socket();
+        socket.setSendBufferSize(16384);
+        long connectRemaining = deadline - System.nanoTime();
+        if (connectRemaining <= 0L) throw new SocketTimeoutException();
+        socket.connect(address, (int) Math.min(5000L, Math.max(1L, connectRemaining / 1000000L)));
         String req = method + " " + path + " HTTP/1.1\r\n"
             + "Host: " + wcaiBridgeHost + ":" + wcaiBridgePort + "\r\n"
             + "Content-Type: application/json; charset=utf-8\r\n"
@@ -34,13 +41,12 @@ String wcaiHttpRequest(String method, String path, String body, int timeoutMs) {
             + (wcaiBridgeToken != null && wcaiBridgeToken.length() > 0 ? ("X-WCAI-Token: " + wcaiBridgeToken + "\r\n") : "")
             + "Content-Length: " + bodyBytes.length + "\r\n"
             + "Connection: close\r\n\r\n";
-        OutputStream os = socket.getOutputStream();
-        os.write(req.getBytes("UTF-8"));
-        if (bodyBytes.length > 0) os.write(bodyBytes);
-        os.flush();
-        long deadline = System.nanoTime() + ((long) timeoutMs) * 1000000L;
+        channel.configureBlocking(false);
+        wcaiHttpWrite(channel, ByteBuffer.wrap(req.getBytes("UTF-8")), deadline);
+        wcaiHttpWrite(channel, ByteBuffer.wrap(bodyBytes), deadline);
+        channel.configureBlocking(true);
         // 分块读取字节后一次性按 UTF-8 解码（仅用局部 byte[]，不作脚本方法参数）：
-        // 不能用逐字符解释执行——响带媒体 base64 时会极慢甚至卡住 worker。
+        // 不能用逐字符解释执行——响应带媒体 base64 时会极慢甚至卡住 worker。
         java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
         byte[] readBuf = new byte[16384];
         int totalRead = 0;
@@ -65,21 +71,34 @@ String wcaiHttpRequest(String method, String path, String body, int timeoutMs) {
         int code = wcaiParseStatusCode(header);
         wcaiTrace("http response " + path + " code=" + code + " len=" + text.length());
         if (code < 200 || code >= 300) {
-            wcaiHttpLastError = "HTTP " + code;
+            error = "HTTP " + code;
             log("WeChatAI bridge HTTP " + code);
-        } else {
-            wcaiHttpLastError = "";
         }
         result = text;
     } catch (Throwable t) {
-        wcaiHttpLastError = t.getClass().getSimpleName();
-        wcaiTrace("http exception " + path + " " + wcaiHttpLastError);
-        log("WeChatAI bridge exception: " + wcaiHttpLastError);
+        error = t.getClass().getSimpleName();
+        if (t instanceof InterruptedException) Thread.currentThread().interrupt();
+        wcaiTrace("http exception " + path + " " + error);
+        log("WeChatAI bridge exception: " + error);
         result = null;
     } finally {
-        try { if (socket != null) socket.close(); } catch (Throwable t2) {}
+        try { if (channel != null) channel.close(); } catch (Throwable t2) {}
     }
+    wcaiHttpLastError = error;
     return result;
+}
+
+void wcaiHttpWrite(SocketChannel channel, ByteBuffer bytes, long deadline) {
+    int end = bytes.limit();
+    while (bytes.position() < end) {
+        if (deadline - System.nanoTime() <= 0L) throw new SocketTimeoutException();
+        bytes.limit(Math.min(end, bytes.position() + 4096));
+        if (channel.write(bytes) == 0) {
+            long remaining = deadline - System.nanoTime();
+            if (remaining <= 0L) throw new SocketTimeoutException();
+            Thread.sleep(Math.min(5L, Math.max(1L, remaining / 1000000L)));
+        }
+    }
 }
 
 int wcaiParseStatusCode(String header) {

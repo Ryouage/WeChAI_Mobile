@@ -23,7 +23,7 @@ void wcaiInitRuntime() {
 void wcaiOnLoad() {
     wcaiLoadConfig();
     wcaiInitRuntime();
-    log(pluginName + " v" + pluginVersion + " 已加载 · 构建 20261206a · 桥接 " + wcaiBridgeAddress() + " · 登录 " + wcaiSafeLoginWxid());
+    log(pluginName + " v" + pluginVersion + " 已加载 · 构建 20261207a · 桥接 " + wcaiBridgeAddress() + " · 登录 " + wcaiSafeLoginWxid());
     if (!wcaiRepliesEnabled()) log("WeChatAI 当前为停用状态（/ai on 或在设置中开启）");
     // 所有脚本调用都集中到 worker 单线程（BeanShell 解释器锁不可重入跨线程，独立定时线程会阻塞 worker）
     wcaiWorkerThread = new Thread(new Runnable() {
@@ -285,7 +285,7 @@ void wcaiOnHandleMsg(Object m) {
             wcaiTrace("[EMOJI] rawLen=" + emojiRaw.length() + " md5Len=" + imageMd5.length() + " urlLen=" + imageUrl.length());
         }
         // WA 在真实语音消息上通过 getImgPath() 提供 voice2 文件标识。
-        // 兼容同时提供 bufid 和时长的 XML 宿主，文件归属由 worker 核对。
+        // XML 提供时长和可选的 bufid 一致性校验。
         String voiceBufid = "";
         String voiceHostId = "";
         String voiceAccount = "";
@@ -303,7 +303,7 @@ void wcaiOnHandleMsg(Object m) {
             String vl = voice == null ? "" : voice.getAttribute("voicelength");
             try { if (vl != null && vl.length() > 0) voiceMs = Long.parseLong(vl); } catch (Throwable t) {}
             wcaiTrace("[VOICE] rawLen=" + voiceRaw.length() + " bufidLen=" + voiceBufid.length()
-                + " imgPathLen=" + voiceHostId.length());
+                + " imgPathLen=" + voiceHostId.length() + " hostIdMissing=" + (voiceHostId.length() == 0));
         }
         JSONObject job = new JSONObject();
         job.put("kind", "event");
@@ -316,8 +316,10 @@ void wcaiOnHandleMsg(Object m) {
         if (imageUrl.length() > 0) job.put("image_url", imageUrl);
         if (imageKey.length() > 0) job.put("image_key", imageKey);
         if (imageLocalPath.length() > 0) job.put("image_local_path", imageLocalPath);
-        if (voiceBufid.length() > 0) job.put("voice_bufid", voiceBufid);
-        if (voiceHostId.length() > 0) job.put("voice_host_id", voiceHostId);
+        if (voiceHostId.length() > 0) {
+            job.put("voice_host_id", voiceHostId);
+            if (voiceBufid.length() > 0) job.put("voice_bufid", voiceBufid);
+        }
         if (voiceAccount.length() > 0) job.put("voice_account", voiceAccount);
         if (voiceMs > 0) job.put("voice_ms", voiceMs);
         job.put("is_group", isGroup);
@@ -381,10 +383,10 @@ void wcaiWorker(JSONObject job) {
         String voiceB64 = "";
         long voiceMs = job.optLong("voice_ms", 0L);
         String voiceAccount = job.optString("voice_account", "");
-        if ("voice".equals(msgType) && job.optLong("msg_id", 0L) > 0L
+        String voiceHostId = job.optString("voice_host_id", "");
+        if ("voice".equals(msgType) && voiceHostId.length() > 0 && job.optLong("msg_id", 0L) > 0L
             && wcaiSameVoiceAccount(voiceAccount)) {
-            String silkPath = wcaiResolveVoiceFile(job.optString("voice_bufid", ""),
-                job.optString("voice_host_id", ""));
+            String silkPath = wcaiResolveVoiceFile(job.optString("voice_bufid", ""), voiceHostId);
             if (silkPath.length() > 0) {
                 voiceB64 = wcaiConvertVoiceToMp3Base64(silkPath);
                 if (!wcaiSameVoiceAccount(voiceAccount)) {
@@ -547,13 +549,11 @@ boolean wcaiSameVoiceAccount(String queuedAccount) {
 
 /** 精确推导的文件需在整个宿主用户内唯一，且属于当前打开的微信账号。 */
 String wcaiResolveVoiceFile(String bufid, String hostId) {
+    if (hostId == null || hostId.length() == 0) return "";
     try {
-        String id = bufid;
-        if (hostId.length() > 0) {
-            id = hostId.endsWith(".amr") ? hostId.substring(0, hostId.length() - 4) : hostId;
-            if (id.startsWith("msg_")) id = id.substring(4);
-            if (bufid.length() > 0 && !id.equals(bufid)) return "";
-        }
+        String id = hostId.endsWith(".amr") ? hostId.substring(0, hostId.length() - 4) : hostId;
+        if (id.startsWith("msg_")) id = id.substring(4);
+        if (bufid.length() > 0 && !id.equals(bufid)) return "";
         if (!id.matches("[A-Za-z0-9_-]{4,128}")) return "";
         String h = wcaiMd5Hex(id);
         if (h.length() < 4) return "";
