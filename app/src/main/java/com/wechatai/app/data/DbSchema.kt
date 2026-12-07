@@ -32,6 +32,17 @@ object DbSchema {
     /** v1（C4.2 之前）messages 建表语句：只有 9 列，用于模拟旧库 */
     const val MESSAGES_V1 = "CREATE TABLE messages (_id INTEGER PRIMARY KEY AUTOINCREMENT, msg_id INTEGER, talker TEXT NOT NULL, sender TEXT, sender_name TEXT, is_self INTEGER, text TEXT, create_time INTEGER, event_id TEXT)"
 
+    const val CONTACTS = "CREATE TABLE IF NOT EXISTS contacts (wxid TEXT PRIMARY KEY, nickname TEXT NOT NULL DEFAULT '', remark TEXT NOT NULL DEFAULT '', synced_at INTEGER NOT NULL, owner_wxid TEXT NOT NULL DEFAULT '')"
+    const val DELETE_STALE_CONTACTS = "DELETE FROM contacts WHERE owner_wxid <> ? OR ? = 1"
+    const val DELETE_DIRECTORY_CONTACT = "DELETE FROM contacts WHERE wxid = ?"
+    const val UPSERT_CONTACT = "INSERT OR REPLACE INTO contacts (wxid, nickname, remark, synced_at, owner_wxid) VALUES (?, ?, ?, ?, ?)"
+    const val COUNT_DIRECTORY_CONTACTS = "SELECT COUNT(*) FROM contacts"
+    const val COUNT_CONTACT_UNION = "SELECT COUNT(*) FROM (SELECT contact_id FROM attitudes UNION SELECT wxid FROM contacts)"
+
+    val CLEAR_ALL_TABLES: List<String> = listOf(
+        "messages", "memories", "summaries", "persona", "evolutions", "attitudes", "contacts", "tool_audit", "kv",
+    )
+
     /** v1 的 messages 列（顺序与 MESSAGES_V1 一致） */
     val MESSAGES_V1_COLUMNS: List<String> = listOf(
         "_id", "msg_id", "talker", "sender", "sender_name", "is_self", "text", "create_time", "event_id",
@@ -40,7 +51,7 @@ object DbSchema {
     /** v2 的 messages 列（顺序与 MESSAGES_V2 一致） */
     val MESSAGES_V2_COLUMNS: List<String> = MESSAGES_V1_COLUMNS + listOf("msg_type", "media_path", "media_md5")
 
-    /** 全部建表/建索引语句（onCreate 执行；v1 → v2 之外的表结构没有变化） */
+    /** 全部建表/建索引语句（onCreate 执行）。 */
     val CREATE_ALL: List<String> = listOf(
         MESSAGES_V2,
         "CREATE INDEX idx_messages_talker ON messages(talker, create_time)",
@@ -51,6 +62,7 @@ object DbSchema {
         "CREATE TABLE evolutions (_id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT, version INTEGER, before_text TEXT, after_text TEXT, reason TEXT, created_at INTEGER)",
         "CREATE INDEX idx_evolutions_target ON evolutions(target, created_at)",
         "CREATE TABLE attitudes (contact_id TEXT PRIMARY KEY, display_name TEXT, affinity REAL, trust REAL, familiarity REAL, patience REAL, stance TEXT, narrative TEXT, interaction_count INTEGER, updated_at INTEGER)",
+        CONTACTS,
         "CREATE TABLE tool_audit (_id INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT, tool TEXT, args TEXT, result_summary TEXT, ok INTEGER, duration_ms INTEGER, created_at INTEGER)",
         "CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT)",
     )

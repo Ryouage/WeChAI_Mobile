@@ -20,6 +20,11 @@ String wcaiHttpRequest(String method, String path, String body, int timeoutMs) {
     SocketChannel channel = null;
     String result = null;
     String error = "";
+    String bridgeHost = wcaiBridgeHost;
+    if ("/v1/contacts".equals(path) && !"127.0.0.1".equals(bridgeHost)) {
+        wcaiHttpLastError = "loopback_required";
+        return null;
+    }
     String bodyText = (body == null) ? "" : body;
     byte[] bodyBytes = bodyText.getBytes(java.nio.charset.StandardCharsets.UTF_8);
     if (bodyBytes.length > 2097152) {
@@ -27,7 +32,7 @@ String wcaiHttpRequest(String method, String path, String body, int timeoutMs) {
         return null;
     }
     try {
-        InetSocketAddress address = new InetSocketAddress(wcaiBridgeHost, wcaiBridgePort);
+        InetSocketAddress address = new InetSocketAddress(bridgeHost, wcaiBridgePort);
         channel = SocketChannel.open();
         Socket socket = channel.socket();
         socket.setSendBufferSize(16384);
@@ -35,7 +40,7 @@ String wcaiHttpRequest(String method, String path, String body, int timeoutMs) {
         if (connectRemaining <= 0L) throw new SocketTimeoutException();
         socket.connect(address, (int) Math.min(5000L, Math.max(1L, connectRemaining / 1000000L)));
         String req = method + " " + path + " HTTP/1.1\r\n"
-            + "Host: " + wcaiBridgeHost + ":" + wcaiBridgePort + "\r\n"
+            + "Host: " + bridgeHost + ":" + wcaiBridgePort + "\r\n"
             + "Content-Type: application/json; charset=utf-8\r\n"
             + "Accept: application/json\r\n"
             + (wcaiBridgeToken != null && wcaiBridgeToken.length() > 0 ? ("X-WCAI-Token: " + wcaiBridgeToken + "\r\n") : "")
@@ -72,14 +77,14 @@ String wcaiHttpRequest(String method, String path, String body, int timeoutMs) {
         wcaiTrace("http response " + path + " code=" + code + " len=" + text.length());
         if (code < 200 || code >= 300) {
             error = "HTTP " + code;
-            log("WeChatAI bridge HTTP " + code);
+            if (!"/v1/contacts".equals(path)) log("WeChatAI bridge HTTP " + code);
         }
         result = text;
     } catch (Throwable t) {
         error = t.getClass().getSimpleName();
         if (t instanceof InterruptedException) Thread.currentThread().interrupt();
         wcaiTrace("http exception " + path + " " + error);
-        log("WeChatAI bridge exception: " + error);
+        if (!"/v1/contacts".equals(path)) log("WeChatAI bridge exception: " + error);
         result = null;
     } finally {
         try { if (channel != null) channel.close(); } catch (Throwable t2) {}

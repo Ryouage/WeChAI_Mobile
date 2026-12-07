@@ -27,6 +27,7 @@ public class MockHost {
     };
     public final List<MockMsg> history = Collections.synchronizedList(new ArrayList<>());
     public final List<MockFriend> friends = new ArrayList<>();
+    public final List<JSONObject> contactsPosts = Collections.synchronizedList(new ArrayList<>());
     public final List<MockGroup> groups = new ArrayList<>();
     public final List<String> logs = Collections.synchronizedList(new ArrayList<>());
     public final List<String> notifications = Collections.synchronizedList(new ArrayList<>());
@@ -47,6 +48,13 @@ public class MockHost {
     public volatile String lastEventBody = "";
     public volatile String loginWxid = "wxid_self";
     public volatile String loginWxidAfterVoiceConversion;
+    public volatile String loginWxidAfterFriendList;
+    public volatile String loginWxidAfterContactsPost;
+    public volatile int contactsStatus = 200;
+    public volatile int contactsFailureOffset = -1;
+    public volatile Long contactsGeneration = 3_000_000_001L;
+    public volatile boolean friendListUnavailable = false;
+    public volatile int friendListReads = 0;
     public volatile String hostVer = "8.0.71";
     public volatile String triggerMode = "all";
     public volatile String groupTriggerMode = "at_me";
@@ -83,6 +91,7 @@ public class MockHost {
         server.createContext("/v1/plugin/config", this::handleConfig);
         server.createContext("/v1/event", this::handleEvent);
         server.createContext("/v1/heartbeat", this::handleHeartbeat);
+        server.createContext("/v1/contacts", this::handleContacts);
         server.setExecutor(Executors.newFixedThreadPool(2));
         server.start();
     }
@@ -117,6 +126,8 @@ public class MockHost {
         cfg.put("max_reply_parts", maxParts);
         cfg.put("typing_hint", false);
         cfg.put("owner_wxid", loginWxid);
+        cfg.put("wcai_contacts_sync_enabled", false);
+        cfg.put("wcai_contacts_synced_at", Long.MAX_VALUE);
         respond(ex, 200, new JSONObject().put("ok", true).put("config", cfg));
     }
 
@@ -222,6 +233,28 @@ public class MockHost {
         respond(ex, 200, new JSONObject().put("ok", true).put("server_time", System.currentTimeMillis()));
     }
 
+    private void handleContacts(HttpExchange ex) throws IOException {
+        JSONObject body = new JSONObject(readBody(ex));
+        contactsPosts.add(body);
+        if (loginWxidAfterContactsPost != null) loginWxid = loginWxidAfterContactsPost;
+        int offset = body.getInt("offset");
+        int status = contactsFailureOffset < 0 || offset == contactsFailureOffset ? contactsStatus : 200;
+        if (status != 200) {
+            JSONObject error = new JSONObject().put("ok", false);
+            if (status == 409) error.put("error", "stale_generation");
+            else if (status == 401) error.put("code", "unauthorized");
+            else if (status == 404) error.put("code", "not_found");
+            else error.put("code", "internal_error");
+            respond(ex, status, error);
+            return;
+        }
+        int accepted = body.getJSONArray("contacts").length();
+        JSONObject reply = new JSONObject().put("ok", true).put("accepted", accepted)
+                .put("total_stored", offset + accepted);
+        if (offset == 0 && contactsGeneration != null) reply.put("generation", contactsGeneration);
+        respond(ex, 200, reply);
+    }
+
     private String readBody(HttpExchange ex) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (InputStream in = ex.getRequestBody()) {
@@ -307,7 +340,11 @@ public class MockHost {
         return out;
     }
 
-    public List<MockFriend> getFriendList() { return friends; }
+    public List<MockFriend> getFriendList() {
+        friendListReads++;
+        if (loginWxidAfterFriendList != null) loginWxid = loginWxidAfterFriendList;
+        return friendListUnavailable ? null : friends;
+    }
     public List<MockGroup> getGroupList() { return groups; }
 
     public String getFriendRemark(String wxid) {

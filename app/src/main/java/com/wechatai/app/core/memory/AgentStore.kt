@@ -2,6 +2,8 @@ package com.wechatai.app.core.memory
 
 import com.wechatai.app.core.model.ContactAttitude
 import com.wechatai.app.core.model.ContactSummary
+import com.wechatai.app.core.model.ContactsBatch
+import com.wechatai.app.core.model.DirectoryContact
 import com.wechatai.app.core.model.EvolutionRecord
 import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.core.model.PersonaState
@@ -59,6 +61,10 @@ interface AgentStore {
     fun getAttitude(contactId: String): ContactAttitude?
     fun saveAttitude(a: ContactAttitude)
     fun listAttitudes(): List<ContactAttitude>
+
+    fun listContacts(): List<DirectoryContact>
+    /** Applies one directory batch and returns the resulting directory size. */
+    fun upsertContacts(batch: ContactsBatch, syncedAt: Long): Int
 
     // 工具审计
     fun auditTool(t: ToolAudit)

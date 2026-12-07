@@ -7,6 +7,10 @@ boolean wcaiWakeEnabled = true;
 boolean wcaiSelfTestSend = false;
 boolean wcaiTraceEnabled = false;
 long wcaiLastHeartbeatAt = 0L;
+String wcaiContactsSyncedOwner = "";
+long wcaiContactsBackoffUntil = 0L;
+int wcaiContactsBackoffStep = 0;
+long[] wcaiContactsBackoffDelays = new long[] {3600000L, 21600000L, 86400000L};
 long wcaiLastBridgeOkAt = 0L;
 Thread wcaiWakeThread = null;
 HashMap wcaiGroupNameCache = new HashMap();
@@ -174,6 +178,127 @@ void wcaiSendHeartbeat() {
 
 String wcaiSafeLoginWxid() {
     try { return getLoginWxid(); } catch (Throwable t) { return ""; }
+}
+
+void wcaiSyncContacts() {
+    wcaiSyncContactsAt(System.currentTimeMillis());
+}
+
+void wcaiSyncContactsAt(long now) {
+    if (!wcaiContactsSyncEnabled || !wcaiRepliesEnabled() || !"127.0.0.1".equals(wcaiBridgeHost)) return;
+    if (now < wcaiContactsBackoffUntil) return;
+    String owner = wcaiSafeLoginWxid();
+    if (owner == null || owner.trim().length() == 0) return;
+    if (owner.equals(wcaiContactsSyncedOwner) && now >= wcaiContactsSyncedAt
+        && now - wcaiContactsSyncedAt < 86400000L) return;
+
+    long start = System.nanoTime();
+    ArrayList contacts = new ArrayList();
+    int batches = 0;
+    int succeeded = 0;
+    String failure = "";
+    try {
+        List friends = getFriendList();
+        if (friends == null) {
+            failure = "friend_list_unavailable";
+            return;
+        }
+        for (int i = 0; i < friends.size(); i++) {
+            try {
+                Object friend = friends.get(i);
+                String wxid = friend.getWxid();
+                if (wxid == null || !wcaiIsDirectoryFriend(wxid.trim(), owner)) continue;
+                wxid = wxid.trim();
+                String nickname = friend.getNickname();
+                String remark = friend.getRemark();
+                if (nickname == null || nickname.trim().length() == 0) nickname = "";
+                if (remark == null || remark.trim().length() == 0) remark = "";
+                if (nickname.length() == 0 && remark.length() == 0) {
+                    String fallback = wcaiDisplayName(wxid, null);
+                    if (fallback != null && fallback.trim().length() > 0 && !wxid.equals(fallback)) nickname = fallback;
+                }
+                JSONObject contact = new JSONObject();
+                contact.put("wxid", wcaiClipContactField(wxid, 128));
+                contact.put("nickname", wcaiClipContactField(nickname, 256));
+                contact.put("remark", wcaiClipContactField(remark, 256));
+                contacts.add(contact);
+            } catch (Throwable t) {
+                // 单项读取失败时继续处理其余好友。
+            }
+        }
+
+        int total = contacts.size();
+        batches = Math.max(1, (total + 199) / 200);
+        Object generation = null;
+        for (int batch = 0; batch < batches; batch++) {
+            int offset = batch * 200;
+            JSONArray rows = new JSONArray();
+            for (int i = offset; i < Math.min(offset + 200, total); i++) rows.put(contacts.get(i));
+            JSONObject body = new JSONObject();
+            body.put("protocol", 1);
+            body.put("login_wxid", wcaiClipContactField(owner, 128));
+            body.put("plugin_version", pluginVersion);
+            body.put("complete", true);
+            body.put("offset", offset);
+            body.put("total", total);
+            body.put("contacts", rows);
+            if (offset > 0 && generation != null) body.put("sync_generation", generation);
+            if (!owner.equals(wcaiSafeLoginWxid())) {
+                failure = "account_changed";
+                return;
+            }
+            if (!wcaiContactsSyncEnabled || !wcaiRepliesEnabled() || wcaiWorkerStop) {
+                failure = "disabled";
+                return;
+            }
+            String response = wcaiHttpPost("/v1/contacts", body.toString(), 8000);
+            if (!owner.equals(wcaiSafeLoginWxid())) {
+                failure = "account_changed";
+                return;
+            }
+            if (wcaiHttpLastError.length() > 0) {
+                failure = "HTTP 409".equals(wcaiHttpLastError) ? "stale_generation" : wcaiHttpLastError;
+                if ("HTTP 404".equals(failure) || "HTTP 401".equals(failure)) {
+                    wcaiContactsBackoffUntil = now + wcaiContactsBackoffDelays[wcaiContactsBackoffStep];
+                    wcaiContactsBackoffStep = Math.min(wcaiContactsBackoffStep + 1, wcaiContactsBackoffDelays.length - 1);
+                }
+                return;
+            }
+            JSONObject reply = response == null ? null : new JSONObject(response);
+            if (reply == null || !reply.optBoolean("ok", false)) {
+                failure = "bad_response";
+                return;
+            }
+            if (offset == 0) {
+                Object value = reply.opt("generation");
+                if (value instanceof Integer || value instanceof Long) generation = value;
+            }
+            succeeded++;
+        }
+        putLong("wcai_contacts_synced_at", now);
+        wcaiContactsSyncedAt = now;
+        wcaiContactsSyncedOwner = owner;
+        wcaiContactsBackoffUntil = 0L;
+        wcaiContactsBackoffStep = 0;
+    } catch (Throwable t) {
+        failure = t.getClass().getSimpleName();
+    } finally {
+        if (failure.length() > 0) log("WARN 联系人同步失败: " + failure);
+        log("联系人同步: n=" + contacts.size() + " batches=" + batches + " ok=" + succeeded
+            + " cost=" + ((System.nanoTime() - start) / 1000000L));
+    }
+}
+
+boolean wcaiIsDirectoryFriend(String wxid, String owner) {
+    return wxid.length() > 0 && !wxid.equals(owner) && !wxid.endsWith("@chatroom") && !wxid.startsWith("gh_")
+        && !wcaiCsvContains("filehelper,weixin,medianote,floatbottle,fmessage,tmessage,qmessage,newsapp", wxid);
+}
+
+String wcaiClipContactField(String value, int limit) {
+    if (value.length() <= limit) return value;
+    int end = limit;
+    if (Character.isHighSurrogate(value.charAt(limit - 1)) && Character.isLowSurrogate(value.charAt(limit))) end--;
+    return value.substring(0, end);
 }
 
 String wcaiDisplayName(String wxid, String talker) {

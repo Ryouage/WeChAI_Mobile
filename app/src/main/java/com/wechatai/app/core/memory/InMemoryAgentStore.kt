@@ -2,6 +2,8 @@ package com.wechatai.app.core.memory
 
 import com.wechatai.app.core.model.ContactAttitude
 import com.wechatai.app.core.model.ContactSummary
+import com.wechatai.app.core.model.ContactsBatch
+import com.wechatai.app.core.model.DirectoryContact
 import com.wechatai.app.core.model.EvolutionRecord
 import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.core.model.PersonaState
@@ -15,6 +17,8 @@ class InMemoryAgentStore : AgentStore {
     private val memories = ArrayList<MemoryItem>()
     private val summaries = LinkedHashMap<String, ContactSummary>()
     private val attitudes = LinkedHashMap<String, ContactAttitude>()
+    private val contacts = LinkedHashMap<String, DirectoryContact>()
+    private var contactsOwner = ""
     private val evolutions = ArrayList<EvolutionRecord>()
     private val audits = ArrayList<ToolAudit>()
     private val metas = LinkedHashMap<String, String>()
@@ -130,6 +134,17 @@ class InMemoryAgentStore : AgentStore {
 
     override fun listAttitudes(): List<ContactAttitude> = attitudes.values.toList()
 
+    override fun listContacts(): List<DirectoryContact> = synchronized(contacts) {
+        contacts.values.sortedBy { it.wxid }
+    }
+
+    override fun upsertContacts(batch: ContactsBatch, syncedAt: Long): Int = synchronized(contacts) {
+        if (contactsOwner != batch.ownerWxid || batch.startsSnapshot) contacts.clear()
+        contactsOwner = batch.ownerWxid
+        for (contact in batch.contacts) contacts[contact.wxid] = contact
+        contacts.size
+    }
+
     override fun auditTool(t: ToolAudit) {
         audits.add(t)
     }
@@ -152,7 +167,7 @@ class InMemoryAgentStore : AgentStore {
     override fun stats(): StoreStats = StoreStats(
         messages = messages.size,
         memories = memories.size,
-        contacts = attitudes.size,
+        contacts = synchronized(contacts) { (attitudes.keys + contacts.keys).size },
         personaVersion = persona.version,
         lastEventAt = messages.maxOfOrNull { it.createTime } ?: 0L,
     )
@@ -162,7 +177,23 @@ class InMemoryAgentStore : AgentStore {
         synchronized(memories) { memories.removeAll { it.contactId == contactId } }
         summaries.remove(contactId)
         attitudes.remove(contactId)
+        synchronized(contacts) { contacts.remove(contactId) }
         metas.keys.removeAll { KvRetention.isContactKey(it, contactId) }
+    }
+
+    fun clearAll() {
+        synchronized(messages) { messages.clear() }
+        synchronized(memories) { memories.clear() }
+        summaries.clear()
+        attitudes.clear()
+        synchronized(contacts) {
+            contacts.clear()
+            contactsOwner = ""
+        }
+        evolutions.clear()
+        audits.clear()
+        metas.clear()
+        persona = PersonaState()
     }
 
     /** P1-4b：内存实现同样按「value < cutoff 的 seen_event_* 可删」语义清理 */

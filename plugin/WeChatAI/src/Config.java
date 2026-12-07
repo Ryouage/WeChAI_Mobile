@@ -25,6 +25,8 @@ String wcaiMutedTalkers = "";
 boolean wcaiSyncFromApp = true;
 boolean wcaiGroupAtReply = true;
 long wcaiLastSyncAt = 0L;
+boolean wcaiContactsSyncEnabled = true;
+long wcaiContactsSyncedAt = 0L;
 
 boolean wcaiRepliesEnabled() {
     return (wcaiReplyState.get() & 1L) == 0L;
@@ -65,6 +67,8 @@ void wcaiLoadConfig() {
     wcaiTraceEnabled = getBoolean("wcai_trace_enabled", false);
     wcaiGroupAtReply = getBoolean("wcai_group_at_reply", true);
     wcaiLastSyncAt = getLong("wcai_last_sync_at", 0L);
+    wcaiContactsSyncEnabled = getBoolean("wcai_contacts_sync_enabled", true);
+    wcaiContactsSyncedAt = getLong("wcai_contacts_synced_at", 0L);
 }
 
 void wcaiSaveConfig() {
@@ -94,6 +98,7 @@ void wcaiSaveConfig() {
     putBoolean("wcai_trace_enabled", wcaiTraceEnabled);
     putBoolean("wcai_group_at_reply", wcaiGroupAtReply);
     putLong("wcai_last_sync_at", wcaiLastSyncAt);
+    putBoolean("wcai_contacts_sync_enabled", wcaiContactsSyncEnabled);
 }
 
 String wcaiBridgeAddress() {

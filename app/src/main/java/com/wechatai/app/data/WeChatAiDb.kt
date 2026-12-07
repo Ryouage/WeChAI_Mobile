@@ -10,6 +10,8 @@ import com.wechatai.app.core.memory.KvRetention
 import com.wechatai.app.core.memory.StoreStats
 import com.wechatai.app.core.model.ContactAttitude
 import com.wechatai.app.core.model.ContactSummary
+import com.wechatai.app.core.model.ContactsBatch
+import com.wechatai.app.core.model.DirectoryContact
 import com.wechatai.app.core.model.EvolutionRecord
 import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.core.model.PersonaState
@@ -34,8 +36,8 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // C4.2（DB v2）：messages 增加媒体列；旧数据 msg_type 默认 'text'、media_* 为 NULL。
-        // 只做 ALTER TABLE ADD COLUMN（不重建表、不丢旧数据）；SQL 清单在 DbMigrations 中，便于单测校验。
+        // v1 → v2 仅用 ALTER TABLE ADD COLUMN 增加 messages 媒体列，旧数据的 msg_type 默认为 'text'，media_* 为 NULL。
+        // v2 → v3 仅用 CREATE TABLE 新增 contacts 表。两步均不重建表、不丢旧数据，SQL 清单在 DbMigrations 中。
         for (sql in DbMigrations.sqlFor(oldVersion, newVersion)) {
             db.execSQL(sql)
         }
@@ -43,6 +45,7 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
 
     override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         // C4.2：v2 只新增列，旧版 App 按显式列名读写（多余列有默认值/NULL），可安全降级共存；
+        // v3 仅新增 contacts 表，旧版忽略。
         // 保留数据、不做破坏性回退。若未来出现删列/改语义的迁移，需改为显式提示或清空策略。
     }
 
@@ -448,9 +451,11 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
         writableDatabase.insertWithOnConflict("attitudes", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
-    override fun listAttitudes(): List<ContactAttitude> {
+    override fun listAttitudes(): List<ContactAttitude> = listAttitudes(limit = 300)
+
+    fun listAttitudes(limit: Int): List<ContactAttitude> {
         val out = ArrayList<ContactAttitude>()
-        readableDatabase.rawQuery("SELECT * FROM attitudes ORDER BY updated_at DESC LIMIT 300", null).use { c ->
+        readableDatabase.rawQuery("SELECT * FROM attitudes ORDER BY updated_at DESC LIMIT ?", arrayOf(limit.toString())).use { c ->
             while (c.moveToNext()) {
                 out.add(
                     ContactAttitude(
@@ -469,6 +474,15 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
             }
         }
         return out
+    }
+
+    override fun listContacts(): List<DirectoryContact> =
+        readableDatabase.rawQuery("SELECT wxid, nickname, remark FROM contacts ORDER BY wxid", null).use { c ->
+            buildList { while (c.moveToNext()) add(DirectoryContact(c.getString(0), c.getString(1), c.getString(2))) }
+        }
+
+    override fun upsertContacts(batch: ContactsBatch, syncedAt: Long): Int = inTransaction { db ->
+        ContactsSql.applyBatch(batch, syncedAt, db::execSQL) { sql -> countRows(db, sql) }
     }
 
     // ---------- 工具审计 ----------
@@ -534,17 +548,18 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
         writableDatabase.delete("kv", "key=?", arrayOf(key))
     }
 
+    private fun countRows(db: SQLiteDatabase, sql: String): Int =
+        db.rawQuery(sql, null).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+
+    fun directoryContactCount(): Int = countRows(readableDatabase, DbSchema.COUNT_DIRECTORY_CONTACTS)
+
     override fun stats(): StoreStats {
-        fun count(table: String): Int {
-            readableDatabase.rawQuery("SELECT COUNT(*) FROM " + table, null).use { c ->
-                return if (c.moveToFirst()) c.getInt(0) else 0
-            }
-        }
+        val db = readableDatabase
         val day = SimpleDateFormat("yyyyMMdd", Locale.CHINA).format(Date())
         return StoreStats(
-            messages = count("messages"),
-            memories = count("memories"),
-            contacts = count("attitudes"),
+            messages = countRows(db, "SELECT COUNT(*) FROM messages"),
+            memories = countRows(db, "SELECT COUNT(*) FROM memories"),
+            contacts = countRows(db, DbSchema.COUNT_CONTACT_UNION),
             personaVersion = getPersona().version,
             repliesToday = meta("replies_" + day)?.toIntOrNull() ?: 0,
             lastEventAt = meta("last_event_at")?.toLongOrNull() ?: 0L,
@@ -556,6 +571,7 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
         db.delete("memories", "contact_id=?", arrayOf(contactId))
         db.delete("summaries", "contact_id=?", arrayOf(contactId))
         db.delete("attitudes", "contact_id=?", arrayOf(contactId))
+        db.execSQL(DbSchema.DELETE_DIRECTORY_CONTACT, arrayOf(contactId))
         db.delete("evolutions", "target=?", arrayOf("attitude:" + contactId))
         for (key in KvRetention.contactKeys(contactId)) {
             db.delete("kv", "key=?", arrayOf(key))
@@ -596,7 +612,7 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
     }
 
     fun clearAll() = inTransaction { db ->
-        listOf("messages", "memories", "summaries", "persona", "evolutions", "attitudes", "tool_audit", "kv").forEach {
+        DbSchema.CLEAR_ALL_TABLES.forEach {
             db.delete(it, null, null)
         }
     }

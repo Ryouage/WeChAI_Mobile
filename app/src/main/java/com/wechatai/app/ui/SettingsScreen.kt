@@ -210,7 +210,7 @@ fun SettingsScreen(
                     AlertDialog(
                         onDismissRequest = { confirmClear = false },
                         title = { Text("确认清空全部数据？") },
-                        text = { Text("将删除所有消息、记忆、摘要、人格与关系状态，且不可恢复。建议先备份。") },
+                        text = { Text("将删除所有消息、记忆、摘要、人格与关系状态，且不可恢复。建议先备份。通讯录条目会在插件下次同步时重新出现。") },
                         confirmButton = {
                             TextButton(onClick = { confirmClear = false; vm.clearAllData() }) {
                                 Text("确认清空", color = WcaiRed)

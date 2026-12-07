@@ -32,8 +32,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wechatai.app.core.memory.MemoryPolicy
-import com.wechatai.app.core.model.ContactAttitude
+import com.wechatai.app.core.model.ContactListEntry
 import com.wechatai.app.core.model.MemoryItem
+import com.wechatai.app.core.model.contactDisplayName
 import com.wechatai.app.ui.components.AppTextField
 import com.wechatai.app.ui.components.EmptyHint
 import com.wechatai.app.ui.components.KeyValueRow
@@ -50,7 +51,7 @@ import com.wechatai.app.ui.theme.WcaiText
 fun MemoryScreen(vm: MainViewModel, onOpenContact: (String) -> Unit) {
     val memories by vm.memories.collectAsStateWithLifecycle()
     val summaries by vm.summaries.collectAsStateWithLifecycle()
-    val attitudes by vm.attitudes.collectAsStateWithLifecycle()
+    val contacts by vm.contacts.collectAsStateWithLifecycle()
     var view by remember { mutableStateOf("memories") }
     var filter by remember { mutableStateOf("all") }
     var query by remember { mutableStateOf("") }
@@ -124,11 +125,13 @@ fun MemoryScreen(vm: MainViewModel, onOpenContact: (String) -> Unit) {
                 }
             }
             "contacts" -> {
-                if (attitudes.isEmpty()) {
+                if (contacts.isEmpty()) {
                     EmptyHint("还没有联系人档案。收到消息并完成巩固后会自动生成。")
                 } else {
                     LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(attitudes) { a -> AttitudeRow(a, vm) { onOpenContact(a.contactId) } }
+                        items(contacts, key = { it.contactId }) { contact ->
+                            ContactRow(contact, vm) { onOpenContact(contact.contactId) }
+                        }
                     }
                 }
             }
@@ -157,20 +160,25 @@ private fun MemoryRow(m: MemoryItem, onDelete: () -> Unit) {
 }
 
 @Composable
-private fun AttitudeRow(a: ContactAttitude, vm: MainViewModel, onClick: () -> Unit) {
+private fun ContactRow(contact: ContactListEntry, vm: MainViewModel, onClick: () -> Unit) {
     SectionCard {
         Row(Modifier.fillMaxWidth().clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(a.displayName.ifBlank { a.contactId }, style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
-                Text(
-                    "亲近 " + pct(a.affinity) + " · 信任 " + pct(a.trust) + " · 熟悉 " + pct(a.familiarity),
-                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
-                    color = WcaiMuted,
-                )
-                if (a.stance.isNotBlank()) Text("立场：" + a.stance, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = WcaiAmber)
-                if (a.narrative.isNotBlank()) Text(a.narrative, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, maxLines = 2, color = WcaiMuted)
+                Text(contact.displayName, style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
+                if (contact.fromDirectory) {
+                    Text("通讯录", style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = WcaiMuted)
+                }
+                contact.attitude?.let { a ->
+                    Text(
+                        "亲近 " + pct(a.affinity) + " · 信任 " + pct(a.trust) + " · 熟悉 " + pct(a.familiarity),
+                        style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
+                        color = WcaiMuted,
+                    )
+                    if (a.stance.isNotBlank()) Text("立场：" + a.stance, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = WcaiAmber)
+                    if (a.narrative.isNotBlank()) Text(a.narrative, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, maxLines = 2, color = WcaiMuted)
+                }
                 // P2-4：一眼看出该会话是否关闭了记忆写入
-                if (vm.memoryStateOf(a.contactId) == MemoryPolicy.STATE_OFF) {
+                if (vm.memoryStateOf(contact.contactId) == MemoryPolicy.STATE_OFF) {
                     Text("记忆已关闭", style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = WcaiRed)
                 }
             }
@@ -184,6 +192,7 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
     var confirmClear by remember { mutableStateOf(false) }
     androidx.compose.runtime.LaunchedEffect(talker) { vm.loadContactDetail(talker) }
     val detail by vm.contactDetail.collectAsStateWithLifecycle()
+    val contacts by vm.contacts.collectAsStateWithLifecycle()
     val d = detail
     if (d == null || d.talker != talker) {
         EmptyHint("加载中…")
@@ -192,7 +201,9 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
     LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             SectionCard("关系状态") {
-                KeyValueRow("联系人", d.attitude?.displayName?.ifBlank { talker } ?: talker)
+                val displayName = contacts.firstOrNull { it.contactId == talker }?.displayName
+                    ?: contactDisplayName(talker, d.attitude, null)
+                KeyValueRow("联系人", displayName)
                 KeyValueRow("wxid", talker)
                 val a = d.attitude
                 if (a != null) {
@@ -206,6 +217,8 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
                         Spacer(Modifier.height(6.dp))
                         Text(a.narrative, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium)
                     }
+                } else {
+                    Text("暂无关系档案", style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = WcaiMuted)
                 }
             }
         }
@@ -306,7 +319,7 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
                 androidx.compose.material3.AlertDialog(
                     onDismissRequest = { confirmClear = false },
                     title = { Text("确认清空？") },
-                    text = { Text("将删除该联系人的消息、记忆、摘要、态度与演化记录。") },
+                    text = { Text("将删除该联系人的消息、记忆、摘要、态度、演化记录及通讯录条目（若来自通讯录，下次同步会重新出现）。") },
                     confirmButton = { TextButton(onClick = { confirmClear = false; vm.clearContact(talker) }) { Text("清空", color = WcaiRed) } },
                     dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } },
                 )

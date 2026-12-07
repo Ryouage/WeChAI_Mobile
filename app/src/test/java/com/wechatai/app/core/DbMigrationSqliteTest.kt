@@ -70,7 +70,7 @@ class DbMigrationSqliteTest {
     /** 模拟 SQLiteOpenHelper.onUpgrade：按顺序执行 DbMigrations.sqlFor(1, 2) */
     private fun upgradeV1ToV2(conn: java.sql.Connection) {
         for (sql in DbMigrations.sqlFor(1, 2)) exec(conn, sql)
-        exec(conn, "PRAGMA user_version = " + DbMigrations.VERSION)
+        exec(conn, "PRAGMA user_version = 2")
     }
 
     @Test
@@ -273,23 +273,52 @@ class DbMigrationSqliteTest {
     }
 
     @Test
-    fun freshV2DatabaseMatchesMigratedSchema() {
-        // 新建库（onCreate 走的 DbSchema.CREATE_ALL）与「v1 迁移上来的库」结构必须完全一致
+    fun freshV3DatabaseMatchesMigratedSchema() {
+        // 新建库与迁移库使用同一份通讯录建表 SQL。
         val fresh = openMemoryDb()
         val migrated = openMemoryDb()
         try {
             for (sql in DbSchema.CREATE_ALL) exec(fresh, sql)
             exec(fresh, "PRAGMA user_version = " + DbMigrations.VERSION)
             createV1Database(migrated)
-            upgradeV1ToV2(migrated)
+            for (sql in DbMigrations.sqlFor(1, 3)) exec(migrated, sql)
+            exec(migrated, "PRAGMA user_version = 3")
 
             assertEquals("messages 列完全一致", tableColumns(fresh, "messages"), tableColumns(migrated, "messages"))
             assertEquals("kv 列一致", tableColumns(fresh, "kv"), tableColumns(migrated, "kv"))
+            assertEquals(tableColumns(fresh, "contacts"), tableColumns(migrated, "contacts"))
             assertEquals("版本号一致", userVersion(fresh), userVersion(migrated))
             assertEquals(DbMigrations.VERSION, userVersion(fresh))
         } finally {
             fresh.close()
             migrated.close()
+        }
+    }
+
+    @Test
+    fun v2ToV3AddsOnlyContactsAndCanBeReappliedWithoutDataLoss() {
+        openMemoryDb().use { conn ->
+            for (sql in DbSchema.CREATE_ALL.filterNot { it == DbSchema.CONTACTS }) exec(conn, sql)
+            exec(conn, "INSERT INTO messages(talker,text,msg_type) VALUES ('old','history','image')")
+            exec(conn, "INSERT INTO attitudes(contact_id,display_name) VALUES ('old','profile')")
+            exec(conn, "INSERT INTO kv(key,value) VALUES ('old_key','old_value')")
+            val migration = DbMigrations.sqlFor(2, 3)
+            assertEquals(listOf(DbSchema.CONTACTS), migration)
+            for (sql in migration) exec(conn, sql)
+            assertEquals(listOf("wxid", "nickname", "remark", "synced_at", "owner_wxid"), tableColumns(conn, "contacts"))
+            exec(conn, "INSERT INTO contacts(wxid,synced_at) VALUES ('friend',123)")
+            for (sql in migration) exec(conn, sql)
+            conn.createStatement().use { st ->
+                st.executeQuery(
+                    "SELECT text, msg_type, display_name, value, nickname, remark, synced_at, owner_wxid " +
+                        "FROM messages, attitudes, kv, contacts",
+                ).use { row ->
+                    assertTrue(row.next())
+                    assertEquals(listOf("history", "image", "profile", "old_value", "", "", "123", ""),
+                        (1..8).map { row.getString(it) })
+                    assertFalse(row.next())
+                }
+            }
         }
     }
 

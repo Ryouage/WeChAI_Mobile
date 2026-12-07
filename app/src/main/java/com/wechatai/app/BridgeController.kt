@@ -3,41 +3,59 @@ package com.wechatai.app
 import com.wechatai.app.BuildConfig
 import com.wechatai.app.core.bridge.BridgeJson
 import com.wechatai.app.core.bridge.BridgeAuth
+import com.wechatai.app.core.bridge.ContactsSyncRoute
 import com.wechatai.app.core.bridge.EventGate
 import com.wechatai.app.core.bridge.HttpRequest
 import com.wechatai.app.core.bridge.HttpResponseData
 import com.wechatai.app.core.bridge.HttpRouter
 import com.wechatai.app.core.config.AppSettings
+import com.wechatai.app.core.config.BridgeConfig
 import com.wechatai.app.core.config.PluginTriggerConfig
 import com.wechatai.app.core.config.SettingsRedaction
 import com.wechatai.app.core.util.Json
 import com.wechatai.app.core.llm.RequestBudget
+import com.wechatai.app.core.model.ContactsBatch
+import com.wechatai.app.core.model.StoredContactsBatch
 import com.wechatai.app.data.SettingsRepository
 import java.net.SocketTimeoutException
 import org.json.JSONObject
 import java.net.URLDecoder
 
 /** 桥接路由：鉴权、限频、事件处理、状态查询 */
-class BridgeController(private val container: AppContainer) : HttpRouter {
-    private val debugSettings = DebugSettingsRoutes(
-        container.settings, container::debugDataIsEmpty, container::withDebugDataWrite,
-        container::resetAllData, { container.restartBridge() },
+class BridgeController internal constructor(
+    private val appContainer: () -> AppContainer,
+    private val bridgeConfig: () -> BridgeConfig,
+    allowContactsBatch: () -> Boolean,
+    storeContactsBatch: (ContactsBatch) -> StoredContactsBatch?,
+) : HttpRouter {
+    constructor(container: AppContainer) : this(
+        { container },
+        { container.settings.current().bridge },
+        { container.allowRate(ContactsSyncRoute.PATH, ContactsSyncRoute.BATCHES_PER_MINUTE) },
+        container::storeContactsBatch,
     )
 
-    override fun preflight(request: HttpRequest): HttpResponseData? {
-        if (!BridgeAuth.visible(request.path, BuildConfig.DEBUG)) {
-            return json(404, BridgeJson.errorResponse("not_found", "未知接口"))
-        }
-        if (!BridgeAuth.accepts(container.settings.current().bridge, request, BuildConfig.DEBUG)) {
-            return json(401, BridgeJson.errorResponse("unauthorized", "令牌无效"))
-        }
-        return null
+    private val container get() = appContainer()
+    private val contactsSync = ContactsSyncRoute(
+        authorize = ::preflight,
+        allowBatch = allowContactsBatch,
+        storeBatch = storeContactsBatch,
+    )
+    private val debugSettings by lazy {
+        DebugSettingsRoutes(
+            container.settings, container::debugDataIsEmpty, container::withDebugDataWrite,
+            container::resetAllData, { container.restartBridge() },
+        )
     }
+
+    override fun preflight(request: HttpRequest): HttpResponseData? =
+        BridgeAuth.preflight(bridgeConfig(), request, BuildConfig.DEBUG)
 
     override fun isMediaEvent(request: HttpRequest): Boolean =
         Json.obj(request.body)?.optJSONObject("message")?.optString("msg_type")?.trim()?.lowercase() in MEDIA_TYPES
 
     override fun handle(request: HttpRequest): HttpResponseData {
+        if (ContactsSyncRoute.matches(request)) return contactsSync.handle(request)
         preflight(request)?.let { return it }
         return when {
             request.method == "GET" && request.path == "/v1/ping" -> json(200, ping())
@@ -251,7 +269,7 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
         }
         val stats = container.db.stats()
         val state = container.stateSnapshot()
-        return settingsState
+        return state.contactsSync.appendToDebugState(settingsState, container.db.directoryContactCount())
             .put("persona", JSONObject()
                 .put("version", persona.version)
                 .put("self_narrative", persona.selfNarrative)

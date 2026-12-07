@@ -18,11 +18,13 @@ import com.wechatai.app.core.memory.MemoryPolicy
 import com.wechatai.app.core.memory.StoreStats
 import com.wechatai.app.core.model.ChatEvent
 import com.wechatai.app.core.model.ContactAttitude
+import com.wechatai.app.core.model.ContactListEntry
 import com.wechatai.app.core.model.ContactSummary
 import com.wechatai.app.core.model.EvolutionRecord
 import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.core.model.PersonaState
 import com.wechatai.app.core.model.ToolAudit
+import com.wechatai.app.core.model.mergeContacts
 import com.wechatai.app.deploy.PluginDeployer
 import com.wechatai.app.service.AgentService
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +33,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -72,8 +76,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val memories: StateFlow<List<MemoryItem>> = _memories.asStateFlow()
     private val _summaries = MutableStateFlow<List<ContactSummary>>(emptyList())
     val summaries: StateFlow<List<ContactSummary>> = _summaries.asStateFlow()
-    private val _attitudes = MutableStateFlow<List<ContactAttitude>>(emptyList())
-    val attitudes: StateFlow<List<ContactAttitude>> = _attitudes.asStateFlow()
+    private val _contacts = MutableStateFlow<List<ContactListEntry>>(emptyList())
+    val contacts: StateFlow<List<ContactListEntry>> = _contacts.asStateFlow()
+    private val contactsRefreshLock = Mutex()
     private val _audit = MutableStateFlow<List<ToolAudit>>(emptyList())
     val audit: StateFlow<List<ToolAudit>> = _audit.asStateFlow()
     private val _evolutions = MutableStateFlow<List<EvolutionRecord>>(emptyList())
@@ -105,11 +110,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun refresh() {
         viewModelScope.launch(Dispatchers.IO) {
             val db = container.db
-            _stats.value = db.stats()
+            contactsRefreshLock.withLock {
+                val directory = db.listContacts()
+                // 保留旧插件下的档案列表上限，通讯录可用时展示完整并集。
+                val attitudes = if (directory.isEmpty()) db.listAttitudes() else db.listAttitudes(limit = -1)
+                _contacts.value = mergeContacts(attitudes, directory)
+                _stats.value = db.stats()
+            }
             _persona.value = db.getPersona()
             _memories.value = db.allMemories(300)
             _summaries.value = db.listSummaries()
-            _attitudes.value = db.listAttitudes()
             _audit.value = db.listToolAudit(200)
             _evolutions.value = db.listEvolutions("persona", 50)
             _logs.value = container.logs().map { it.line() }.reversed()

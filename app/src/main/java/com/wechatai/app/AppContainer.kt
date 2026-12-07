@@ -26,6 +26,8 @@ import com.wechatai.app.core.memory.AgentStore
 import com.wechatai.app.core.memory.KvRetention
 import com.wechatai.app.core.memory.MemoryPolicy
 import com.wechatai.app.core.model.ChatEvent
+import com.wechatai.app.core.model.ContactsBatch
+import com.wechatai.app.core.model.StoredContactsBatch
 import com.wechatai.app.data.WeChatAiDb
 import com.wechatai.app.data.SettingsRepository
 import kotlinx.coroutines.CoroutineScope
@@ -81,6 +83,7 @@ data class EngineState(
     val visionCompletionTokens: Long = 0L,
     val lastVisionAt: Long = 0L,
     val lastVisionLatencyMs: Long = 0L,
+    val contactsSync: ContactsSyncState = ContactsSyncState(),
 )
 
 /** 应用级依赖容器：数据库、设置、引擎、桥接服务、日志 */
@@ -178,6 +181,7 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
     private val logLock = Any()
     private val contactLocks = Array(128) { Any() }
     private val dataLock = ReentrantReadWriteLock(true)
+    private val contactsSync = ContactsSync(db, db::clearAll, { sync -> updateState { it.copy(contactsSync = sync) } })
     private val rateLimiter = RateLimiter()
 
     private var http: LocalHttpServer? = null
@@ -234,6 +238,10 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
         synchronized(contactLocks[Math.floorMod(talker.hashCode(), contactLocks.size)], work)
     }
 
+    internal fun storeContactsBatch(batch: ContactsBatch): StoredContactsBatch? = dataLock.read {
+        contactsSync.storeBatch(batch)
+    }
+
     internal fun <T> withDebugDataWrite(work: () -> T): T = dataLock.write {
         // Same lock order as contact work and memory commits before taking the settings monitor.
         synchronized(memoryWorkLock, work)
@@ -243,7 +251,8 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
         // Check the same tables as stats(), whose persona lookup may initialize a row.
         return db.readableDatabase.rawQuery(
             "SELECT NOT EXISTS(SELECT 1 FROM messages) AND " +
-                "NOT EXISTS(SELECT 1 FROM memories) AND NOT EXISTS(SELECT 1 FROM attitudes)",
+                "NOT EXISTS(SELECT 1 FROM memories) AND NOT EXISTS(SELECT 1 FROM attitudes) AND " +
+                "NOT EXISTS(SELECT 1 FROM contacts)",
             null,
         ).use { cursor -> cursor.moveToFirst() && cursor.getInt(0) == 1 }
     }
@@ -494,7 +503,7 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
 
     fun clearContactData(talker: String) = withContact(talker) {
         synchronized(memoryWorkLock) {
-            db.clearContactData(talker)
+            contactsSync.clearContactData(talker)
             // 先作废在途作业：文件删除即使抛异常，也不得让已清空联系人的记忆写回。
             memoryJobs[talker]?.invalidated = true
             memoryJobs[null]?.invalidated = true
@@ -527,11 +536,13 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
 
     fun resetAllData() = dataLock.write {
         synchronized(memoryWorkLock) {
-            db.clearAll()
+            contactsSync.clearAll()
             memoryJobs.values.forEach { it.invalidated = true }
         }
         mediaCache.clearAll()
-        updateState { it.copy(lastMediaAt = 0L, lastMediaPath = "", lastMediaBytes = 0, lastMediaOk = false) }
+        updateState {
+            it.copy(lastMediaAt = 0L, lastMediaPath = "", lastMediaBytes = 0, lastMediaOk = false, contactsSync = ContactsSyncState())
+        }
         log("WARN", "全部记忆/人格数据已清空")
     }
 }

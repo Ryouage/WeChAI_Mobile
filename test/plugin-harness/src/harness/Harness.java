@@ -69,6 +69,8 @@ public class Harness {
         host.bridgePort = port;
         host.rateLimit = 100;
         host.init();
+        List<MockFriend> defaultFriends = List.copyOf(host.friends);
+        if (!realMode) seedContactDirectory();
         host.config.put("wcai_bridge_port", String.valueOf(port));
         host.config.put("wcai_bridge_token", token);
         if (!realMode) {
@@ -107,6 +109,7 @@ public class Harness {
         check("onLoad 自动同步配置", synced);
         boolean heartbeat = waitUntil(() -> host.logs.stream().anyMatch(l -> l.contains("心跳") || host.config.containsKey("wcai_last_sync_at")), 8000);
         check("onLoad 上报心跳/同步时间", heartbeat);
+        if (!realMode) checkContactSync(defaultFriends);
 
         // 2. 私聊消息触发回复
         host.sent.clear();
@@ -919,6 +922,255 @@ public class Harness {
         synchronized (host.sent) {
             return host.sent.stream().filter(sent -> talker.equals(sent.talker)).count();
         }
+    }
+
+    private static void seedContactDirectory() {
+        for (int i = 0; i < 201; i++) {
+            host.friends.add(new MockFriend("directory_" + i, "目录昵称" + i, "目录备注" + i));
+        }
+        host.friends.set(host.friends.size() - 1, new MockFriend("directory_200", "目录回退名") {
+            @Override public String getNickname() { return ""; }
+        });
+        host.friends.add(new MockFriend("broken_friend", "") {
+            @Override public String getNickname() { throw new IllegalStateException("getter privacy marker"); }
+        });
+        for (String id : List.of("", "fake@chatroom", "filehelper", "weixin", "gh_fixture", "newsapp")) {
+            host.friends.add(new MockFriend(id, "excluded"));
+        }
+        host.friends.add(new MockFriend(host.loginWxid, "excluded"));
+        host.friends.add(new MockFriend("nameless_friend", "") {
+            @Override public String getRemark() { return null; }
+        });
+    }
+
+    private static void checkContactSync(List<MockFriend> defaultFriends) throws Exception {
+        final long day = 86_400_000L;
+        final String syncedKey = "wcai_contacts_synced_at";
+        final String enabledKey = "wcai_contacts_sync_enabled";
+        final String owner = host.loginWxid;
+        boolean synced = waitUntil(() -> host.config.containsKey(syncedKey), 8000);
+        check("首次 worker 心跳同步并写入本地时间", synced);
+        List<JSONObject> posts = List.copyOf(host.contactsPosts);
+        check("204 个好友只发送两个通讯录批次", posts.size() == 2);
+        List<JSONObject> rows = new ArrayList<>();
+        for (JSONObject post : posts) {
+            JSONArray contacts = post.getJSONArray("contacts");
+            for (int i = 0; i < contacts.length(); i++) rows.add(contacts.getJSONObject(i));
+        }
+        check("通讯录 v1 请求含账号、版本及完整快照分批元数据", posts.size() == 2
+                && posts.stream().allMatch(p -> p.getInt("protocol") == 1 && p.getBoolean("complete")
+                    && owner.equals(p.getString("login_wxid")) && "1.4.7".equals(p.getString("plugin_version"))
+                    && p.getInt("total") == 204)
+                && posts.get(0).getInt("offset") == 0 && posts.get(0).getJSONArray("contacts").length() == 200
+                && posts.get(1).getInt("offset") == 200 && posts.get(1).getJSONArray("contacts").length() == 4);
+        check("首批接收 generation，后续批原样携带 64 位代次", posts.size() == 2
+                && !posts.get(0).has("sync_generation")
+                && posts.get(1).optLong("sync_generation", -1) == host.contactsGeneration);
+        check("单个好友 getter 抛异常时跳过并继续", rows.stream().noneMatch(r -> r.getString("wxid").equals("broken_friend"))
+                && rows.stream().anyMatch(r -> r.getString("wxid").equals("nameless_friend")));
+        check("空 ID、群聊、系统账号和公众号均过滤", rows.stream().noneMatch(r ->
+                Set.of("", "fake@chatroom", "filehelper", "weixin", "gh_fixture", "newsapp").contains(r.getString("wxid"))));
+        check("通讯录跳过当前登录账号本人", rows.stream().noneMatch(r -> owner.equals(r.getString("wxid"))));
+        check("通讯录读取昵称和备注，保留显示名回退和空串", rows.stream().anyMatch(r ->
+                "directory_0".equals(r.getString("wxid")) && "目录昵称0".equals(r.getString("nickname"))
+                    && "目录备注0".equals(r.getString("remark")))
+                && rows.stream().anyMatch(r -> "directory_200".equals(r.getString("wxid"))
+                    && "目录回退名".equals(r.getString("nickname")) && r.getString("remark").isEmpty())
+                && rows.stream().anyMatch(r -> "nameless_friend".equals(r.getString("wxid"))
+                    && r.getString("nickname").isEmpty() && r.getString("remark").isEmpty()));
+        check("通讯录日志仅含计数、耗时及分类", host.logs.stream().noneMatch(l ->
+                l.contains("目录昵称") || l.contains("目录备注") || l.contains("getter privacy marker"))
+                && waitUntil(() -> host.logs.stream().anyMatch(l -> l.startsWith("联系人同步: n=204 batches=2 ok=2 cost=")), 1000));
+        check("App 下发的同名字段不覆盖通讯录本地配置", "true".equals(host.config.get(enabledKey))
+                && synced && !String.valueOf(Long.MAX_VALUE).equals(host.config.get(syncedKey)));
+
+        long last = host.getLong(syncedKey, 1);
+        long due = last + day;
+        syncContactsAt(due - 1);
+        check("不足 24 小时不上传", host.contactsPosts.size() == 2);
+        try {
+            int reads = host.friendListReads;
+            interp.eval("wcaiSetRepliesEnabled(false);");
+            syncContactsAt(due);
+            check("停用时不读取或上传好友", host.friendListReads == reads && host.contactsPosts.size() == 2);
+            interp.eval("wcaiSetRepliesEnabled(true);");
+            host.loginWxid = "";
+            syncContactsAt(due);
+            check("登出时不读取或上传好友", host.friendListReads == reads && host.contactsPosts.size() == 2);
+            host.loginWxid = owner;
+            interp.eval("wcaiContactsSyncEnabled = false;");
+            syncContactsAt(due);
+            check("通讯录本地开关关闭时跳过读取", host.friendListReads == reads && host.contactsPosts.size() == 2);
+            interp.eval("wcaiContactsSyncEnabled = true;");
+
+            host.loginWxidAfterFriendList = "changed_while_reading";
+            syncContactsAt(due);
+            check("读取好友期间切换账号时整次丢弃", host.contactsPosts.size() == 2
+                    && host.getLong(syncedKey, 0) == last);
+            host.loginWxidAfterFriendList = null;
+            host.loginWxid = owner;
+
+            host.loginWxidAfterContactsPost = "changed_during_post";
+            syncContactsAt(due);
+            check("首批在途时切换账号则停止后续批次且不记成功", host.contactsPosts.size() == 3
+                    && host.getLong(syncedKey, 0) == last);
+            host.loginWxidAfterContactsPost = null;
+            host.loginWxid = owner;
+
+            host.contactsStatus = 404;
+            syncContactsAt(due);
+            check("旧 App 返回 404 时只尝试首批且不记成功", host.contactsPosts.size() == 4
+                    && host.getLong(syncedKey, 0) == last
+                    && host.logs.stream().anyMatch(l -> l.equals("WARN 联系人同步失败: HTTP 404")));
+            int readsAfter404 = host.friendListReads;
+            int logsAfter404 = host.logs.size();
+            syncContactsAt(due + 3_600_000L - 1);
+            check("404 后一小时内跳过读取、上传和日志", host.contactsPosts.size() == 4
+                    && host.friendListReads == readsAfter404 && host.logs.size() == logsAfter404
+                    && contactWarnings("HTTP 404") == 1);
+            host.sent.clear();
+            deliver(msg("wxid_friend", "wxid_friend", false, false, "旧 App 仍回复消息", false));
+            check("通讯录 404 后消息链路照常工作", waitUntil(() -> !host.sent.isEmpty(), 8000));
+            host.contactsStatus = 200;
+
+            host.friends.clear();
+            long retry = due + 3_600_000L;
+            syncContactsAt(retry);
+            check("超过 24 小时且 404 退避到期后重试并发送空快照", host.contactsPosts.size() == 5
+                    && host.contactsPosts.get(4).getBoolean("complete") && host.contactsPosts.get(4).getInt("offset") == 0
+                    && host.contactsPosts.get(4).getInt("total") == 0 && host.contactsPosts.get(4).getJSONArray("contacts").isEmpty()
+                    && host.getLong(syncedKey, 0) == retry);
+
+            checkContactsFailureBranches(retry + day, retry, syncedKey, enabledKey);
+        } finally {
+            host.loginWxidAfterFriendList = null;
+            host.loginWxidAfterContactsPost = null;
+            host.loginWxid = owner;
+            host.contactsStatus = 200;
+            host.contactsFailureOffset = -1;
+            host.friendListUnavailable = false;
+            host.friends.clear();
+            host.friends.addAll(defaultFriends);
+            interp.eval("wcaiContactsSyncEnabled = true; wcaiSetRepliesEnabled(true);");
+        }
+    }
+
+    private static void checkContactsFailureBranches(long due, long last, String syncedKey, String enabledKey) throws Exception {
+        final long day = 86_400_000L;
+        int postsBefore = host.contactsPosts.size();
+        int readsBefore = host.friendListReads;
+        try {
+            interp.set("wcaiBridgeHost", "localhost");
+            syncContactsAt(due);
+            Object response = interp.eval("wcaiHttpPost(\"/v1/contacts\", new JSONObject().put(\"offset\", 0)"
+                    + ".put(\"contacts\", new JSONArray()).toString(), 8000);");
+            check("非 127.0.0.1 主机拒绝上传并标记 loopback_required", response == null
+                    && "loopback_required".equals(interp.get("wcaiHttpLastError"))
+                    && host.contactsPosts.size() == postsBefore && host.friendListReads == readsBefore);
+        } finally {
+            interp.set("wcaiBridgeHost", "127.0.0.1");
+        }
+
+        int bridgePort = ((Number) interp.get("wcaiBridgePort")).intValue();
+        String exception = "IllegalArgumentException";
+        String genericLog = "WeChatAI bridge exception: " + exception;
+        int genericLogsBefore = Collections.frequency(host.logs, genericLog);
+        long warningsBeforeException = contactWarnings(exception);
+        try {
+            interp.set("wcaiBridgePort", -1);
+            syncContactsAt(due);
+            check("通讯录 HTTP 异常仅记一条 WARN", contactWarnings(exception) == warningsBeforeException + 1
+                    && Collections.frequency(host.logs, genericLog) == genericLogsBefore);
+        } finally {
+            interp.set("wcaiBridgePort", bridgePort);
+        }
+        readsBefore = host.friendListReads;
+
+        host.friendListUnavailable = true;
+        syncContactsAt(due);
+        check("好友列表返回 null 时停止并保留上次同步时间", host.contactsPosts.size() == postsBefore
+                && host.friendListReads == readsBefore + 1 && host.getLong(syncedKey, 0) == last
+                && contactWarnings("friend_list_unavailable") == 1);
+        host.friendListUnavailable = false;
+
+        try {
+            interp.eval("wcaiContactsSyncEnabled = false; wcaiSaveConfig(); wcaiContactsSyncEnabled = true; wcaiLoadConfig();");
+            readsBefore = host.friendListReads;
+            syncContactsAt(due);
+            check("保存并重载配置后通讯录开关仍关闭", "false".equals(host.config.get(enabledKey))
+                    && Boolean.FALSE.equals(interp.get("wcaiContactsSyncEnabled"))
+                    && host.contactsPosts.size() == postsBefore && host.friendListReads == readsBefore);
+        } finally {
+            interp.eval("wcaiContactsSyncEnabled = true; wcaiSaveConfig();");
+        }
+
+        for (int i = 0; i < 401; i++) host.friends.add(new MockFriend("batch_fixture_" + i, ""));
+        host.contactsFailureOffset = 200;
+        host.contactsStatus = 500;
+        syncContactsAt(due);
+        check("第二批返回 500 时停止第三批且不记成功", host.contactsPosts.size() == postsBefore + 2
+                && host.contactsPosts.get(postsBefore + 1).getInt("offset") == 200
+                && host.getLong(syncedKey, 0) == last && contactWarnings("HTTP 500") == 1);
+
+        postsBefore = host.contactsPosts.size();
+        host.contactsStatus = 409;
+        syncContactsAt(due);
+        check("第二批返回 409 时停止、仅记一条 stale_generation WARN 且不记成功", host.contactsPosts.size() == postsBefore + 2
+                && host.contactsPosts.get(postsBefore + 1).optLong("sync_generation", -1) == host.contactsGeneration
+                && host.getLong(syncedKey, 0) == last && contactWarnings("stale_generation") == 1);
+
+        postsBefore = host.contactsPosts.size();
+        Long defaultGeneration = host.contactsGeneration;
+        try {
+            host.contactsStatus = 200;
+            host.contactsGeneration = null;
+            syncContactsAt(due + 1);
+            check("409 后下一次心跳从首批重试并兼容无 generation 的 App", host.contactsPosts.size() == postsBefore + 3
+                    && host.contactsPosts.get(postsBefore).getInt("offset") == 0
+                    && !host.contactsPosts.get(postsBefore + 2).has("sync_generation")
+                    && host.getLong(syncedKey, 0) == due + 1);
+        } finally {
+            host.contactsGeneration = defaultGeneration;
+        }
+
+        host.friends.clear();
+        host.contactsFailureOffset = -1;
+        host.contactsStatus = 401;
+        long attemptAt = due + 1 + day;
+        boolean backoffSteps = true;
+        boolean silentSkips = true;
+        for (long delay : new long[]{3_600_000L, 21_600_000L, day, day}) {
+            postsBefore = host.contactsPosts.size();
+            long warningsBefore = contactWarnings("HTTP 401");
+            syncContactsAt(attemptAt);
+            backoffSteps &= host.contactsPosts.size() == postsBefore + 1
+                    && ((Number) interp.get("wcaiContactsBackoffUntil")).longValue() == attemptAt + delay
+                    && contactWarnings("HTTP 401") == warningsBefore + 1
+                    && host.getLong(syncedKey, 0) == due + 1;
+            readsBefore = host.friendListReads;
+            int logsBefore = host.logs.size();
+            syncContactsAt(attemptAt + delay - 1);
+            silentSkips &= host.contactsPosts.size() == postsBefore + 1
+                    && host.friendListReads == readsBefore && host.logs.size() == logsBefore;
+            attemptAt += delay;
+        }
+        check("401 退避按 1 小时、6 小时、24 小时递增并封顶", backoffSteps);
+        check("401 退避期间跳过读取、上传和日志", silentSkips);
+        host.contactsStatus = 200;
+        syncContactsAt(attemptAt);
+        check("通讯录整轮成功后清零退避计时和阶梯", host.getLong(syncedKey, 0) == attemptAt
+                && ((Number) interp.get("wcaiContactsBackoffUntil")).longValue() == 0L
+                && ((Number) interp.get("wcaiContactsBackoffStep")).intValue() == 0);
+    }
+
+    private static long contactWarnings(String failure) {
+        synchronized (host.logs) {
+            return Collections.frequency(host.logs, "WARN 联系人同步失败: " + failure);
+        }
+    }
+
+    private static void syncContactsAt(long now) throws Exception {
+        interp.eval("wcaiSyncContactsAt(" + now + "L);");
     }
 
     static void checkQuietHoursDuringReplies() throws Exception {

@@ -150,6 +150,8 @@ class KVRetentionTest {
         override fun getAttitude(contactId: String): ContactAttitude? = null
         override fun saveAttitude(a: ContactAttitude) {}
         override fun listAttitudes(): List<ContactAttitude> = emptyList()
+        override fun listContacts(): List<com.wechatai.app.core.model.DirectoryContact> = emptyList()
+        override fun upsertContacts(batch: com.wechatai.app.core.model.ContactsBatch, syncedAt: Long): Int = 0
         override fun auditTool(t: ToolAudit) {}
         override fun listToolAudit(limit: Int): List<ToolAudit> = emptyList()
         override fun meta(key: String): String? = null
