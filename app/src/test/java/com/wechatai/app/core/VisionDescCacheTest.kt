@@ -1,10 +1,13 @@
 package com.wechatai.app.core
 
 import com.wechatai.app.core.config.ProviderConfig
+import com.wechatai.app.core.media.CachedVisionDesc
 import com.wechatai.app.core.media.VisionDescCache
 import com.wechatai.app.core.media.VisionDescResult
 import com.wechatai.app.core.media.VisionDescStore
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -145,6 +148,45 @@ class VisionDescCacheTest {
         assertEquals("legacy", cache.get("abc", provider(), owner = "wxid_a")?.desc)
         assertEquals("legacy", cache.get("abc", provider())?.desc)
         assertEquals(listOf("vision_desc_abc", "vision_desc_wxid_a_abc"), store.map.keys.toList())
+    }
+
+    @Test
+    fun copiedDescriptionsRecordDonorTypeAndPreserveApiMetrics() {
+        val store = MapStore()
+        val cache = VisionDescCache(store)
+        val provider = provider()
+        for ((owner, expectedSource) in listOf("fixture-a" to "owner", null to "legacy")) {
+            val key = "content-$expectedSource"
+            cache.put(key, provider, result(), at = 1L, owner = owner)
+            val originalJson = store.map.getValue(requireNotNull(cache.keyFor(key, owner)))
+            assertFalse(JSONObject(originalJson).has("copied_from"))
+            val original = requireNotNull(CachedVisionDesc.fromJson(originalJson))
+            assertNull(original.copiedFrom)
+
+            val copy = cache.copyFromDonor(key, provider, "fixture-b", at = 2L)
+            val copyJson = store.map.getValue(requireNotNull(cache.keyFor(key, "fixture-b")))
+            assertEquals(expectedSource, JSONObject(copyJson).getString("copied_from"))
+            assertEquals(original.copy(at = 2L, copiedFrom = expectedSource), copy)
+            assertEquals(copy, CachedVisionDesc.fromJson(copyJson))
+        }
+    }
+
+    @Test
+    fun invalidCopiedFromValuesParseAsNull() {
+        // 白名单只接受 owner/legacy；其余值（含空串、任意文本、非字符串）解析为 null，旧数据兼容。
+        val base = JSONObject()
+            .put("desc", "d").put("provider_type", "openai")
+            .put("provider_base_url", "http://x").put("model", "m").put("at", 1L)
+        // 注：org.json 的 optString 对非字符串值返回其字符串形式（如 42→"42"），仍落在白名单外→null。
+        for (invalid in listOf("", "unknown", "OWNER", "legacy ", "wxid_real")) {
+            val json = JSONObject(base.toString()).put("copied_from", invalid).toString()
+            assertNull("copied_from=$invalid", CachedVisionDesc.fromJson(json)?.copiedFrom)
+        }
+        // 数字 42 经 optString 强转为 "42"，不在白名单 → null（行为正确，断言口径与实现一致）。
+        val nonString = JSONObject(base.toString()).put("copied_from", 42).toString()
+        val parsed = CachedVisionDesc.fromJson(nonString)
+        assertNull("actual=" + parsed?.copiedFrom + " json=" + nonString, parsed?.copiedFrom)
+        assertNull(CachedVisionDesc.fromJson(base.toString())?.copiedFrom)
     }
 
     @Test

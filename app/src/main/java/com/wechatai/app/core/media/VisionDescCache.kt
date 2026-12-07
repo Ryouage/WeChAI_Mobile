@@ -19,6 +19,7 @@ data class CachedVisionDesc(
     val promptTokens: Int = 0,
     val completionTokens: Int = 0,
     val at: Long = 0L,
+    val copiedFrom: String? = null,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("desc", desc)
@@ -29,6 +30,7 @@ data class CachedVisionDesc(
         .put("prompt_tokens", promptTokens)
         .put("completion_tokens", completionTokens)
         .put("at", at)
+        .apply { copiedFrom?.let { put("copied_from", it) } }
 
     companion object {
         /** 容错解析：空白/非法 JSON/缺描述均返回 null（不抛出） */
@@ -49,6 +51,7 @@ data class CachedVisionDesc(
                         promptTokens = o.optInt("prompt_tokens", 0),
                         completionTokens = o.optInt("completion_tokens", 0),
                         at = o.optLong("at", 0L),
+                        copiedFrom = o.optString("copied_from", "").takeIf { it == "owner" || it == "legacy" },
                     )
                 }
             } catch (e: Exception) {
@@ -98,18 +101,20 @@ class VisionDescCache(private val store: VisionDescStore) {
         val target = keyFor(cacheKey, owner) ?: return null
         if (target == legacyKey) return null
         val suffix = "_" + legacyKey.removePrefix(PREFIX)
-        val donor = try {
+        val (donorKey, donor) = try {
             store.recentEntries().asSequence().take(KvRetention.VISION_DESC_MAX)
                 .filter { (key, _) ->
                     key != target && (key == legacyKey ||
                         (key.startsWith(PREFIX) && key.removePrefix(PREFIX).endsWith(suffix)))
                 }
-                .mapNotNull { (_, value) -> CachedVisionDesc.fromJson(value) }
-                .firstOrNull { providerMatches(it, provider) }
+                .mapNotNull { (key, value) -> CachedVisionDesc.fromJson(value)?.let { key to it } }
+                .firstOrNull { (_, entry) -> providerMatches(entry, provider) }
         } catch (_: Exception) {
             null
         } ?: return null
-        val copy = donor.copy(at = at)
+        // copied_from 记录直接 donor 的类型（legacy=无归属旧条目 / owner=其他会话条目），
+        // 链式复制时表示上一跳来源而非最终来源；latency/tokens 保留那次真实 API 调用的原值。
+        val copy = donor.copy(at = at, copiedFrom = if (donorKey == legacyKey) "legacy" else "owner")
         storeEntry(target, copy)
         return copy
     }

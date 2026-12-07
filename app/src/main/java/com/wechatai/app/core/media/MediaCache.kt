@@ -13,7 +13,12 @@ import java.security.MessageDigest
  * 处理流程：字节/base64 → 大小限制 → 魔数校验（JPEG/PNG/GIF/WEBP）→ 写独立临时文件 → 原子发布 → trim。
  * 只保证「尽力缓存」：任何异常都返回 null，由调用方回落占位，不影响主流程。
  */
-class MediaCache(private val dir: File) {
+class MediaCache internal constructor(
+    private val dir: File,
+    private val logger: ((String, String) -> Unit)?,
+    private val deleteFile: (File) -> Boolean,
+) {
+    constructor(dir: File, logger: ((String, String) -> Unit)? = null) : this(dir, logger, File::delete)
 
     data class Stored(val path: String, val bytes: Int, val ext: String)
 
@@ -105,7 +110,7 @@ class MediaCache(private val dir: File) {
         return Stored(target.absolutePath, bytes.size, ext)
     }
 
-    fun trim() = synchronized(FILE_LOCK) { trimLocked() }
+    fun trim(): List<String> = synchronized(FILE_LOCK) { trimLocked() }
 
     fun deleteForOwner(owner: String) {
         val owned = ownerFiles(owner) ?: return
@@ -126,9 +131,25 @@ class MediaCache(private val dir: File) {
         dir.listFiles()?.forEach { file ->
             if (matches(file.name) &&
                 (file.isFile || Files.isSymbolicLink(file.toPath()))
-            ) file.delete()
+            ) deleteCachedFile(file)
         }
         Unit
+    }
+
+    private fun deleteCachedFile(file: File): Boolean {
+        val deleted = try {
+            deleteFile(file)
+        } catch (_: SecurityException) {
+            false
+        }
+        if (!deleted) {
+            try {
+                logger?.invoke("WARN", "媒体文件删除失败: ${file.name}")
+            } catch (_: Exception) {
+                // 日志失败不应中断清理。
+            }
+        }
+        return deleted
     }
 
     private fun isCacheDirectory(): Boolean = try {
@@ -139,20 +160,23 @@ class MediaCache(private val dir: File) {
     }
 
     /** 临时文件只由创建者处理，刚发布的文件不参与本次淘汰。 */
-    private fun trimLocked(protected: File? = null) {
-        val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") } ?: return
+    private fun trimLocked(protected: File? = null): List<String> {
+        val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".part") } ?: return emptyList()
         var count = files.size
         var total = files.sumOf { it.length() }
-        if (count <= MAX_FILES && total <= MAX_TOTAL_BYTES) return
+        if (count <= MAX_FILES && total <= MAX_TOTAL_BYTES) return emptyList()
+        val deleted = mutableListOf<String>()
         for (file in files.sortedWith(compareBy<File> { it.lastModified() }.thenBy { it.name })) {
             if (count <= MAX_FILES && total <= MAX_TOTAL_BYTES) break
             if (file == protected) continue
             val length = file.length()
-            if (file.delete()) {
+            if (deleteCachedFile(file)) {
+                deleted.add(file.name)
                 count--
                 total -= length
             }
         }
+        return deleted
     }
 
     companion object {

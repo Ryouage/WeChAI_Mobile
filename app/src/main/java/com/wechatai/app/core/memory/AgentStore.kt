@@ -36,6 +36,8 @@ interface AgentStore {
     fun updateMemory(m: MemoryItem)
     /** For a contact, returns its own and shared L1 memories, excluding legacy notes with no owner. */
     fun memoriesFor(contactId: String?, limit: Int): List<MemoryItem>
+    /** 本会话的笔记，按创建时间倒序。 */
+    fun notesFor(contactId: String, limit: Int): List<MemoryItem> = emptyList()
     fun allMemories(limit: Int): List<MemoryItem>
     /** Shared L1 memories, excluding legacy notes with no owner, ordered newest first. */
     fun sharedMemories(limit: Int): List<MemoryItem>
@@ -64,6 +66,7 @@ interface AgentStore {
 
     // 元数据
     fun meta(key: String): String?
+    fun metaKeysWithPrefix(prefix: String): List<String> = emptyList()
     fun setMeta(key: String, value: String)
 
     fun setMetaIfAbsent(key: String, value: String): Boolean = synchronized(this) {

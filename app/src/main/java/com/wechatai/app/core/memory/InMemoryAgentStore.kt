@@ -74,6 +74,12 @@ class InMemoryAgentStore : AgentStore {
             .take(limit)
     }
 
+    override fun notesFor(contactId: String, limit: Int): List<MemoryItem> = synchronized(memories) {
+        memories.filter { it.contactId == contactId && it.source == "note" }
+            .sortedByDescending { it.createdAt }
+            .take(limit)
+    }
+
     override fun allMemories(limit: Int): List<MemoryItem> = synchronized(memories) {
         memories.sortedByDescending { it.createdAt }.take(limit)
     }
@@ -131,6 +137,9 @@ class InMemoryAgentStore : AgentStore {
     override fun listToolAudit(limit: Int): List<ToolAudit> = audits.sortedByDescending { it.createdAt }.take(limit)
 
     override fun meta(key: String): String? = metas[key]
+
+    override fun metaKeysWithPrefix(prefix: String): List<String> =
+        metas.keys.filter { it.startsWith(prefix) }
 
     override fun setMeta(key: String, value: String) {
         metas[key] = value
