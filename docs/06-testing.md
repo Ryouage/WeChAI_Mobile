@@ -1598,7 +1598,7 @@ python -m unittest discover -s test/e2e-host -v
 | 1 | `3089c81` | P2-B 插件写请求总期限及后续文本派发。P2-E 缺宿主标识的 XML-only 语音回落占位。 |
 | 2 | `efc110f` | P3-A 提示词预算地板与视觉数据围栏。P3-B 解码收尾先限时等待回调，再释放 codec。 |
 | 3 | `58191ce` | P2-C 设置首写 CAS、空资料准入及退出恢复合同。 |
-| 返工 | `58191ce` 工作区，未提交 | 补齐引擎级预算与视觉转义、CAS 参数类型校验、解码线程中断位恢复和 worker 跳过诊断。插件构建标识为 `20261207b`。 |
+| 返工 1 | `7cc6889` | 补齐引擎级预算与视觉转义、CAS 参数类型校验、解码线程中断位恢复和 worker 跳过诊断。插件构建标识为 `20261207b`。 |
 
 离线回归证据集中在 `.gradle/review-user/p2bce-p3-20261207/`。插件 mock harness 全新编译后 169 通过、0 失败（`rework1-harness.log`）。App JVM 从 370 增至 377 项，使用 `--rerun-tasks --no-daemon` 强制重跑后 377 通过、0 失败、0 跳过（`rework1-jvm.log`）。主机 E2E 重新运行，22 项通过（`rework1-host.log`）。历次变异对照见 `mutation-manifest.md`。临时降低引擎预算下限和绕过用户消息视觉转义各触发 1 项预期失败，恢复后全量 JVM 通过（`rework1-mutation.log`）。
 
