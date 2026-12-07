@@ -1620,3 +1620,12 @@ python -m unittest discover -s test/e2e-host -v
 - **观察（非缺陷，与 §0.0-19 既往一致）**：① 分身 App 被 ColorOS 冻结时 18766 无监听、插件 ConnectException，拉前台即恢复；② 微信进程 cgrp 退到 h-background 后 worker poll tick 延迟（线程栈证实 worker 存活于 LinkedBlockingQueue.poll，两次 kill -3 dump schedstat 有增量），微信回前台后心跳即达——心跳/配置同步依赖宿主前台调度，属 ColorOS 后台管控既有行为。
 - **清理**：临时 forward tcp:28766 已撤；设备 /data/local/tmp 备份副本已删（本地 `.gradle/review-user/device-20261207/plugin-999-before-bin/` 保留可恢复原插件）；未触碰机主 user0 插件（仍 1.4.3 停用）与双关红线。
 - **仍待验证**：§18.27 第 3 项设备 E2E 新合同复跑（模拟器空白次用户）；P2-B 停读对端的最坏情形真机复现（本轮为正常业务路径验证，harness 已覆盖停读夹具）；真实语音夹具 instrumented 用例（需用户另行授权专用录音）。
+
+### 18.29 12-07 待办全量收口（dist 刷新 / P2-B 停读真机复现 / 设备 E2E 新合同 / 语音夹具）
+
+- **dist 刷新**：`WeChatAI-App-1.8.1-debug.apk` 重构建（sha256 `134495ca4f709c5c189b1225dc4feab6ccb1a6ea8beaba3545d4aa8b013ae4b2`，内置插件 1.4.6/20261207b）；`WeChatAI-Plugin-1.4.6.zip`（sha256 `e5192aee93c16bf15040c96cd862f78cb6928e16a82cefc4f221b8f5bbb5276e`）。APK 内置插件与 ZIP 9 文件逐字节一致。历史 1.7.12/1.4.2/1.4.3 产物保留。
+- **P2-B 停读最坏情形真机复现 PASS**（OnePlus user999）：设备侧 app_process 停读服务器（18799，accept 后不读，rcvbuf 内核调优 2304）+ 临时探针插件（worker 线程内一次性执行，不新增线程）。2,000,026 字节 POST 对停读对端 **1574ms 按 1500ms 总期限退出**（多轮 1558–1632ms）；停读超时后对真实桥接 GET **59ms 内 200**，worker 完全恢复。验后设备恢复净 1.4.6（8/8 md5 与工作区一致，v1.4.6·20261207b 加载日志核对），config.prop trace 临时开启已按备份还原，探针文件/设备临时目录/Cache 结果全部清理。证据与排查记录（含中间轮次时序错配的 epoch 对齐归因）见 `.gradle/review-user/device-20261207/stall-probe/VERDICT.md`。
+- **设备 E2E 新合同复跑 30/0（exit 0）**：模拟器 wcai_e2e_test 全新次用户 10（无微信、空白资料），新 App APK 预装。首写走服务端 CAS（expect_revision）+ require_empty_data；业务断言全过（含插件↔App 真实桥接联调 169 项）；**退出恢复=成功**（reset 带原 settings，跑后用户回到空白态：setupCompleted=false、modelProfiles=[]、provider 恢复原值），ADB 映射全撤，可复跑合同生效。user 10 验后删除，模拟器已关闭。证据 `e2e-emulator-run.log`、`emu-user10-settings{,-after}.xml`（掩码核对，无凭据回显）。
+- **语音夹具 instrumented 10/10（0 跳过）**：用户授权新录专用语音，主账号→分身真实发送，1.4.6 精确匹配+转码（b64Len=26368，P2-E 新守卫下真机语音路径回归通过）；取 App 媒体缓存的转码 mp3（19,776B，MPEG-2 低采样率）作夹具，`am instrument --user 999` VoiceWav 套件 **10/10 全过**（含「真实微信语音转码产物解码成功」与「连续快速解码三次」）。夹具验后从设备 filesDir 与本地证据目录删除（未发 ASR、未交主模型）。证据 `instrument-voicewav-fixture.log`。
+- **踩坑**：模拟器次用户须先 `am start-user -w <id>` 再 `am switch-user`（直接 switch 未启动用户报 Failed to switch）；停读探针服务器与插件的时序须 epoch 对齐归因，避免把服务器侧延迟误判为插件缺陷。
+- 至此 §18.27 待设备验证四项全部完成。剩余遗留：OEM 云传输/真实设备迁移（需相应环境）、护栏账号替换分支（待自然场景）、P3 观察项（escapeVisionData 标签名前空白变体、debug/settings 维护池等）。

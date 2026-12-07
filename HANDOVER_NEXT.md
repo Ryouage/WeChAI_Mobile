@@ -1,10 +1,10 @@
 # WeChatAI 交接文档（App 1.8.1 / 插件源码 1.4.6）
 
 > **更新于 2026-12-07**｜App **1.8.1**（versionCode 31）/ 协议 v1 / DB v2
-> 当前工作区为 `D:/WeChatAI_Mobile` 的 `master`，HEAD `9a17a70`（12-07 修复批次合并），工作区干净，仓库仅 master 一个分支。12-07 工作见 §0.0-24~26（旧分支清理→P2-B/C/E 与 P3-A/B 修复→复审非阻断建议收口→真机设备验证，修复全部经 glm-5.4 跨模型审查通过）；12-06 全天工作见 §0.0-17~23，设备操作约束见 §0.0-9。
+> 当前工作区为 `D:/WeChatAI_Mobile` 的 `master`，HEAD `9a17a70`（12-07 修复批次合并），工作区干净，仓库仅 master 一个分支。12-07 工作见 §0.0-24~27（旧分支清理→P2-B/C/E 与 P3-A/B 修复→复审非阻断建议收口→真机设备验证，修复全部经 glm-5.4 跨模型审查通过）；12-06 全天工作见 §0.0-17~23，设备操作约束见 §0.0-9。
 > 最近一次真机验收为 **12-07 设备验证（§0.0-26）**：分身插件 **1.4.6** 常驻构建 `20261207b` 部署+加载成功，instrumented 22 项（20 过/2 假设跳过，P3-B 新用例 PASS），**真实文本闭环用户确认通过**（P2-B 新写路径首次真机业务验证）。分身自动 ASR 已关闭，机主 App 自动回复已暂停且插件停用。账号切换护栏的登出分支已真机佐证（fail-closed），账号替换分支仍仅仿真覆盖（§0.0-19）。
-> 最近一次设备记录为同签名覆盖安装 App **1.8.1**（12-07 重构建，含 12-06/07 全部修复）+ 分身插件 **1.4.6**，机主插件 **1.4.3**。`dist/` 保留 12-04 历史交付的 App 1.8.1 APK 和插件 1.4.3 ZIP（**dist 落后于源码与设备：新交付包未重构建**）。
-> 新会话先读 §0.0-9 与 §0.0-17~26，再按任务定点查看源码。续做项目直接复制 §9.1 的提示词，完整代码审查入口见 §10。
+> 最近一次设备记录为同签名覆盖安装 App **1.8.1**（12-07 重构建，含 12-06/07 全部修复）+ 分身插件 **1.4.6**，机主插件 **1.4.3**。`dist/` 已于 12-07 刷新：App 1.8.1 APK（内置插件 1.4.6）+ 插件 1.4.6 ZIP，与源码/设备一致（§0.0-27）；历史产物保留。
+> 新会话先读 §0.0-9 与 §0.0-17~27，再按任务定点查看源码。续做项目直接复制 §9.1 的提示词，完整代码审查入口见 §10。
 > `reports/code-review-20261206.md` 是 12-06 完整审查报告（基线 75264a6；**P1-A/B、P2-A/B/C/D/E、P3-A/B 均已修**，P1-R1/C2/release 按用户决定暂缓）；12-07 修复与审查证据在 `.gradle/review-user/p2bce-p3-20261207/`（含 mutation-manifest.md 变异清单）；`reports/code-review-20261203.md` 为更早一轮。`.gradle/review-user/` 只在需要核查本机日志或构建证据时定点读取。
 
 ---
@@ -265,6 +265,15 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 
 **待设备验证（docs/06 §18.27）**：① P2-B 真机 SocketChannel 写行为；② P3-B 厂商 codec 收尾 + VoiceWavInstrumentedTest 新用例（连续快速解码×3）；③ 设备 E2E 复跑（模拟器空白次用户，新 CAS/恢复合同）；④ 插件 1.4.6 部署（升版本+整目录重推+重启微信，保留 config.prop）。**dist 交付包仍未刷新**（现落后更多）。P1-R1/C2/release 继续暂缓。
 
+### 27. 12-07 待办全量收口（dist 刷新 / 停读真机复现 / 设备 E2E 新合同 / 语音夹具）
+
+- **dist 已刷新**：App 1.8.1 APK 重构建（sha256 `134495ca…`，内置插件 1.4.6/20261207b）+ `WeChatAI-Plugin-1.4.6.zip`（`e5192aee…`），9 文件逐字节一致；历史产物保留。
+- **P2-B 停读最坏情形真机复现 PASS**：设备侧停读服务器 + 临时探针插件（worker 内一次性执行），2MiB POST **1574ms 按期限退出**，随后真实桥接 **59ms 恢复**；验后设备恢复净 1.4.6（8/8 md5），config.prop/探针/临时文件全清理。证据 `stall-probe/VERDICT.md`。
+- **设备 E2E 新合同复跑 30/0**：模拟器全新 user 10，首写 CAS+空库准入、业务全过（含插件联调 169 项）、**退出恢复=成功**（用户回空白态，可复跑合同生效）；user 10 已删、模拟器已关。
+- **语音夹具 instrumented 10/10（0 跳过）**：用户授权专用录音→1.4.6 精确匹配转码（P2-E 真机语音回归通过）→转码 mp3 作夹具跑 VoiceWav 全套；夹具验后删除（未发 ASR/主模型）。
+- **§18.27 待设备验证四项全部完成**。踩坑：模拟器次用户先 `am start-user -w` 再 switch；停读探针时序须 epoch 对齐归因。详见 docs/06 §18.29。
+- 剩余遗留：OEM 云传输/真实迁移（需环境）、护栏账号替换分支（待自然场景）、P3 观察项、ASR 日常启用决策（需用户拍板）。
+
 ### 26. 12-07 真机设备验证（§18.27 项 1/2/4 完成，真实闭环用户确认 PASS）
 
 - **同签名覆盖安装**新 App APK + androidTest APK（证书与已装一致），安装前后双用户 settings SHA/DB 尺寸完全一致；`am instrument --user 999` 全套 **22 项：20 过/0 败/2 假设跳过**（真实语音夹具已按隐私红线清理、公网 CDN 用例条件跳过）。**P3-B 新用例（连续快速解码×3）厂商 codec 真机 PASS**。
@@ -343,8 +352,8 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 
 ### 0.1 交接速览
 
-- `master` HEAD `9a17a70`，工作区干净。12-07 已合并 P2-B/C/E、P3-A/B 修复与复审非阻断建议收口（§0.0-25，插件源码 **1.4.6 build 20261207b**，glm-5.4 三轮审查通过零阻断）。下一步候选：ASR 日常启用决策（需用户拍板）、护栏账号替换分支（待自然场景）、**剩余待设备项（docs/06 §18.28：模拟器 E2E 新合同/停读最坏情形/语音夹具）**、dist 交付包刷新、遗留 P3 观察项；续做用 §9.1 提示词。
-- 版本保持协议 v1、DB v2。**当前离线基线：App JVM 385 项、插件仿真 169 项、E2E 主机 22 项通过**（12-07 合并后独立 --rerun-tasks 复跑）。既有 APK 与 ZIP 的交付记录见 §3（dist 落后于源码）。
+- `master` HEAD `9a17a70`，工作区干净。12-07 已合并 P2-B/C/E、P3-A/B 修复与复审非阻断建议收口（§0.0-25，插件源码 **1.4.6 build 20261207b**，glm-5.4 三轮审查通过零阻断）。下一步候选：ASR 日常启用决策（需用户拍板）、护栏账号替换分支（待自然场景）、OEM 云传输/真实迁移（需环境）、dist 交付包刷新、遗留 P3 观察项；续做用 §9.1 提示词。
+- 版本保持协议 v1、DB v2。**当前离线基线：App JVM 385 项、插件仿真 169 项、E2E 主机 22 项通过**（12-07 合并后独立 --rerun-tasks 复跑）。既有 APK 与 ZIP 的交付记录见 §3（dist 已于 12-07 刷新至 1.4.6，与源码一致）。
 - 最近一次真机复核中，机主 user 0 的桥接端口为 18765，App 自动回复暂停，插件停用（1.4.3）。分身 user 999 的端口为 18766，插件为 **1.4.6 `20261207b`**（12-07 部署，真实闭环用户确认通过，§0.0-26），ASR 服务配置保留且自动转写关闭，自动回复启用。历史事故和兼容性说明见 §0.0-6、§0.0-8，当前设备约束见 §0.0-9。模拟器（emulator-5554，AVD wcai_e2e_test）可用且干净，E2E/OEM 哨兵已跑通（§0.0-20/21）。
 - 保留 `config.prop`、App 设置、DB 和微信数据。`/v1/debug/settings` 整体替换设置，只用于隔离环境。凭据不写入仓库、文档、日志、截图或提交。媒体字节保存在 App 私有缓存，数据库只记媒体元信息。
 - 语音以消息标识和账号目录进行精确归属，没有可靠关联时保留 `[语音]`。图片继续使用现有宿主缓存解析，调试剩余插件改动时保持单个消息 worker。
@@ -532,9 +541,10 @@ App(com.wechatai.app, FGS 常驻)
 - App 包名：`com.wechatai.app`；**App 1.8.1（versionCode 31，targetSdk 34，minSdk 26，debug；DB v2）**；**同时装在 user0 与 user999**
 - 最后一次真机记录见 §0.0-18（12-06 部署验收；此前闭环验收见 §0.0-11）。机主 user 0 使用 1.4.3，插件目录为 `/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`。分身 user 999 使用 **1.4.5 `20261206a`**，目录为 `/storage/emulated/999/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`。分身自动 ASR 关闭，机主 App 暂停且插件停用。获批更新时先备份，逐文件覆盖并保留 `config.prop`。
 - 交付物与 sha256：
-  - `dist/WeChatAI-App-1.8.1-debug.apk` = `545e8155dca447ebd57a0c093b4f142d1a39b67212c0bf2a6eb248d55f19c93b`（**当前交付，2026-12-04 重构建**：含审查修复批次 1/2 + androidTest；旧构建 `d5961b0c…` 为 11-29 版，不含审查修复，git 历史可回溯；versionCode 仍为 31，覆盖安装无需降级参数）
+  - `dist/WeChatAI-App-1.8.1-debug.apk` = `134495ca4f709c5c189b1225dc4feab6ccb1a6ea8beaba3545d4aa8b013ae4b2`（**当前交付，2026-12-07 重构建**：含 12-06/07 全部修复，内置插件 1.4.6/20261207b；12-04 构建 `545e8155…` 与 11-29 构建 `d5961b0c…` git 历史可回溯；versionCode 仍为 31，覆盖安装无需降级参数）
   - `dist/WeChatAI-App-1.7.12-debug.apk` = `8ad1ab951b7169995b6c4e3278e59ddf2b7961a4a1143ccf056ac0a191ab665b`（上一交付，保留）
-  - `dist/WeChatAI-Plugin-1.4.3.zip` = `e41dd73a3d197601eeebbb0986504e8db4b07ce484bc0a20b80c9bd0996948f7`（**当前交付**，P1-N1 语音归属修复）
+  - `dist/WeChatAI-Plugin-1.4.6.zip` = `e5192aee93c16bf15040c96cd862f78cb6928e16a82cefc4f221b8f5bbb5276e`（**当前交付，2026-12-07**：P2-B 写期限 + P2-E 语音 fail-closed，build 20261207b）
+  - `dist/WeChatAI-Plugin-1.4.3.zip` = `e41dd73a3d197601eeebbb0986504e8db4b07ce484bc0a20b80c9bd0996948f7`（上一交付，保留）
   - `dist/WeChatAI-Plugin-1.4.2.zip` = `5cf82e2d3409ca64237e55029dac8feb01f319d8f94b20e63e1ca10b3b1db24a`（上一交付，保留）
   - 历史产物已清理（2026-11-28，git 历史可回溯；Phase A/B/C1/C3/C4.1/C4.3 验收记录见 `docs/06-testing.md` §10/§11/§12/§13/§14）
   - 插件的 1.2.1 / 1.2.2（C1）、1.3.0 / 1.3.1（C3）为开发中间版本（未保留独立 zip）；**最终交付为 App 1.8.1（12-04 重构建）+ 插件 1.4.3**，App 1.8.1 APK 的 assets 内置插件副本为 **1.4.3**（与 `dist/WeChatAI-Plugin-1.4.3.zip` 一致；P3-8 起插件部署的 VERSION 文件与导出 zip 名都读取该副本的 info.prop，读不到回退 `unknown`）
@@ -1020,7 +1030,7 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 ## 9. 新会话启动检查清单
 
 1. 在 `D:/WeChatAI_Mobile` 核对 `git log --oneline -5`、`git status --short --branch`、`git diff`、`git diff --cached` 和 `git ls-files --others --exclude-standard`，保留现有工作区和未跟踪文件。
-2. 先读 §0.0-9 和 §0.0-17–26、`docs/06-testing.md` §18.21–18.28。复盘真机语音闭环时读 §0.0-10/11 与测试报告 §18.13/14。
+2. 先读 §0.0-9 和 §0.0-17–27、`docs/06-testing.md` §18.21–18.29。复盘真机语音闭环时读 §0.0-10/11 与测试报告 §18.13/14。
 3. 离线基线为 App JVM **385** 项、插件仿真 **169** 项、插件到 App JVM 回环 1 项、E2E 主机检查 **22** 项通过（12-07 合并后独立 --rerun-tasks 复跑）。设备 E2E 已在模拟器跑通 30/0（§18.24，旧合同；新 CAS/恢复合同复跑待窗口），OEM 备份哨兵已通过（§18.25）。
 4. 设备 E2E 可用模拟器（AVD wcai_e2e_test，emulator-5554）：每轮须全新空白次用户（pm create-user + am switch-user + POST_NOTIFICATIONS 预授权 + 桥接初始化），Windows 用 `python -X utf8`。OEM 云传输/真实设备迁移仍需相应环境。需要操作手机界面、发消息或录音时，直接请用户配合。
 5. 真机更新分身插件时，逐文件备份和覆盖，保留 `config.prop`，加载后核对构建标记及配置同步。真实语音样本须经用户单独授权后才发往 ASR 服务或将转写交给主模型。
@@ -1028,7 +1038,7 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 ### 9.1 可复制的新对话提示词
 
 ```text
-请在 D:\WeChatAI_Mobile 的工作区继续推进 WeChatAI。先读 HANDOVER_NEXT.md §0.0-9、§0.0-17–26 和 docs/06-testing.md §18.21–18.28。核对 git status、git diff、git diff --cached 和 git ls-files --others --exclude-standard，保留现有改动。当前离线基线为 App JVM 385 项、插件仿真 169 项、插件到 App JVM 回环 1 项、E2E 主机 22 项通过（独立验证一律 --rerun-tasks）。分身插件 1.4.6（build 20261207b）已部署并真实闭环验证（§0.0-26）；剩余待设备项见 docs/06 §18.28。
+请在 D:\WeChatAI_Mobile 的工作区继续推进 WeChatAI。先读 HANDOVER_NEXT.md §0.0-9、§0.0-17–27 和 docs/06-testing.md §18.21–18.29。核对 git status、git diff、git diff --cached 和 git ls-files --others --exclude-standard，保留现有改动。当前离线基线为 App JVM 385 项、插件仿真 169 项、插件到 App JVM 回环 1 项、E2E 主机 22 项通过（独立验证一律 --rerun-tasks）。分身插件 1.4.6（build 20261207b）已部署并真实闭环验证（§0.0-26）；§18.27 待设备四项已全部完成（§0.0-27）。
 
 设备 E2E 可用模拟器（AVD wcai_e2e_test）：每轮全新空白次用户，复跑要点见 §18.24。OEM 云传输与真实设备迁移仍需相应环境。现有手机禁止 connectedDebugAndroidTest、卸载、清空数据或运行会整体替换设置的 E2E。分身 ASR 保持关闭，机主 App 自动回复暂停且插件停用。需要操作手机界面、录音或发消息时直接告诉我。上传新语音样本或将转写交给主模型前先征得我同意。P1-R1 继续排除，C2 和 release 暂缓。完成后更新交接并附结果和证据位置。
 ```
