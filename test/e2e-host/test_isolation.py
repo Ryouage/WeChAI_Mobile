@@ -1,5 +1,6 @@
 """Host-side checks for the device E2E runner. All ADB and App HTTP calls are simulated."""
 import copy
+import io
 import json
 import os
 from pathlib import Path
@@ -61,6 +62,15 @@ class IsolationTests(unittest.TestCase):
         self.mapping_conflict = None
         self.settings_changed = False
         self.settings_reads = 0
+        self.revision = 1
+        self.exposes_revision = True
+        self.first_write_race = None
+        self.stop_at_first_write = True
+        self.fail_reply = False
+        self.fail_reset = False
+        self.settings_posts = []
+        self.reset_bodies = []
+        self.cleanup_order = []
         self.mock_started = False
         self.mock_stopped = False
         self.mock_ready = True
@@ -83,30 +93,94 @@ class IsolationTests(unittest.TestCase):
             stdout = ET.tostring(tree, encoding="unicode")
         elif args in (FORWARD, REVERSE, REMOVE_FORWARD, REMOVE_REVERSE):
             stdout = ""
+            if args in (REMOVE_FORWARD, REMOVE_REVERSE):
+                self.cleanup_order.append(args)
         else:
             self.fail(f"Unexpected ADB call: {args}")
         return SimpleNamespace(returncode=int(args == self.mapping_conflict), stdout=stdout, stderr="")
 
     def fake_http(self, method, path, body=None, token=None, timeout=None):
         self.http_calls.append((method, path))
-        if method == "POST":
-            self.assertEqual(path, "/v1/debug/settings")
+        if path == "/v1/debug/settings":
+            self.assertEqual(method, "POST")
             self.assertEqual(token, TOKEN)
             self.assertEqual(body["provider"]["baseUrl"], "http://127.0.0.1:19091/v1")
             self.assertEqual(body["bridge"]["port"], 18776)
-            raise FirstSettingsWrite
-        self.assertEqual(method, "GET")
+            self.settings_posts.append(copy.deepcopy(body))
+            if len(self.settings_posts) == 1:
+                self.assertIs(body.get("require_empty_data"), True)
+                if self.first_write_race == "settings_conflict":
+                    self.revision += 1
+                    self.settings["paused"] = True
+                elif self.first_write_race == "data_not_empty":
+                    self.stats["messages"] = 1
+                if self.stop_at_first_write:
+                    raise FirstSettingsWrite
+            else:
+                self.assertNotIn("require_empty_data", body)
+            if self.exposes_revision and body.get("expect_revision") != self.revision:
+                return 409, {"ok": False, "code": "settings_conflict"}
+            if body.get("require_empty_data") and any(self.stats[key] for key in ("messages", "memories", "contacts")):
+                return 409, {"ok": False, "code": "data_not_empty"}
+            self.settings = {key: value for key, value in body.items()
+                             if key not in ("expect_revision", "require_empty_data")}
+            self.revision += 1
+            return 200, {"ok": True}
         if path == "/v1/ping":
             if token == TOKEN or token == "wrong-token" and self.accepts_wrong_token:
                 return 200, {"ok": True}
             return 401, {}
-        self.assertEqual(path, "/v1/debug/state")
         self.assertEqual(token, TOKEN)
-        return 200, {
-            "ok": True,
-            "stats": self.stats,
-            **{field: [] for field in ("attitudes", "summaries", "memories", "tool_audit", "evolutions")},
-        }
+        if path == "/v1/debug/reset":
+            self.assertEqual(method, "POST")
+            self.reset_bodies.append(copy.deepcopy(body))
+            self.cleanup_order.append("reset")
+            if self.fail_reset:
+                return 500, {"ok": False}
+            self.settings = copy.deepcopy(body["settings"])
+            self.stats = EMPTY_STATS.copy()
+            self.revision += 1
+            return 200, {"ok": True, "settings_restored": True}
+        if path == "/v1/debug/state":
+            self.assertEqual(method, "GET")
+            state = {
+                "ok": True,
+                "stats": self.stats.copy(),
+                **{field: [] for field in ("attitudes", "summaries", "memories", "tool_audit", "evolutions")},
+            }
+            if self.exposes_revision:
+                state["settings_revision"] = self.revision
+            if self.stats.get("messages"):
+                state.update(
+                    persona={"version": 2, "traits": {"empathy": 0.64}},
+                    tool_audit=[{"tool": "time_now"}],
+                    summaries=[{"summary": "考试"}],
+                    memories=[{"text": "考试"}],
+                    attitudes=[{"affinity": 0.6}],
+                    evolutions=["fixture"],
+                    state={"plugin_last_seen": 1},
+                )
+            return 200, state
+        if path == "/v1/plugin/config":
+            return 200, {"config": {"trigger_mode": "all"}}
+        if path == "/v1/event":
+            if self.settings.get("paused"):
+                return 200, {"action": "skip", "reason": "paused"}
+            if body["event_id"] == "e2e-dup" and self.stats["messages"] > 2:
+                return 200, {"action": "skip", "reason": "duplicate"}
+            self.stats["messages"] += 1
+            if self.fail_reply and body["event_id"] == "e2e-1":
+                return 200, {"action": "skip", "reason": "fixture_failure"}
+            return 200, {"action": "reply", "reply": {"text": "小满", "parts": []}}
+        if path == "/v1/debug/consolidate":
+            return 200, {"ok": True, "summarized": True, "memories_added": 1, "attitude_updated": True}
+        if path in ("/v1/debug/reflect", "/v1/heartbeat"):
+            return 200, {"ok": True}
+        if path.startswith("/v1/debug/media/history?"):
+            return 200, {"ok": True, "media": [], "total": 0}
+        if path == "/v1/debug/media/reanalyze":
+            return 400, {"ok": False, "code": "vision_not_configured"}
+        self.fail(f"Unexpected HTTP call: {method} {path}")
 
     def fake_mock_process(self, args, **kwargs):
         self.assertEqual(Path(args[1]), ROOT / "tools" / "mock_llm.py")
@@ -115,27 +189,40 @@ class IsolationTests(unittest.TestCase):
         self.mock_started = True
         if self.mock_ready:
             Path(kwargs["env"]["WCAI_MOCK_READY"]).touch()
+        def terminate():
+            self.mock_stopped = True
+            self.cleanup_order.append("mock")
+
         return SimpleNamespace(
             poll=lambda: None if self.mock_ready else 1,
-            terminate=lambda: setattr(self, "mock_stopped", True),
+            terminate=terminate,
             wait=lambda timeout: 0,
         )
 
-    def run_fixture(self, error, message="", argv=ARGS):
+    def run_fixture(self, error=None, message="", argv=ARGS, *, result=0, expect_write=False):
+        stdout, stderr = io.StringIO(), io.StringIO()
+
+        def run_harness(command, **kwargs):
+            self.assertEqual(command, ["bash", str(ROOT / "test" / "plugin-harness" / "run.sh"), "real", "28776"])
+            return SimpleNamespace(returncode=0, stdout="全部通过", stderr="")
+
         with (
             patch.object(e2e_test, "adb", self.fake_adb),
             patch.object(e2e_test, "http", self.fake_http),
             patch.object(e2e_test.HTTP_OPENER, "open", side_effect=AssertionError("Unexpected HTTP")),
-            patch.object(subprocess, "run", side_effect=AssertionError("Unexpected subprocess")),
+            patch.object(subprocess, "run", side_effect=run_harness),
             patch.object(subprocess, "Popen", self.fake_mock_process),
             patch.object(sys, "argv", argv),
-            patch("sys.stdout"),
-            patch("sys.stderr"),
+            patch("sys.stdout", stdout),
+            patch("sys.stderr", stderr),
         ):
-            with self.assertRaisesRegex(error, message):
-                e2e_test.main()
-        if error is not FirstSettingsWrite:
-            self.assertFalse(any(method == "POST" for method, _ in self.http_calls))
+            if error is None:
+                self.assertEqual(e2e_test.main(), result, stdout.getvalue())
+            else:
+                with self.assertRaisesRegex(error, message):
+                    e2e_test.main()
+        self.assertEqual(bool(self.settings_posts), expect_write or error is FirstSettingsWrite)
+        return stdout.getvalue(), stderr.getvalue()
 
     def test_owner_rejected_before_adb(self):
         argv = ARGS.copy()
@@ -214,6 +301,72 @@ class IsolationTests(unittest.TestCase):
         self.assertEqual(self.adb_calls[-2:], [REMOVE_REVERSE, REMOVE_FORWARD])
         self.assertTrue(self.mock_stopped)
         self.assertEqual(self.http_calls.count(("GET", "/v1/debug/state")), 2)
+
+    def test_conflict_after_final_settings_check_releases_mappings_without_reset(self):
+        self.stop_at_first_write = False
+        self.first_write_race = "settings_conflict"
+        stdout, _ = self.run_fixture(RuntimeError, "settings_conflict", expect_write=True)
+        self.assertEqual(self.settings_posts[0]["expect_revision"], 1)
+        self.assertEqual(self.cleanup_order, [REMOVE_REVERSE, "mock", REMOVE_FORWARD])
+        self.assertEqual(self.reset_bodies, [])
+        self.assertEqual(self.settings, {**BLANK_SETTINGS, "paused": True})
+        self.assertIn("恢复=未写入", stdout)
+
+    def test_data_after_final_empty_check_rejects_first_write_without_reset(self):
+        self.stop_at_first_write = False
+        self.first_write_race = "data_not_empty"
+        stdout, _ = self.run_fixture(RuntimeError, "data_not_empty", expect_write=True)
+        self.assertEqual(self.cleanup_order, [REMOVE_REVERSE, "mock", REMOVE_FORWARD])
+        self.assertEqual(self.reset_bodies, [])
+        self.assertEqual(self.settings, BLANK_SETTINGS)
+        self.assertEqual(self.stats["messages"], 1)
+        self.assertIn("恢复=未写入", stdout)
+
+    def test_business_assertion_failure_restores_before_releasing_mappings(self):
+        self.stop_at_first_write = False
+        self.fail_reply = True
+        stdout, _ = self.run_fixture(result=1, expect_write=True)
+        self.assertIn("FAIL 消息得到回复", stdout)
+        self.assert_restored(stdout)
+
+    def test_success_restores_and_reports_instance(self):
+        self.stop_at_first_write = False
+        stdout, _ = self.run_fixture(expect_write=True)
+        self.assertEqual([body["expect_revision"] for body in self.settings_posts], [1, 2, 3])
+        self.assert_restored(stdout)
+
+    def assert_restored(self, stdout):
+        self.assertEqual(self.reset_bodies, [{"settings": BLANK_SETTINGS}])
+        self.assertEqual(self.settings, BLANK_SETTINGS)
+        self.assertEqual(self.stats, EMPTY_STATS)
+        self.assertEqual(self.cleanup_order, ["reset", REMOVE_REVERSE, "mock", REMOVE_FORWARD])
+        self.assertIn("测试实例: user=110 serial=FIXTURE-ONLY 恢复=成功", stdout)
+
+    def test_keep_data_skips_reset(self):
+        self.stop_at_first_write = False
+        stdout, _ = self.run_fixture(argv=[*ARGS, "--keep-data"], expect_write=True)
+        self.assertEqual(self.reset_bodies, [])
+        self.assertGreater(self.stats["messages"], 0)
+        self.assertIn("恢复=保留(--keep-data)", stdout)
+
+    def test_reset_failure_is_reported_and_releases_resources(self):
+        self.stop_at_first_write = False
+        self.fail_reset = True
+        stdout, stderr = self.run_fixture(result=1, expect_write=True)
+        self.assertEqual(self.cleanup_order, ["reset", REMOVE_REVERSE, "mock", REMOVE_FORWARD])
+        self.assertIn("恢复=失败", stdout)
+        self.assertIn("复跑前须手工清理或新建用户", stderr)
+
+    def test_legacy_state_omits_expected_revision(self):
+        self.exposes_revision = False
+        self.run_fixture(FirstSettingsWrite)
+        self.assertNotIn("expect_revision", self.settings_posts[0])
+
+    def test_existing_clone_user_is_rejected_before_adb(self):
+        argv = ARGS.copy()
+        argv[argv.index("--user") + 1] = "999"
+        self.run_fixture(SystemExit, "^2$", argv)
+        self.assertEqual(self.adb_calls, [])
 
     def test_adb_wrapper_selects_serial_and_avoids_shell(self):
         e2e_test.SERIAL = "FIXTURE-ONLY"

@@ -1,16 +1,17 @@
 package com.wechatai.app.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import com.wechatai.app.core.config.AppSettings
-import com.wechatai.app.core.config.BridgeConfig
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.security.SecureRandom
 
 /** 设置持久化（SharedPreferences 中保存完整 JSON，便于导入导出） */
-class SettingsRepository(context: Context) {
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+class SettingsRepository internal constructor(private val prefs: SharedPreferences) {
+    constructor(context: Context) : this(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
+
     private val _settings = MutableStateFlow(ensureToken(AppSettings.fromJsonString(prefs.getString(KEY, null))))
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
 
@@ -22,8 +23,19 @@ class SettingsRepository(context: Context) {
     }
 
     private var memoryWorkRevision = 0L
+    private var settingsRevision = 1L
 
     fun current(): AppSettings = _settings.value
+
+    @Synchronized
+    fun revision(): Long = settingsRevision
+
+    @Synchronized
+    fun saveIfRevision(value: AppSettings, expected: Long): Boolean {
+        if (revision() != expected) return false
+        save(value)
+        return true
+    }
 
     @Synchronized
     fun <T> withMemoryWorkSettings(block: (AppSettings, Long) -> T): T =
@@ -38,6 +50,7 @@ class SettingsRepository(context: Context) {
             previous.agent.evolutionEnabled != withToken.agent.evolutionEnabled
         ) memoryWorkRevision++
         prefs.edit().putString(KEY, withToken.toJson().toString()).apply()
+        settingsRevision++
         _settings.value = withToken
     }
 

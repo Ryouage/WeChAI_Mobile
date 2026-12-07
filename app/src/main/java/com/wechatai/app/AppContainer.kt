@@ -232,6 +232,20 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
         synchronized(contactLocks[Math.floorMod(talker.hashCode(), contactLocks.size)], work)
     }
 
+    internal fun <T> withDebugDataWrite(work: () -> T): T = dataLock.write {
+        // Same lock order as contact work and memory commits before taking the settings monitor.
+        synchronized(memoryWorkLock, work)
+    }
+
+    internal fun debugDataIsEmpty(): Boolean {
+        // Check the same tables as stats(), whose persona lookup may initialize a row.
+        return db.readableDatabase.rawQuery(
+            "SELECT NOT EXISTS(SELECT 1 FROM messages) AND " +
+                "NOT EXISTS(SELECT 1 FROM memories) AND NOT EXISTS(SELECT 1 FROM attitudes)",
+            null,
+        ).use { cursor -> cursor.moveToFirst() && cursor.getInt(0) == 1 }
+    }
+
     /** 服务端限频：每分钟每会话最大次数（实现见 RateLimiter，便于并发/窗口单测） */
     fun allowRate(talker: String, maxPerMin: Int): Boolean =
         rateLimiter.allow(talker, maxPerMin, System.currentTimeMillis())

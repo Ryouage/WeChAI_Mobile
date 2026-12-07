@@ -86,7 +86,7 @@ def wait_ping(timeout=40):
     return None
 
 
-def read_token():
+def read_persisted_settings():
     for _ in range(15):
         result = adb("shell", "run-as", PKG, "--user", str(USER_ID),
                      "cat", "shared_prefs/wechatai_settings.xml")
@@ -102,6 +102,13 @@ def read_token():
                 pass
         time.sleep(1)
     raise RuntimeError("无法读取隔离用户的桥接设置，请确认使用 debug App")
+
+
+def read_token():
+    # Take the revision before reading the settings so a concurrent save invalidates the CAS.
+    revision = require_empty_bridge()
+    token, settings = read_persisted_settings()
+    return token, settings, revision
 
 
 def base_settings(token):
@@ -241,10 +248,24 @@ def require_blank_settings(settings):
         raise RuntimeError("检测到已有设置，请使用尚未初始化的独立测试用户")
 
 
-def require_empty_bridge():
+def read_debug_state():
     code, state = http("GET", "/v1/debug/state", token=TOKEN)
     if code != 200 or state.get("ok") is not True:
         raise RuntimeError("调试桥不可用")
+    return state
+
+
+def settings_revision(state):
+    if "settings_revision" not in state:
+        return None
+    revision = state["settings_revision"]
+    if type(revision) is not int or revision < 1:
+        raise RuntimeError("调试桥返回无效的设置修订号")
+    return revision
+
+
+def require_empty_bridge():
+    state = read_debug_state()
     stats = state.get("stats")
     if (not isinstance(stats, dict)
             or any(type(stats.get(key)) is not int or stats[key] != 0
@@ -252,6 +273,7 @@ def require_empty_bridge():
             or type(stats.get("persona_version")) is not int or stats["persona_version"] not in (0, 1)
             or any(state.get(key) != [] for key in ("attitudes", "summaries", "memories", "tool_audit", "evolutions"))):
         raise RuntimeError("无法确认 App 资料为空，请使用空白的独立测试用户")
+    return settings_revision(state)
 
 
 def remove_mapping(direction, endpoint):
@@ -271,10 +293,26 @@ def wait_mock(mock, ready_file):
     raise RuntimeError("本地 mock 模型未就绪，请核对宿主端口")
 
 
-def save_settings(settings):
-    code, response = http("POST", "/v1/debug/settings", settings, token=TOKEN)
-    if code != 200 or response.get("ok") is not True or wait_ping() is None:
-        raise RuntimeError("写入隔离测试设置失败或桥接未就绪")
+def save_settings(settings, expected, *, require_empty=False):
+    body = dict(settings)
+    if expected is not None:
+        body["expect_revision"] = expected
+    if require_empty:
+        body["require_empty_data"] = True
+    code, response = http("POST", "/v1/debug/settings", body, token=TOKEN)
+    if code == 409:
+        conflict = response.get("code")
+        if conflict == "settings_conflict":
+            raise RuntimeError("settings_conflict: App 设置修订号已变化，停止写入")
+        if conflict == "data_not_empty":
+            raise RuntimeError("data_not_empty: App 已有资料，停止写入")
+    if code != 200 or response.get("ok") is not True:
+        raise RuntimeError("写入隔离测试设置失败")
+
+
+def restore_settings(settings):
+    code, response = http("POST", "/v1/debug/reset", {"settings": settings}, token=TOKEN)
+    return code == 200 and response.get("ok") is True and response.get("settings_restored") is True
 
 
 def main():
@@ -287,8 +325,9 @@ def main():
     parser.add_argument("--device-llm-port", type=port, required=True)
     parser.add_argument("--host-llm-port", type=port, required=True)
     parser.add_argument("--plugin-version", default=None, help="默认为插件源码版本")
+    parser.add_argument("--keep-data", action="store_true", help="保留测试资料及设置，供人工检查现场")
     args = parser.parse_args()
-    if args.user <= 0:
+    if args.user <= 0 or args.user == 999:
         parser.error("请使用独立测试用户")
     if args.host_bridge_port == args.host_llm_port or args.device_bridge_port == args.device_llm_port:
         parser.error("同一侧的桥接端口和 mock 模型端口须分开")
@@ -297,15 +336,31 @@ def main():
     BRIDGE_PORT, FORWARD_PORT = args.device_bridge_port, args.host_bridge_port
     LLM_PORT, PLUGIN_VERSION = args.device_llm_port, args.plugin_version or plugin_version()
     BRIDGE = f"http://127.0.0.1:{FORWARD_PORT}"
-    require_isolated_user()
-    print(f"==== WeChatAI Android E2E · user {USER_ID} ====")
-    start = adb("shell", "am", "start", "--user", str(USER_ID), "-W", "-n", f"{PKG}/.ui.MainActivity")
-    if start.returncode or "Error" in start.stdout or "Error" in start.stderr:
-        raise RuntimeError("无法启动隔离用户中已安装的 App")
-    TOKEN, old = read_token()
-    require_blank_settings(old)
+    recovery = "未写入"
+
+    def report_instance():
+        print(f"测试实例: user={USER_ID} serial={SERIAL} 恢复={recovery}")
+
+    def recover():
+        nonlocal recovery
+        try:
+            restored = restore_settings(old)
+        except Exception:
+            restored = False
+        recovery = "成功" if restored else "失败"
+        if not restored:
+            print("警告：测试用户残留本次资料，复跑前须手工清理或新建用户", file=sys.stderr)
 
     with ExitStack() as cleanup:
+        cleanup.callback(report_instance)
+        require_isolated_user()
+        print(f"==== WeChatAI Android E2E · user {USER_ID} ====")
+        start = adb("shell", "am", "start", "--user", str(USER_ID), "-W", "-n", f"{PKG}/.ui.MainActivity")
+        if start.returncode or "Error" in start.stdout or "Error" in start.stderr:
+            raise RuntimeError("无法启动隔离用户中已安装的 App")
+        TOKEN, old = read_persisted_settings()
+        require_blank_settings(old)
+
         forwarded = adb("forward", "--no-rebind", f"tcp:{FORWARD_PORT}", f"tcp:{BRIDGE_PORT}")
         if forwarded.returncode:
             raise RuntimeError("无法申请专用 adb forward")
@@ -313,7 +368,7 @@ def main():
         if wait_ping() is None:
             raise RuntimeError("隔离用户的桥接服务未就绪")
         check("App 桥接服务可用", True)
-        require_empty_bridge()
+        initial_revision = require_empty_bridge()
 
         code, _ = http("GET", "/v1/ping")
         if code != 401:
@@ -340,12 +395,17 @@ def main():
         cleanup.callback(remove_mapping, "reverse", f"tcp:{LLM_PORT}")
 
         # 首次写入前复核，避免覆盖准备期间出现的配置或资料。
-        token, latest = read_token()
-        if token != TOKEN or latest != old:
+        token, latest, revision = read_token()
+        if token != TOKEN or latest != old or initial_revision != revision:
             raise RuntimeError("测试准备期间桥接配置已变化")
-        require_empty_bridge()
         settings = base_settings(TOKEN)
-        save_settings(settings)
+        save_settings(settings, revision, require_empty=True)
+        if args.keep_data:
+            recovery = "保留(--keep-data)"
+        else:
+            cleanup.callback(recover)
+        if wait_ping() is None:
+            raise RuntimeError("写入隔离测试设置后桥接未就绪")
         check("下发模型/行为配置且桥接可用", True)
 
         # 6. 插件配置接口
@@ -409,10 +469,10 @@ def main():
         # 12. 暂停
         paused_settings = json.loads(json.dumps(settings))
         paused_settings["paused"] = True
-        save_settings(paused_settings)
+        save_settings(paused_settings, settings_revision(read_debug_state()))
         code, body = http("POST", "/v1/event", event_payload("e2e-paused", "暂停时不要回复"), token=TOKEN)
         check("暂停后跳过回复", body.get("action") == "skip" and body.get("reason") == "paused", json.dumps(body, ensure_ascii=False))
-        save_settings(settings)
+        save_settings(settings, settings_revision(read_debug_state()))
 
         # 13. 心跳
         code, body = http("POST", "/v1/heartbeat", {"login_wxid": "wxid_e2e_self", "plugin_version": PLUGIN_VERSION, "host_ver": "8.0.71"}, token=TOKEN)
@@ -454,7 +514,7 @@ def main():
     print(f"通过: {passed}，失败: {len(failed)}")
     for f in failed:
         print("  ✗ " + f)
-    return 0 if not failed else 1
+    return 0 if not failed and recovery != "失败" else 1
 
 
 if __name__ == "__main__":

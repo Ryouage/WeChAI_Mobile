@@ -1583,3 +1583,10 @@ python -m unittest discover -s test/e2e-host -v
 清理：用户 13 已删除，模拟器仅剩 Owner。证据：`.gradle/review-user/oem-backup-sentinel-20261206/`（pre/post-restore-md5.txt、verdict.txt）。
 
 局限：LocalTransport 为本地磁盘传输，验证的是 FullBackup 排除管线；OEM 云传输（如 GMS BackupTransportService）与真实设备迁移（device-transfer 段）的传输层行为仍需相应环境，但排除规则由同一 FullBackup 引擎执行，本测试已覆盖规则生效性。
+
+### 18.26 P2-C 隔离 E2E 首写保护与退出恢复
+
+- 首写在 App 内同时检查设置修订号与消息、记忆、联系人数。409 `settings_conflict` 表示设置已变化，409 `data_not_empty` 表示已有资料。两种情况均立即中止，释放本次映射和 mock。只有收到首写成功响应才会注册退出恢复。
+- 默认退出时，在撤销映射与停止 mock 前调用 `/v1/debug/reset`，清空本轮测试资料并恢复原设置，以便复跑。业务断言失败时也会尝试恢复。输出的测试实例行包含用户、序列号及恢复结果。恢复失败会告警并以非零状态退出，复跑前需手工清理或新建用户。
+- `--keep-data` 保留测试资料和测试设置，供人工检查现场。旧 debug App 若缺少修订号，脚本会省略 `expect_revision`。自动恢复需要支持 `settings_restored` 的 debug App，使用旧版人工留档时可显式传入 `--keep-data`。
+- 本轮验证在主机离线执行。设备 E2E 待模拟器窗口，仅限预装 debug App、无微信且设置和资料为空白的独立次用户。现有手机的 user 0 和 user 999 不参与。

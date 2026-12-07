@@ -7,16 +7,22 @@ import com.wechatai.app.core.bridge.EventGate
 import com.wechatai.app.core.bridge.HttpRequest
 import com.wechatai.app.core.bridge.HttpResponseData
 import com.wechatai.app.core.bridge.HttpRouter
+import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.config.PluginTriggerConfig
 import com.wechatai.app.core.config.SettingsRedaction
 import com.wechatai.app.core.util.Json
 import com.wechatai.app.core.llm.RequestBudget
+import com.wechatai.app.data.SettingsRepository
 import java.net.SocketTimeoutException
 import org.json.JSONObject
 import java.net.URLDecoder
 
 /** 桥接路由：鉴权、限频、事件处理、状态查询 */
 class BridgeController(private val container: AppContainer) : HttpRouter {
+    private val debugSettings = DebugSettingsRoutes(
+        container.settings, container::debugDataIsEmpty, container::withDebugDataWrite,
+        container::resetAllData, { container.restartBridge() },
+    )
 
     override fun preflight(request: HttpRequest): HttpResponseData? {
         if (!BridgeAuth.visible(request.path, BuildConfig.DEBUG)) {
@@ -42,17 +48,14 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
             request.method == "GET" && (request.path == "/" || request.path == "/health") -> {
                 HttpResponseData(200, statusPage(), "text/html; charset=utf-8")
             }
-            BuildConfig.DEBUG && request.method == "POST" && request.path == "/v1/debug/settings" -> debugSettings(request.body)
+            BuildConfig.DEBUG && request.method == "POST" && request.path == "/v1/debug/settings" -> debugSettings.save(request.body)
             BuildConfig.DEBUG && request.method == "GET" && request.path == "/v1/debug/state" -> json(200, debugState())
             BuildConfig.DEBUG && request.method == "POST" && request.path == "/v1/debug/consolidate" -> debugConsolidate(request.body)
             BuildConfig.DEBUG && request.method == "POST" && request.path == "/v1/debug/reflect" -> debugReflect()
             // C4.4/C4.2：历史媒体重识别 + 带媒体历史消息查询（仅 debug）
             BuildConfig.DEBUG && request.method == "POST" && request.path == "/v1/debug/media/reanalyze" -> debugMediaReanalyze(request.body)
             BuildConfig.DEBUG && request.method == "GET" && request.path == "/v1/debug/media/history" -> json(200, debugMediaHistory(request.query))
-            BuildConfig.DEBUG && request.method == "POST" && request.path == "/v1/debug/reset" -> {
-                container.resetAllData()
-                json(200, JSONObject().put("ok", true))
-            }
+            BuildConfig.DEBUG && request.method == "POST" && request.path == "/v1/debug/reset" -> debugSettings.reset(request.body)
             else -> json(404, BridgeJson.errorResponse("not_found", "未知接口"))
         }
     }
@@ -192,19 +195,6 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
 
     // ---------- 仅 debug 构建可用的测试接口 ----------
 
-    private fun debugSettings(body: String): HttpResponseData {
-        return try {
-            val o = Json.obj(body) ?: return json(400, BridgeJson.errorResponse("bad_request", "invalid json"))
-            val next = com.wechatai.app.core.config.AppSettings.fromJson(o)
-            val oldPort = container.settings.current().bridge.port
-            container.settings.save(next)
-            val response = json(200, JSONObject().put("ok", true))
-            if (next.bridge.port == oldPort) response else response.copy(afterResponse = { container.restartBridge() })
-        } catch (e: Exception) {
-            json(500, BridgeJson.errorResponse("internal_error", "设置保存失败"))
-        }
-    }
-
     /** debug：最近日志（可带 limit 参数，默认 100，范围 1..500） */
     private fun debugLogs(query: String): JSONObject {
         val limit = queryParam(query, "limit")?.toIntOrNull()?.coerceIn(1, 500) ?: 100
@@ -235,9 +225,7 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
     }
 
     private fun debugState(): JSONObject {
-        val cfg = container.settings.current()
-        // P1-1：四个密钥字段（provider/vision/search 的 apiKey 与 bridge.token）统一走 SettingsRedaction 掩码
-        val settingsJson = SettingsRedaction.maskedSettings(cfg)
+        val settingsState = debugSettings.state()
         val persona = container.db.getPersona()
         val attitudes = org.json.JSONArray()
         container.db.listAttitudes().forEach { a ->
@@ -263,9 +251,7 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
         }
         val stats = container.db.stats()
         val state = container.stateSnapshot()
-        return JSONObject()
-            .put("ok", true)
-            .put("settings", settingsJson)
+        return settingsState
             .put("persona", JSONObject()
                 .put("version", persona.version)
                 .put("self_narrative", persona.selfNarrative)
@@ -442,4 +428,85 @@ class BridgeController(private val container: AppContainer) : HttpRouter {
         }
 
 
+}
+
+/** Settings and data operations shared by the authenticated debug routes. */
+internal class DebugSettingsRoutes(
+    private val settings: SettingsRepository,
+    private val dataIsEmpty: () -> Boolean,
+    private val withDataWrite: (() -> HttpResponseData) -> HttpResponseData,
+    private val clearData: () -> Unit,
+    private val restartBridge: () -> Unit,
+) {
+    fun state(): JSONObject = synchronized(settings) {
+        JSONObject().put("ok", true)
+            .put("settings", SettingsRedaction.maskedSettings(settings.current()))
+            .put("settings_revision", settings.revision())
+    }
+
+    fun save(body: String): HttpResponseData {
+        val json = Json.obj(body) ?: return badRequest("invalid json")
+        val expected = when (val value = json.remove("expect_revision")) {
+            null -> null
+            is Int -> value.toLong()
+            is Long -> value
+            else -> return badRequest("expect_revision must be an integer")
+        }
+        val requireEmpty = when (val value = json.remove("require_empty_data")) {
+            null -> false
+            is Boolean -> value
+            else -> return badRequest("require_empty_data must be a boolean")
+        }
+
+        return try {
+            val next = AppSettings.fromJson(json)
+            val save = { saveSettings(next, expected, requireEmpty) }
+            if (requireEmpty) withDataWrite(save) else save()
+        } catch (e: Exception) {
+            error(500, "internal_error", "设置保存失败")
+        }
+    }
+
+    private fun saveSettings(next: AppSettings, expected: Long?, requireEmpty: Boolean): HttpResponseData =
+        synchronized(settings) {
+            if (requireEmpty && !dataIsEmpty()) {
+                return@synchronized error(409, "data_not_empty", "测试资料非空")
+            }
+            val oldPort = settings.current().bridge.port
+            if (expected == null) {
+                settings.save(next)
+            } else if (!settings.saveIfRevision(next, expected)) {
+                return@synchronized error(409, "settings_conflict", "设置修订号已变化")
+            }
+            success(oldPort)
+        }
+
+    fun reset(body: String): HttpResponseData {
+        val json = Json.obj(body)
+        val value = json?.optJSONObject("settings")
+        if (json?.has("settings") == true && value == null) return badRequest("settings must be an object")
+
+        return try {
+            val restored = value?.let(AppSettings::fromJson)
+            withDataWrite {
+                synchronized(settings) {
+                    val oldPort = settings.current().bridge.port
+                    clearData()
+                    if (restored != null) settings.save(restored)
+                    success(oldPort, JSONObject().put("settings_restored", restored != null))
+                }
+            }
+        } catch (e: Exception) {
+            error(500, "internal_error", "资料清理或设置恢复失败")
+        }
+    }
+
+    private fun success(oldPort: Int, json: JSONObject = JSONObject()): HttpResponseData =
+        HttpResponseData(200, json.put("ok", true).toString(),
+            afterResponse = restartBridge.takeIf { settings.current().bridge.port != oldPort })
+
+    private fun badRequest(message: String): HttpResponseData = error(400, "bad_request", message)
+
+    private fun error(status: Int, code: String, message: String): HttpResponseData =
+        HttpResponseData(status, BridgeJson.errorResponse(code, message).toString())
 }

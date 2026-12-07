@@ -7,6 +7,14 @@
 - 每个入队事件最多发出一次 `POST /v1/event`，失败也不重试。唤醒探测最多请求三次 `GET /v1/ping`。
 - 当前协议为 **v1**。交付版本与工作区修订见 `HANDOVER_NEXT.md`。Phase B 的图片字段、Phase C1 的表情包语义字段与 Phase C3 的回复媒体 `reply.media` 全部可选，`protocol` 仍为 **1**，新旧 App/插件可互相兼容（兼容矩阵见 §3.1 / §3.2）。**Phase C4.1/C4.3（视觉描述缓存/成本统计）与 C4.2/C4.4（媒体落库 DB v2 / 历史媒体重识别）均为 App 内部改动，未新增任何协议字段**（C4.2/C4.4 的调试接口仅 debug 构建、不参与插件协议）。
 
+### 调试设置与恢复（仅 debug 构建）
+
+| 路由 | 约定 |
+| --- | --- |
+| `GET /v1/debug/state` | 返回整数 `settings_revision`，从 1 开始，每次保存递增，App 进程重启后重新计数。响应中的设置仍对凭证做掩码。 |
+| `POST /v1/debug/settings` | 完整设置 JSON 可附带同级字段 `expect_revision`（整数）和 `require_empty_data`（布尔值，默认 `false`）。修订号不匹配返回 409 `settings_conflict`，要求空库时若消息、记忆或联系人数非零则返回 409 `data_not_empty`。两种拒绝均保留当前设置。省略两个字段时直接保存。 |
+| `POST /v1/debug/reset` | 显式调用时清空资料。可在请求体提供 `{"settings": {...}}`，清空后保存该完整设置。成功响应包含 `settings_restored`，只清空资料时值为 `false`。空请求体或无 `settings` 字段的对象沿用只清空资料的行为。 |
+
 ## 1. GET /v1/ping
 
 响应：
