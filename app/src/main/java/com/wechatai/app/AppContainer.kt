@@ -495,11 +495,12 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
     fun clearContactData(talker: String) = withContact(talker) {
         synchronized(memoryWorkLock) {
             db.clearContactData(talker)
+            // 先作废在途作业：文件删除即使抛异常，也不得让已清空联系人的记忆写回。
+            memoryJobs[talker]?.invalidated = true
+            memoryJobs[null]?.invalidated = true
             // 文件删除独立于 SQLite 事务。共享临界区使记忆作业看不到中间态。
             // 锁序：memoryWorkLock → MediaCache 的 FILE_LOCK。
             mediaCache.deleteForOwner(talker)
-            memoryJobs[talker]?.invalidated = true
-            memoryJobs[null]?.invalidated = true
         }
         updateState {
             if (mediaCache.isOwnedPath(it.lastMediaPath, talker)) {

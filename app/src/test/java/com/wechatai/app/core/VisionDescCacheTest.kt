@@ -172,6 +172,24 @@ class VisionDescCacheTest {
     }
 
     @Test
+    fun invalidCopiedFromValuesParseAsNull() {
+        // 白名单只接受 owner/legacy；其余值（含空串、任意文本、非字符串）解析为 null，旧数据兼容。
+        val base = JSONObject()
+            .put("desc", "d").put("provider_type", "openai")
+            .put("provider_base_url", "http://x").put("model", "m").put("at", 1L)
+        // 注：org.json 的 optString 对非字符串值返回其字符串形式（如 42→"42"），仍落在白名单外→null。
+        for (invalid in listOf("", "unknown", "OWNER", "legacy ", "wxid_real")) {
+            val json = JSONObject(base.toString()).put("copied_from", invalid).toString()
+            assertNull("copied_from=$invalid", CachedVisionDesc.fromJson(json)?.copiedFrom)
+        }
+        // 数字 42 经 optString 强转为 "42"，不在白名单 → null（行为正确，断言口径与实现一致）。
+        val nonString = JSONObject(base.toString()).put("copied_from", 42).toString()
+        val parsed = CachedVisionDesc.fromJson(nonString)
+        assertNull("actual=" + parsed?.copiedFrom + " json=" + nonString, parsed?.copiedFrom)
+        assertNull(CachedVisionDesc.fromJson(base.toString())?.copiedFrom)
+    }
+
+    @Test
     fun blankKeyIsIgnored() {
         val store = MapStore()
         val cache = VisionDescCache(store)

@@ -112,6 +112,8 @@ class VisionDescCache(private val store: VisionDescStore) {
         } catch (_: Exception) {
             null
         } ?: return null
+        // copied_from 记录直接 donor 的类型（legacy=无归属旧条目 / owner=其他会话条目），
+        // 链式复制时表示上一跳来源而非最终来源；latency/tokens 保留那次真实 API 调用的原值。
         val copy = donor.copy(at = at, copiedFrom = if (donorKey == legacyKey) "legacy" else "owner")
         storeEntry(target, copy)
         return copy
