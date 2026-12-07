@@ -1629,3 +1629,18 @@ python -m unittest discover -s test/e2e-host -v
 - **语音夹具 instrumented 10/10（0 跳过）**：用户授权新录专用语音，主账号→分身真实发送，1.4.6 精确匹配+转码（b64Len=26368，P2-E 新守卫下真机语音路径回归通过）；取 App 媒体缓存的转码 mp3（19,776B，MPEG-2 低采样率）作夹具，`am instrument --user 999` VoiceWav 套件 **10/10 全过**（含「真实微信语音转码产物解码成功」与「连续快速解码三次」）。夹具验后从设备 filesDir 与本地证据目录删除（未发 ASR、未交主模型）。证据 `instrument-voicewav-fixture.log`。
 - **踩坑**：模拟器次用户须先 `am start-user -w <id>` 再 `am switch-user`（直接 switch 未启动用户报 Failed to switch）；停读探针服务器与插件的时序须 epoch 对齐归因，避免把服务器侧延迟误判为插件缺陷。
 - 至此 §18.27 待设备验证四项全部完成。剩余遗留：OEM 云传输/真实设备迁移（需相应环境）、护栏账号替换分支（待自然场景）、P3 观察项（escapeVisionData 标签名前空白变体、debug/settings 维护池等）。
+
+### 18.30 12-07 账号好友通讯录同步离线验证
+
+- App JVM 使用 `gradlew :app:testDebugUnitTest --rerun-tasks --no-daemon` 全量重编译，398 通过、0 失败、0 跳过。新增 SQLite v2 → v3 迁移契约、重复执行和旧数据保留测试，并验证批次写入、同账号快照替换、跨账号清理、并集计数、显示名和通讯录标记、按联系人和全量清理、路由鉴权与字段边界以及调试状态。
+- 插件使用 `bash test/plugin-harness/run.sh mock`，186 通过、0 失败。新增首次心跳同步、分批请求体、好友过滤、异常项跳过、停用和登出、读取及上传期间切换账号、404 后消息回归以及 24 小时节流验证。
+- E2E 主机使用 `python -X utf8 -m unittest discover -s test/e2e-host -v`，现有 22 项主机检查全通过。
+- 变异验证入口由总指挥执行并记录在 mutation-manifest。禁用 `wcaiSyncContactsAt` 发请求前的账号核对应使 harness 的「读取好友期间切换账号时整次丢弃」失败。禁用 `ContactsBatch.startsSnapshot` 应使 `completeFirstBatchReplacesSnapshotAndLaterBatchesAppend` 和 `sqliteUsesSnapshotAndOwnerPredicatesAndCountsTheUnion` 失败。
+
+**R1 变异入口（由总指挥执行）**
+
+- 删除 `BridgeController.handle` 将 `POST /v1/contacts` 交给 `ContactsSyncRoute` 的分发分支，`bridgeDispatchesContactsAndReportsActualStoredCount` 应失败。该夹具调用实际控制器的 `handle`，并检查底层存储行与响应计数。
+- 在生产 `ContactsSql.applyBatch` 中禁用快照删除或单行写入，`sqliteUsesSnapshotAndOwnerPredicatesAndCountsTheUnion` 应失败。从 `DbSchema.CLEAR_ALL_TABLES` 移除 `contacts`，`sqliteClearAllTableListDeletesContacts` 应失败。两项均使用真实 SQLite。
+- 禁用 `ContactsSync.invalidateOnClear` 的代次递增，或禁用 `ContactsSync.storeBatch` 对后续批次的代次检查，`clearAllRejectsAnInFlightBatchAndAllowsAFreshSnapshot` 和 `clearContactDataAlsoRejectsAnInFlightBatchWithoutPurgingOtherContacts` 均应失败。用例检查 409、零写入及新代次。删掉插件后续批次的 `sync_generation` 或继续发送 409 后的批次，应使 harness 的代次透传或停止上传断言失败。
+- harness 通过 `wcaiSyncContactsAt(now)` 注入时间。禁用 `wcaiContactsBackoffUntil` 的检查，应使 404 或 401 退避期内跳过读取、上传和日志的断言失败。
+- R1 返工后独立复跑基线为 App JVM 406/0/0（`--rerun-tasks`，25 个任务执行）、harness 198/0、E2E 主机 22 OK。变异 M3（禁用 `generation++`）捕获 2 项失败，M4（从 `CLEAR_ALL_TABLES` 移除 `contacts`）捕获 1 项失败，恢复后全绿，证据见 `mutation-manifest.md`。
