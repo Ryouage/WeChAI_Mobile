@@ -1610,3 +1610,13 @@ python -m unittest discover -s test/e2e-host -v
 4. **插件 1.4.6** 获批后部署真机。版本升至 `1.4.6`，`main.java` 与 onLoad 构建串均为 `20261207b`。备份后整目录重推并保留设备上的 `config.prop`，重启微信使 WAuxiliary 重新加载脚本，再核对加载日志。
 
 现有手机继续遵守 `HANDOVER_NEXT.md` §0.0-9 的数据保护约束。设备 E2E 仅使用模拟器，现有手机禁止运行 `connectedDebugAndroidTest`、卸载或清空数据。获批执行分身插桩时，仅同签名覆盖测试 APK，并使用 `am instrument --user 999` 和独立夹具。
+
+### 18.28 12-07 真机设备验证（OnePlus 8d70e509，§18.27 待验证项 1/2/4 完成）
+
+- **同签名覆盖安装**：master `400c054` 构建 App APK 与 androidTest APK，apksigner 证书 SHA-256 `a49d3249…f85aee` 与设备已装指纹一致；`adb install -r` 双 APK 成功。安装前后双用户 settings SHA-256 与 DB 尺寸完全一致（`pre/post-install-state.txt`），instrumented 跑完后复核仍一致。全程未运行 connectedDebugAndroidTest、未卸载、未清数据。
+- **instrumented 22 项（am instrument --user 999）**：20 通过、0 失败、2 假设跳过（真实语音夹具缺失——12-06 验收后已按隐私红线清理；公网腾讯 CDN DNS/TLS 用例按既有假设条件跳过）。**P3-B 新用例「同一静音夹具连续快速解码三次」真机 PASS**（厂商 codec 上 join 先行释放顺序无崩溃、无回归）；VoiceWav 其余 8 项合成夹具用例全过。证据 `instrument-999-full.log`。
+- **分身插件 1.4.6 部署**：设备侧 cp 备份 9 文件（md5 8/8 核对一致，`plugin-999-before-bin/`；`adb shell su cat` 文本模式会破坏字节，备份必须走设备侧 cp + adb pull），逐文件覆盖 5 个差异文件（main.java/info.prop/Bridge/Http/Service），config.prop 未触碰（mtime 保持运行时同步值）。部署后 9/9 md5 与工作区一致。root `am force-stop --user 999 com.tencent.mm` + `am start --user 999 LauncherUI` 重启分身微信（shell 身份 monkey/am 默认作用 user0，分身操作必须 su 且显式 --user 999），plugin.log 出现 **`v1.4.6 已加载 · 构建 20261207b · 桥接 127.0.0.1:18766`**。
+- **P2-B 真机业务验证（新 SocketChannel 写路径）**：加载后心跳经新写路径成功（App `收到插件心跳`，plugin_last_seen 非 0）；**真实文本闭环 PASS（用户确认）**——主账号→分身一条文本，App `收到消息 type=text·3字` → 真实模型 914ms → 插件 `已回复 樱尾羽希 · 1 段 · 947ms`，用户确认微信收到预期回复且仅一条。replies_today=1。证据 `heartbeat-verified.txt`、`plugin-closed-loop.log`、`closed-loop-state.txt`。
+- **观察（非缺陷，与 §0.0-19 既往一致）**：① 分身 App 被 ColorOS 冻结时 18766 无监听、插件 ConnectException，拉前台即恢复；② 微信进程 cgrp 退到 h-background 后 worker poll tick 延迟（线程栈证实 worker 存活于 LinkedBlockingQueue.poll，两次 kill -3 dump schedstat 有增量），微信回前台后心跳即达——心跳/配置同步依赖宿主前台调度，属 ColorOS 后台管控既有行为。
+- **清理**：临时 forward tcp:28766 已撤；设备 /data/local/tmp 备份副本已删（本地 `.gradle/review-user/device-20261207/plugin-999-before-bin/` 保留可恢复原插件）；未触碰机主 user0 插件（仍 1.4.3 停用）与双关红线。
+- **仍待验证**：§18.27 第 3 项设备 E2E 新合同复跑（模拟器空白次用户）；P2-B 停读对端的最坏情形真机复现（本轮为正常业务路径验证，harness 已覆盖停读夹具）；真实语音夹具 instrumented 用例（需用户另行授权专用录音）。
