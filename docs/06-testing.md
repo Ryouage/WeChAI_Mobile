@@ -1644,3 +1644,12 @@ python -m unittest discover -s test/e2e-host -v
 - 禁用 `ContactsSync.invalidateOnClear` 的代次递增，或禁用 `ContactsSync.storeBatch` 对后续批次的代次检查，`clearAllRejectsAnInFlightBatchAndAllowsAFreshSnapshot` 和 `clearContactDataAlsoRejectsAnInFlightBatchWithoutPurgingOtherContacts` 均应失败。用例检查 409、零写入及新代次。删掉插件后续批次的 `sync_generation` 或继续发送 409 后的批次，应使 harness 的代次透传或停止上传断言失败。
 - harness 通过 `wcaiSyncContactsAt(now)` 注入时间。禁用 `wcaiContactsBackoffUntil` 的检查，应使 404 或 401 退避期内跳过读取、上传和日志的断言失败。
 - R1 返工后独立复跑基线为 App JVM 406/0/0（`--rerun-tasks`，25 个任务执行）、harness 198/0、E2E 主机 22 OK。变异 M3（禁用 `generation++`）捕获 2 项失败，M4（从 `CLEAR_ALL_TABLES` 移除 `contacts`）捕获 1 项失败，恢复后全绿，证据见 `mutation-manifest.md`。
+
+### 18.31 12-08 通讯录同步真机验收（用户确认 PASS）
+
+- App v2→v3 迁移：同签名覆盖安装（证书与已装一致），双用户 settings SHA 不变；双库 user_version=3、contacts 表建立，8 张旧表行数相等且 messages/memories/kv/attitudes 逐行内容一致（安装前 DB 已备份）。
+- 分身插件 1.4.7（20261207c）：cp 备份→6 文件覆盖→9/9 md5 与工作区一致，config.prop 未碰；重启后加载+配置同步成功。
+- getFriendList() 专项与闭环：首次同步 `n=3 batches=1 ok=1 cost=111`（0 WARN）；contacts 3 行（昵称/真实备注可读，本人/公众号/系统账号过滤）；attitudes/messages 零污染；stats.contacts=4=UNION 去重；UI 联系人页 2 互动档案+2「通讯录」徽标好友，用户确认。
+- 红线：机主双关保持、分身 ASR 关闭、无卸载/清数据；临时 forward 与设备临时文件已清理。dist 已刷新（APK `c358a7b6…` + 1.4.7 ZIP `12232e7f…`，9 文件逐字节一致）。
+- 踩坑：Activity 为 `.ui.MainActivity`；`monkey --user 999` 拉起 user0 微信，分身须显式 `am start --user 999`；ADB 瞬时 offline 用 `adb reconnect offline` 恢复。
+- 证据：`.gradle/review-user/contact-sync-device-20261208/`（VERDICT.md、DB 副本、plugin-999-before/、UI dump、md5 清单）。
