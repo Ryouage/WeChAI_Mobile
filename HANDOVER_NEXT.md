@@ -283,7 +283,7 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 - **§18.27 待设备验证四项全部完成**。踩坑：模拟器次用户先 `am start-user -w` 再 switch；停读探针时序须 epoch 对齐归因。详见 docs/06 §18.29。
 - 剩余遗留：OEM 云传输/真实迁移（需环境）、护栏账号替换分支（待自然场景）、P3 观察项、ASR 日常启用决策（需用户拍板）。
 
-### 28. 12-07 账号好友通讯录同步（feat/contact-sync-20261207，离线交付，待真机验收）
+### 28. 12-07 账号好友通讯录同步（feat/contact-sync-20261207，离线交付；真机验收已于 §0.0-29 完成）
 
 **需求**：用户要求"读取账号联系人"——此前联系人=attitudes 行，仅收到消息才建档。本轮插件经 WAuxiliary `getFriendList()`（官方文档 PluginContactMethod.md:63，SettingsUi 白名单选择器已在用）读当前登录账号好友通讯录，同步到 App，未聊过天的好友也出现在联系人列表。
 
@@ -404,7 +404,7 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 | `test/plugin-harness/` | 插件 JVM 仿真测试（BeanShell + MockHost，完整工作区 **199 项通过**） | 改插件时读 |
 | `tools/` | 构建/部署/测试脚本、Mock LLM（含视觉模式） | 用到时读 |
 | `docs/` | 01 架构、02 桥接协议、03 安装、04 记忆人格、05 工具安全、06 测试、07 限制 | 选读（细节权威文档） |
-| `dist/` | 交付物：App 1.8.1 APK（12-04 重构建）+ 插件 1.4.3 zip（保留上一交付 1.7.12 / 1.4.2） | 发布时更新 |
+| `dist/` | 交付物：App 1.8.1 APK（12-08 重构建，内置插件 1.4.7）+ 插件 1.4.7 zip（历史 1.7.12 / 1.4.2 / 1.4.3 / 1.4.6 保留） | 发布时更新 |
 | `reports/` | 真机验收截图证据（gitignored） | 只看证据，不要读 |
 | `resume.sh` | 一键构建+单测+插件打包 | 必读命令 |
 
@@ -435,7 +435,7 @@ ASR 提交 `c7d6f2c` 误将 voice2 代码块插入 `wcaiResolveOriginalByMd5` / 
 23. `plugin/WeChatAI/src/Http.java`（**v1.3.2 重写响应读取：分块 byte[16KB] + 一次性 UTF-8 解码；4MB 上限；不得回退逐字符读**）
 24. `test/plugin-harness/src/harness/MockMsg.java`（测试用消息对象：text/image/emoji/**imgPath/imageMsgNull**；C1 表情用例直接用 `content` 传入原始 XML）
 25. `test/plugin-harness/src/harness/MockHost.java`（**C3：`sentImages`、`MOCK_MEDIA_BYTES`、`replyMode=media/media-bad`**）
-26. `test/plugin-harness/src/harness/Harness.java`（插件仿真测试入口/**67 断言**，Phase B 用例在 #12 附近、C1 表情 XML 用例在其后、C3 媒体回复用例在 #14）
+26. `test/plugin-harness/src/harness/Harness.java`（插件仿真测试入口/**199 项断言**，Phase B 用例在 #12 附近、C1 表情 XML 用例在其后、C3 媒体回复用例在 #14、通讯录同步用例在尾部）
 27. `test/plugin-harness/src/android/os/PowerManager.java`（JVM stub；缺它 harness 会 loadJava 失败）
 28. `app/src/test/java/com/wechatai/app/core/MediaFetcherTest.kt`（**C1 新增：SSRF 白名单 + HttpMediaFetcher 失败语义，纯 JVM 不联网**）
 29. `tools/install_on_target.sh`（内置默认 APK 已指向 `dist/WeChatAI-App-1.8.1-debug.apk`）、`tools/build_plugin.py`、`tools/check_target.sh`、`tools/mock_llm.py`（**视觉模式 + C3 重发意图 mock**）
@@ -568,7 +568,7 @@ App(com.wechatai.app, FGS 常驻)
 - adb 已加入 PATH；目标设备序列号 `8d70e509`（USB；**设备有锁屏密码，真机操作前确认已解锁**）
 - 目标机：OnePlus PJZ110 / Android 17 (SDK 37) / KernelSU + Zygisk LSPosed / 微信 8.0.65 / WAuxiliary 1.2.7.r1499.4dcd678
 - App 包名：`com.wechatai.app`；**App 1.8.1（versionCode 31，targetSdk 34，minSdk 26，debug；DB v2）**；**同时装在 user0 与 user999**
-- 最后一次真机记录见 §0.0-18（12-06 部署验收；此前闭环验收见 §0.0-11）。机主 user 0 使用 1.4.3，插件目录为 `/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`。分身 user 999 使用 **1.4.5 `20261206a`**，目录为 `/storage/emulated/999/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`。分身自动 ASR 关闭，机主 App 暂停且插件停用。获批更新时先备份，逐文件覆盖并保留 `config.prop`。
+- 最后一次真机记录见 §0.0-29（12-08 通讯录同步验收；此前闭环验收见 §0.0-26/11）。机主 user 0 使用 1.4.3（停用），插件目录为 `/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`。分身 user 999 使用 **1.4.7 `20261207c`**，目录为 `/storage/emulated/999/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/`。分身自动 ASR 关闭，机主 App 暂停且插件停用。获批更新时先备份，逐文件覆盖并保留 `config.prop`。
 - 交付物与 sha256：
   - `dist/WeChatAI-App-1.8.1-debug.apk` = `c358a7b63e783383f49434d97d86e2a9cb1511b21fa3ae2697c499f12fe657fc`（**当前交付，2026-12-08 重构建**：含通讯录同步，内置插件 1.4.7/20261207c，DB v3；12-07 构建 `134495ca…` 与更早构建 git 历史可回溯；versionCode 仍为 31，覆盖安装无需降级参数）
   - `dist/WeChatAI-App-1.7.12-debug.apk` = `8ad1ab951b7169995b6c4e3278e59ddf2b7961a4a1143ccf056ac0a191ab665b`（历史交付，保留）
@@ -577,7 +577,7 @@ App(com.wechatai.app, FGS 常驻)
   - `dist/WeChatAI-Plugin-1.4.3.zip` = `e41dd73a3d197601eeebbb0986504e8db4b07ce484bc0a20b80c9bd0996948f7`（历史交付，机主插件仍在用，保留）
   - `dist/WeChatAI-Plugin-1.4.2.zip` = `5cf82e2d3409ca64237e55029dac8feb01f319d8f94b20e63e1ca10b3b1db24a`（历史交付，保留）
   - 历史产物已清理（2026-11-28，git 历史可回溯；Phase A/B/C1/C3/C4.1/C4.3 验收记录见 `docs/06-testing.md` §10/§11/§12/§13/§14）
-  - 插件的 1.2.1 / 1.2.2（C1）、1.3.0 / 1.3.1（C3）为开发中间版本（未保留独立 zip）；**最终交付为 App 1.8.1（12-04 重构建）+ 插件 1.4.3**，App 1.8.1 APK 的 assets 内置插件副本为 **1.4.3**（与 `dist/WeChatAI-Plugin-1.4.3.zip` 一致；P3-8 起插件部署的 VERSION 文件与导出 zip 名都读取该副本的 info.prop，读不到回退 `unknown`）
+  - 插件的 1.2.1 / 1.2.2（C1）、1.3.0 / 1.3.1（C3）为开发中间版本（未保留独立 zip）；**当前交付为 App 1.8.1（12-08 重构建）+ 插件 1.4.7**，App 1.8.1 APK 的 assets 内置插件副本为 **1.4.7**（与 `dist/WeChatAI-Plugin-1.4.7.zip` 逐字节一致；P3-8 起插件部署的 VERSION 文件与导出 zip 名都读取该副本的 info.prop，读不到回退 `unknown`）
 
 构建 + 单测 + 打包（等价 resume.sh）：
 ```bash
@@ -590,7 +590,7 @@ python tools/build_plugin.py                                      # 生成 dist/
 
 插件仿真测试（改插件必跑，当前 **199/199**）：
 ```bash
-bash test/plugin-harness/run.sh mock                  # BeanShell JVM 仿真（Harness 82 项断言）
+bash test/plugin-harness/run.sh mock                  # BeanShell JVM 仿真（199 项断言）
 bash test/plugin-harness/run.sh real 18765 <token>    # 真实 App 桥接（可选）
 ```
 
@@ -1041,7 +1041,7 @@ POST /v1/debug/media/reanalyze {"limit":1,"force":true}
 
 ## 8. 交付状态与工作区
 
-- 交付物：App **1.8.1**（debug，versionCode 31，DB v2，语音 ASR + 时间戳归一化 + 当前消息去重 + 按钮宽度对齐 + 启用视觉开关 + 排版修复 + Typography 清理 + Snackbar 修复 + 视觉改版 + 模型页改版 + 聚合元数据 + 思考参数自主配置 + **2026-12-03/04 审查修复批次 1/2（media_path 信任边界 + 记忆范围固定 + VoiceWav 加固 + androidTest 基础设施）**；dist APK 为 **12-04 重构建**）/ 插件 **1.4.3**（build 20261203a：语音 ASR + 多用户 MicroMsg 根目录动态解析 + **P1-N1 语音只按 bufid 精确定位**），sha256 见 §3。
+- 交付物：App **1.8.1**（debug，versionCode 31，**DB v3**，语音 ASR + 时间戳归一化 + 当前消息去重 + UI 系列修复 + 视觉/模型页改版 + 聚合元数据 + 思考参数自主配置 + 2026-12-03/04 审查修复批次 1/2 + 12-06/07 审查修复（P1-A/B、P2-A~E、P3-A/B、建议批次）+ **12-08 通讯录同步（contacts 表 + /v1/contacts 路由 + 合并视图，§0.0-28/29）**；dist APK 为 **12-08 重构建**）/ 插件 **1.4.7**（build 20261207c：1.4.3 语音精确定位 + 1.4.4 队列/期限加固 + 1.4.5 静默复查 + 1.4.6 P2-B 写期限/P2-E 语音 fail-closed + **1.4.7 通讯录同步/代次护栏/退避**），sha256 见 §3。
 - 软件版本、历史交付物和最后一次设备部署分别见 §3 与 `docs/03-installation.md`。插件、备份规则和隔离 E2E 的离线结果见 `docs/06-testing.md` §18.17–18.20。
 - git：Phase C3：`95cd20c`、`84d73e0`、`23b1900`、`fe04eb5`、`4736a7c`；C4.1/C4.3：`9af4cc3`、`2bfe8eb`、`4a36bc3`；C4.2/C4.4：`c4067ab`（代码+单测）、`fe7337e`（文档+dist App 1.5.0）；交接/审查提示词：`4a9cccb`；**模型页改版（语言模型配置库 + 思考参数自主配置，App 1.7.6）：`5258e3a`（2026-11-28，26 文件 +1895/-118；中间版本 APK 1.6.0~1.7.5 已清理未保留）**；**视觉改版（合并开关 + 复用语言模型二级编辑页，App 1.7.7）：`db32150`（7 文件 +357/-79）+ `23eab31`（docs）**；**Snackbar 白底黑字修复（App 1.7.8）：`37cb027` + `ecef063`（docs）**；**Typography 固定颜色清理（App 1.7.9）：`b69e2a4`（14 文件）+ `ae47aa1`（dist）**；**弃置产物清理：见 git log**；**P1/P2 修复（2026-11-27 晚）：`961d41f`（P1-1 掩码）、`59cc599`（P1-2 重定向）、`89ce86a`（P1-4 kv）、`999e61d`（P2-1 去重前移）、`b8fa7a7`（P2-2 截断）、`dddf4d1`（P2-5 413）、`c95c85e`（P2-6 鉴权）、`ec5d5cf`（P2-7 唤醒）、`5fce868`（P3-9/P3-13）、`99abb67`（docs）、`a9af18e`（1.5.1 + dist APK）**；**审查遗留补齐（2026-11-28，§17.15）：`cf9cc80`（G1 e2e debug 路由）、`0480154`（G2 plugin_version）、`2bd9705`（G3 harness 解码超限）、`251f11b`（G4 桥接并发/慢客户端）、`d39baba`（G5 onDowngrade）、`e325638`（G6/P3-8 部署版本）+ 1.5.6/文档收尾 commit**；**2026-11-29 会话（UI 四轮 + 重启微信撤销 + 语音 ASR）**：`692f88b`（排版修复 1.7.10）→ `c491ea0`/`c6dd1d2`（docs+dist）→ `1e0e95f`（启用视觉开关 1.7.11）→ `c5b8178`/`aea8786` → `9b534c6`（按钮宽度对齐 1.7.12）→ `8a45cab`/`dfcd00a` → `b6fa7f1`/`84655d6`/`1a9feda`（撤销 1.7.13 重启微信）→ `7793c24`（撤销教训）→ `abc01bc`…（1.7.13 已撤）→ `c7d6f2c`（语音 ASR 1.8.0）→ `be83ba5`/`9fa1549` → `79b1174`（ASR 改 WAV 修复）→ `4d2bd4e`/`954822d`（回退定位 1.4.1 真实语音端到端）（见 `git log --oneline`；新会话先 `git status` 确认工作区干净）；**2026-12-03 会话（分身适配 + 两个修复）**：`6331c62`（插件 1.4.2 多用户 + bufid 回归）、`10ab413`（App 1.8.1 时间戳归一化 + 当前消息去重）、`ada0fc7`（dist）、`0ca775f`（docs）、`27b1c76`（gitignore reports/）+ 交接文档刷写；**2026-12-03/04 会话（代码审查 P1 修复）**：`ca2fd2b`（批次1：P1-N1 语音跨会话 + P1-N2 media_path 信任边界 + P1-N4 记忆范围固定，插件 1.4.3）、`163c24e`（批次2：P1-N3 VoiceWav MediaCodec 加固；P1-R1 用户决定不做）、`f8c83f3`（VoiceWavInstrumentedTest 9/9 真机 + dist 插件 1.4.3 + 数据清空事故记录）、`da86067`（真机验证收尾记录）+ 本次交接文档刷写（真实账号验证 PASS）。
 - **交付遗留（非阻塞，后续处理）**：

@@ -41,19 +41,23 @@ adb install -r dist/WeChatAI-App-1.8.1-debug.apk
 
 | 交付物 | sha256 | 说明 |
 |---|---|---|
-| `dist/WeChatAI-App-1.8.1-debug.apk` | `545e8155dca447ebd57a0c093b4f142d1a39b67212c0bf2a6eb248d55f19c93b` | 12-04 历史交付构建，内置插件 1.4.3 |
-| `dist/WeChatAI-Plugin-1.4.3.zip` | `e41dd73a3d197601eeebbb0986504e8db4b07ce484bc0a20b80c9bd0996948f7` | 12-04 历史交付插件 |
-| `dist/WeChatAI-App-1.7.12-debug.apk` | `8ad1ab951b7169995b6c4e3278e59ddf2b7961a4a1143ccf056ac0a191ab665b` | 上一交付，内置插件 1.3.4 |
-| `dist/WeChatAI-Plugin-1.4.2.zip` | `5cf82e2d3409ca64237e55029dac8feb01f319d8f94b20e63e1ca10b3b1db24a` | 上一交付插件 |
+| `dist/WeChatAI-App-1.8.1-debug.apk` | `c358a7b63e783383f49434d97d86e2a9cb1511b21fa3ae2697c499f12fe657fc` | **当前交付（12-08 重构建）**，内置插件 1.4.7/20261207c，DB v3（通讯录同步） |
+| `dist/WeChatAI-Plugin-1.4.7.zip` | `12232e7f5be7b1a2488f10a5481bce54c2449830075bea9f11911644733da134` | **当前交付插件（12-08）**，与 APK 内置副本逐字节一致 |
+| `dist/WeChatAI-Plugin-1.4.6.zip` | `e5192aee93c16bf15040c96cd862f78cb6928e16a82cefc4f221b8f5bbb5276e` | 12-07 历史交付插件（P2-B/P2-E） |
+| `dist/WeChatAI-Plugin-1.4.3.zip` | `e41dd73a3d197601eeebbb0986504e8db4b07ce484bc0a20b80c9bd0996948f7` | 12-04 历史交付插件（机主设备仍在用，停用态） |
+| `dist/WeChatAI-App-1.7.12-debug.apk` | `8ad1ab951b7169995b6c4e3278e59ddf2b7961a4a1143ccf056ac0a191ab665b` | 历史交付，内置插件 1.3.4 |
+| `dist/WeChatAI-Plugin-1.4.2.zip` | `5cf82e2d3409ca64237e55029dac8feb01f319d8f94b20e63e1ca10b3b1db24a` | 历史交付插件 |
 
 ```bash
 # Git Bash / Linux / macOS
-sha256sum dist/WeChatAI-App-1.8.1-debug.apk dist/WeChatAI-Plugin-1.4.3.zip
+sha256sum dist/WeChatAI-App-1.8.1-debug.apk dist/WeChatAI-Plugin-1.4.7.zip
 # Windows PowerShell
-Get-FileHash dist\WeChatAI-App-1.8.1-debug.apk, dist\WeChatAI-Plugin-1.4.3.zip -Algorithm SHA256
+Get-FileHash dist\WeChatAI-App-1.8.1-debug.apk, dist\WeChatAI-Plugin-1.4.7.zip -Algorithm SHA256
 ```
 
-> 安装前核对 SHA-256。表中 APK 与 ZIP 为本地历史产物，12-06 的插件桥接及备份规则提交尚未纳入这些产物。
+> 安装前核对 SHA-256。当前交付含 12-06/07 全部审查修复与 12-08 通讯录同步；源码/设备/dist 三者一致（HANDOVER §0.0-29）。历史构建 `545e8155…`（12-04）/`134495ca…`（12-07）git 历史可回溯。
+>
+> **App 1.8.1 + 插件 1.4.7（2026-12-08 当前交付）**：**账号好友通讯录同步**——插件经 WAuxiliary `getFriendList()` 读好友（过滤群/公众号/系统账号/本人），≤200 条分批 POST `/v1/contacts`（令牌鉴权+限频+2MiB）；App DB v2→v3 新增 contacts 表（迁移只增表不丢数据，真机逐行验证），联系人列表=互动档案∪通讯录（「通讯录」徽标，备注优先）；清空数据代次护栏作废在途批次（409）；404/401 退避 1h/6h/24h。每次插件加载后首次心跳全量、同账号每 24h 一次；本地键 `wcai_contacts_sync_enabled` 默认开。真机验收见 docs/06 §18.31、HANDOVER §0.0-28/29。
 >
 > **App 1.8.0 + 插件 1.4.1（2026-11-29 历史验收）**：**语音 ASR**——语音消息自动转写：插件读微信 voice2 SILK（bufid 定位）→ WA silkToMp3 转 mp3 → voice_b64 上报 → App 落盘 → AsrClient（OpenAI 兼容 audio/transcriptions）转写 → 注入提示词（两段式；未配置/失败回落占位）。协议 v1 新增可选字段 voice_b64/voice_ms；模型页新增「语音识别（ASR）」卡片与编辑页；SettingsRedaction 第六组掩码。单测 307/307、harness 96/96；**真机实测（真实 SiliconFlow Key + 用户真实语音消息）完整端到端 PASS**：插件回退定位 voice2 最新 .amr → 转码上报 → App MediaCodec 解码 WAV（WA silkToMp3 产物为坏流，SiliconFlow/Android 解码器均拒绝，故改传 WAV）→ 真实转写 → 主模型回应内容。详见 docs/06 §18.8。**注意：整目录重推插件后 config.prop 会丢失（需恢复桥接 token）——本轮已踩坑，脚本重推后需从 App 同步或备份恢复。**
 > **App 1.7.12（2026-11-29，上一交付）**：**「设为使用/使用中」按钮固定宽度对齐**——语言模型列表各行的操作按钮宽度随内容收缩（4 字 vs 3 字不一致），加 `widthIn(min=92dp)` 统一最小宽度；真机实测两行按钮容器均 242px、右缘对齐。单行 UI 改动；单测不变 289。详见 docs/06 §18.6。
