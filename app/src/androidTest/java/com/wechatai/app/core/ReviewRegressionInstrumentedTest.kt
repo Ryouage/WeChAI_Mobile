@@ -10,6 +10,7 @@ import com.wechatai.app.AppContainer
 import com.wechatai.app.BridgeController
 import com.wechatai.app.core.agent.Consolidator
 import com.wechatai.app.core.bridge.HttpRequest
+import com.wechatai.app.core.bridge.HttpResponseData
 import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.config.BridgeConfig
 import com.wechatai.app.core.config.PluginTriggerConfig
@@ -20,6 +21,7 @@ import com.wechatai.app.core.llm.HttpResponse
 import com.wechatai.app.core.llm.LlmTransport
 import com.wechatai.app.core.media.VisionDescResult
 import com.wechatai.app.core.memory.KvRetention
+import com.wechatai.app.core.model.DirectoryContact
 import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.core.model.StoredMessage
 import com.wechatai.app.service.WakeReceiver
@@ -109,6 +111,114 @@ class ReviewRegressionInstrumentedTest {
         return JSONObject().put("event_id", id).put("message", JSONObject()
             .put("talker", talker).put("sender", talker.trim()).put("text", "[图片]")
             .put("msg_type", "image").put("image_b64", Base64.getEncoder().encodeToString(bytes)))
+    }
+
+    private fun directoryFixture() = List(205) { index ->
+        DirectoryContact("wxid_friend_" + index.toString().padStart(3, '0'), "好友 $index", "备注 $index")
+    }
+
+    private fun postContacts(
+        contacts: List<DirectoryContact>,
+        offset: Int,
+        total: Int,
+        generation: Long? = null,
+    ): HttpResponseData {
+        val rows = JSONArray()
+        for (contact in contacts) {
+            rows.put(JSONObject()
+                .put("wxid", contact.wxid)
+                .put("nickname", contact.nickname)
+                .put("remark", contact.remark))
+        }
+        val body = JSONObject()
+            .put("protocol", 1)
+            .put("login_wxid", "wxid_fixture_owner")
+            .put("complete", true)
+            .put("offset", offset)
+            .put("total", total)
+            .put("contacts", rows)
+        generation?.let { body.put("sync_generation", it) }
+        return controller.handle(HttpRequest(
+            "POST", "/v1/contacts", "", mapOf("x-wcai-token" to token), body.toString(), "127.0.0.1",
+        ))
+    }
+
+    private fun assertContactsAccepted(response: HttpResponseData, accepted: Int, stored: Int): JSONObject {
+        assertEquals(response.body, 200, response.code)
+        return JSONObject(response.body).also {
+            assertTrue(it.getBoolean("ok"))
+            assertEquals(accepted, it.getInt("accepted"))
+            assertEquals(stored, it.getInt("total_stored"))
+        }
+    }
+
+    @Test
+    fun contactsSnapshotStoresMoreThanTwoHundredFriendsAcrossBatches() {
+        val friends = directoryFixture()
+        val firstBatch = friends.take(200)
+        val generation = assertContactsAccepted(postContacts(firstBatch, 0, friends.size), 200, 200)
+            .getLong("generation")
+        assertEquals(firstBatch, container.db.listContacts())
+
+        assertContactsAccepted(postContacts(friends.drop(200), 200, friends.size, generation), 5, 205)
+        assertEquals(friends, container.db.listContacts())
+        assertEquals(205, container.db.stats().contacts)
+        assertTrue(container.db.listAttitudes().isEmpty())
+    }
+
+    @Test
+    fun repeatedContactsSnapshotReplacesDeletedFriendsAndUpsertsRetriedBatches() {
+        val original = directoryFixture()
+        val initialGeneration = assertContactsAccepted(postContacts(original.take(200), 0, 205), 200, 200)
+            .getLong("generation")
+        assertContactsAccepted(postContacts(original.drop(200), 200, 205, initialGeneration), 5, 205)
+
+        val updated = original.dropLast(1).toMutableList().apply {
+            this[0] = this[0].copy(remark = "更新首批备注")
+            this[200] = this[200].copy(nickname = "更新后续批次昵称")
+        }
+        val generation = assertContactsAccepted(postContacts(updated.take(200), 0, 204), 200, 200)
+            .getLong("generation")
+        val tail = updated.drop(200)
+        repeat(2) {
+            assertContactsAccepted(postContacts(tail, 200, 204, generation), 4, 204)
+            assertEquals(updated, container.db.listContacts())
+        }
+    }
+
+    @Test
+    fun clearingAllContactsRejectsInFlightBatchAndAllowsFreshSnapshot() {
+        val friends = directoryFixture()
+        val firstBatch = friends.take(200)
+        val oldGeneration = assertContactsAccepted(postContacts(firstBatch, 0, 205), 200, 200)
+            .getLong("generation")
+
+        container.resetAllData()
+        val tail = friends.drop(200)
+        val stale = postContacts(tail, 200, 205, oldGeneration)
+        assertEquals(stale.body, 409, stale.code)
+        assertEquals("stale_generation", JSONObject(stale.body).getString("error"))
+        assertTrue(container.db.listContacts().isEmpty())
+
+        val generation = assertContactsAccepted(postContacts(firstBatch, 0, 205), 200, 200)
+            .getLong("generation")
+        assertTrue(generation != oldGeneration)
+        assertContactsAccepted(postContacts(tail, 200, 205, generation), 5, 205)
+        assertEquals(friends, container.db.listContacts())
+    }
+
+    @Test
+    fun clearingOneContactRejectsInFlightBatchAndKeepsOtherFriends() {
+        val friends = directoryFixture()
+        val firstBatch = friends.take(200)
+        val generation = assertContactsAccepted(postContacts(firstBatch, 0, 205), 200, 200)
+            .getLong("generation")
+
+        container.clearContactData(friends.first().wxid)
+        val stale = postContacts(friends.drop(200), 200, 205, generation)
+        assertEquals(stale.body, 409, stale.code)
+        assertEquals("stale_generation", JSONObject(stale.body).getString("error"))
+        assertEquals(firstBatch.drop(1), container.db.listContacts())
     }
 
     @Test

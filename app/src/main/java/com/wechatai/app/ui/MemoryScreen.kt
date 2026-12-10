@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +36,8 @@ import com.wechatai.app.core.memory.MemoryPolicy
 import com.wechatai.app.core.model.ContactListEntry
 import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.core.model.contactDisplayName
+import com.wechatai.app.core.model.filterContacts
+import com.wechatai.app.core.model.sortContacts
 import com.wechatai.app.ui.components.AppTextField
 import com.wechatai.app.ui.components.EmptyHint
 import com.wechatai.app.ui.components.KeyValueRow
@@ -52,9 +55,10 @@ fun MemoryScreen(vm: MainViewModel, onOpenContact: (String) -> Unit) {
     val memories by vm.memories.collectAsStateWithLifecycle()
     val summaries by vm.summaries.collectAsStateWithLifecycle()
     val contacts by vm.contacts.collectAsStateWithLifecycle()
-    var view by remember { mutableStateOf("memories") }
+    var view by rememberSaveable { mutableStateOf("memories") }
     var filter by remember { mutableStateOf("all") }
     var query by remember { mutableStateOf("") }
+    var contactQuery by rememberSaveable { mutableStateOf("") }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("memories" to "情景记忆", "summaries" to "关系摘要", "contacts" to "联系人").forEach { (id, label) ->
@@ -125,11 +129,20 @@ fun MemoryScreen(vm: MainViewModel, onOpenContact: (String) -> Unit) {
                 }
             }
             "contacts" -> {
-                if (contacts.isEmpty()) {
-                    EmptyHint("还没有联系人档案。收到消息并完成巩固后会自动生成。")
-                } else {
-                    LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(contacts, key = { it.contactId }) { contact ->
+                AppTextField(
+                    label = "搜索联系人",
+                    value = contactQuery,
+                    onValueChange = { contactQuery = it },
+                    modifier = Modifier.padding(horizontal = 12.dp),
+                    placeholder = "输入备注或昵称",
+                )
+                val sorted = remember(contacts) { sortContacts(contacts) }
+                val matches = remember(sorted, contactQuery) { filterContacts(sorted, contactQuery) }
+                when {
+                    contacts.isEmpty() -> EmptyHint("暂无联系人。同步通讯录或生成联系人档案后会显示在这里。")
+                    matches.isEmpty() -> EmptyHint("没有匹配的联系人")
+                    else -> LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(matches, key = { it.contactId }) { contact ->
                             ContactRow(contact, vm) { onOpenContact(contact.contactId) }
                         }
                     }

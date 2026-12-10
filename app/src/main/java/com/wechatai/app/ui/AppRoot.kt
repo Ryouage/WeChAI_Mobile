@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -49,6 +50,7 @@ fun AppRoot(viewModel: MainViewModel = viewModel()) {
     var tab by rememberSaveable { mutableStateOf("home") }
     var sub by rememberSaveable { mutableStateOf<String?>(null) }
     var subArg by rememberSaveable { mutableStateOf<String?>(null) }
+    val memoryState = rememberSaveableStateHolder()
     val snackbar = remember { SnackbarHostState() }
     val toast by viewModel.toast.collectAsStateWithLifecycle()
     LaunchedEffect(toast) {
@@ -158,7 +160,9 @@ fun AppRoot(viewModel: MainViewModel = viewModel()) {
                         onOpenTools = { sub = "tools" },
                         onOpenLogs = { sub = "logs" },
                     )
-                    "memory" -> MemoryScreen(viewModel, onOpenContact = { t -> subArg = t; sub = "contact" })
+                    "memory" -> memoryState.SaveableStateProvider("memory") {
+                        MemoryScreen(viewModel, onOpenContact = { t -> subArg = t; sub = "contact" })
+                    }
                     "persona" -> PersonaScreen(viewModel)
                     "model" -> ModelScreen(viewModel, onOpenEdit = { id -> subArg = id; sub = "model_edit" }, onOpenVisionEdit = { sub = "vision_edit" }, onOpenAsrEdit = { sub = "asr_edit" })
                     else -> SettingsScreen(viewModel, onOpenPlugin = { sub = "plugin" }, onOpenTools = { sub = "tools" }, onOpenLogs = { sub = "logs" })
