@@ -5,21 +5,21 @@
 
 === 提示词开始 ===
 
-你是资深 Android/Kotlin + Java/BeanShell + 安全与隐私审查工程师。任务：对 D:/WeChatAI_Mobile 的 WeChatAI 项目（Android App「大脑」+ WAuxiliary 微信插件「双手」）做一次**完整、只读、可执行**的代码审查，输出分级问题报告与修复建议。
+你是资深 Android/Kotlin + Java/BeanShell + 安全与隐私审查工程师。任务：对当前仓库根目录的 WeChatAI 项目（Android App「大脑」+ WAuxiliary 微信插件「双手」）做一次**完整、只读、可执行**的代码审查，输出分级问题报告与修复建议。
 
 ## 0. 当前交付状态（审查基线，先确认再开始）
 
-- App **1.5.0**（versionCode 8，debug，minSdk 26/targetSdk 34）；插件 **1.3.2**（WAuxiliary，BeanShell，构建标记 `c3-media2`）；桥接协议 **v1**；DB **schema v2**。
-- 自动化基线：App JVM 单测 **124/124**、插件 harness **67/67**（以你实跑结果为准）。
-- 已交付阶段（**不要把它们当成待实现功能**）：Phase A（非文本占位）、B1/B2（图片缩略图传输 + 视觉两段式）、C1（表情包语义）、C3（AI 重发最近媒体）、C4.1（视觉描述缓存）、C4.3（视觉成本/延迟统计）、C4.2（媒体落库 DB v2）、C4.4（历史媒体重识别）。
-- **C2（wxgf 原图解码）已按实验结论暂停**：原图只在设备使用者点开大图时由微信瞬时落盘，插件收图后 <1s 处理事件，事件处理时原图不存在；**不要按旧假设建议「直接解码原图」**（详见 HANDOVER §5.7/§7.2.1 与 docs/06 §15）。
+- 当前交付为 App **1.8.1**（versionCode 31，debug，minSdk 26/targetSdk 34）、插件 **1.4.7 / `20261207c`**、桥接协议 **v1**、DB **v3**。开始时核对 [交接首页](../../HANDOVER_NEXT.md) 与当前 Git 状态。
+- 历史对照基线为 App JVM **408 项**（12-10）、插件 harness **199 项**和主机 E2E **22 项**（12-07），隔离模拟器 E2E **30/0**。报告分列实际运行结果和既有基线。模拟器记录见 [测试报告 §18.29](../06-testing.md#1829-12-07-待办全量收口dist-刷新--p2-b-停读真机复现--设备-e2e-新合同--语音夹具)。
+- 已交付范围见 [交接 §7.1](../../HANDOVER_NEXT.md#71-phase-bc1c3c41c43-已交付不要重做)，另含语音 ASR 和账号好友通讯录同步。当前风险、待办和设备约束见 [交接首页](../../HANDOVER_NEXT.md)。
+- **C2 原图路线暂停**。原图只在设备使用者点开大图时落盘，实验见 [归档 §5.7](../handover/history-2026-11-to-12.md#57-phase-c2-0-号实验wxgf-原图获取时机2026-11-27c2-暂停) 和 [测试报告 §15](../06-testing.md#15-附录phase-c2wxgf-原图解码0-号实验结论2026-11-27c2-暂停)。
 - release 打包/签名**不在本次范围**（用户明确暂缓），但发布相关的高风险问题必须标注。
-- 仓库应干净（HEAD 见 `git log`）；工作区有未提交改动时先报告，不要回滚。
+- 记录工作区的实际 HEAD、分支、暂存及未提交改动。保留现有工作和未跟踪文件。
 
 ## 1. 上下文预算规则（重要）
 
-1. 第一件事**完整读 `HANDOVER_NEXT.md`**（约 650 行，项目地图/架构/协议/DB/限制/验收/红线）。
-2. 然后只按 HANDOVER §1.2「必读文件」清单定点读；其余文件用 `grep -n` 定位后 `read offset/limit` 读指定行范围。
+1. 先读 [交接首页](../../HANDOVER_NEXT.md) 和 [§9 启动清单](../../HANDOVER_NEXT.md#9-新会话启动检查清单)，按任务索引直达专题或相关验收记录。
+2. 源码入口见 [架构设计 §3](../01-architecture.md#3-模块划分) 和本文 §2。使用 `rg` 定点定位，按需读取源码。
 3. **不要**读 `app/build/`、`.gradle/`、`.kotlin/`、`toolchain/`、`reports/`（历史截图）、`research/`、`dist/`、工作区根目录点文件、旧日志/截图；**不要**为了「了解全貌」遍历仓库。
 4. 不要重复读同一文件；不要凭 HANDOVER/docs 的描述当代码事实，关键结论必须回代码确认行号。
 
@@ -44,49 +44,48 @@
 - `tools/e2e_test.py`、`tools/mock_llm.py`、`tools/install_on_target.sh`、`tools/build_plugin.py`
 
 **文档（用于一致性核对，不作为事实来源）**
-- `docs/02-bridge-protocol.md`、`docs/03-installation.md`、`docs/04-memory-persona.md`、`docs/06-testing.md`（§14/§16 验收）、`docs/07-limitations.md`（§4.1/§4.4/§4.5）
+- 按任务查 [架构](../01-architecture.md)、[协议](../02-bridge-protocol.md)、[安装](../03-installation.md)、[记忆](../04-memory-persona.md)、[安全](../05-tools-security.md)、[测试](../06-testing.md) 和 [限制](../07-limitations.md)。
 
 ## 3. 已知硬约束/红线（判断修复建议时不得违反）
 
 1. 插件**单 worker 线程 + 队列 poll(60s)**：禁止新增脚本线程/定时器；BeanShell 限制：方法参数不能 `final`、不能 `try{return}finally{}`、`byte[]` 只能作局部变量、不用 `java.nio.file.Paths.get`。
-2. **禁止调用 WA `downloadImg`**（任何线程）；插件不联网、不新增加载/下载逻辑。
+2. **禁止调用 WA `downloadImg`**。插件通过本机桥接收发，媒体读取限定宿主当前账号目录。
 3. `plugin/WeChatAI/src/Http.java` 必须保持**分块字节读取（局部 byte[16KB]）+ 一次性 UTF-8 解码、4MB 响应上限**，不得回退逐字符解释执行。
 4. 改插件必须：升 `info.prop` version + 改 `main.java` 一行 + 整目录重推 + 重启微信 + 在 plugin.log 确认新版本；审查只给建议、不实际部署。
 5. 协议 v1：**新增字段必须可选、`protocol` 保持 1、文本链路不回归**；插件侧 2MB 请求体/900KB 图片等上限不能悄悄放宽。
 6. 触发白名单保持仅 `wxid_lj6mn43zqmhi29`（除非用户明确要求改）。
 7. 任何 API Key/token **不得**进入仓库/文档/日志/截图/提交信息；视觉上传必须 enabled+consent 双开关。
-8. App 媒体缓存只写私有 `cacheDir`；**媒体字节不入 DB**（DB v2 只存 msg_type/media_path/media_md5）。
-9. DB v2：迁移只允许 `ALTER TABLE ADD COLUMN`（`DbMigrations`），不得 DROP/重建/删旧数据；C4.1 缓存必须「成功才缓存、失败不缓存、换 provider/model/BaseURL 失效」。
+8. App 媒体缓存只写私有 `cacheDir`，读取时校验实际文件路径。数据库只保留媒体元信息。
+9. 保持增量迁移：v1→v2 增加媒体列，v2→v3 新增通讯录表，保留旧数据。视觉缓存按会话与内容归属，匹配配置时可复用并保存独立副本。
 10. C4.4 历史重识别只做 debug 按需操作：不触发 AI 回复、不写 L1/L2、force 才绕过缓存。
 11. 已交付的 B1/B2/C1/C3/C4 行为不可回退（尤其：图片消息的 `image_url` 永不下载、仅 emoji 白名单下载、C3 发送失败不影响文字）。
 
 ## 4. 审查维度（逐项给结论 + 证据；不确定的标「待验证/存疑」）
 
 1. **插件稳定性与 BeanShell 兼容**：Service 单 worker/队列/唤醒锁获取释放配对；图片缩略图解析/重试（6×250ms）对 worker 的阻塞；`[IMG]/[EMOJI]` 日志与 trace（默认关闭）；缓存/版本重编译陷阱；异常路径是否可能卡死 worker；`wcaiExtractXmlAttr` 扫描式 XML 解析的边界（引号/转义/超长）；C3 写文件+sendImage 失败路径。
-2. **桥接/HTTP 安全**：LocalHttpServer 是否只绑 127.0.0.1、token 比较/空 token、请求体 2MB 上限（超长 content-length 截断后的行为）、限频、错误响应泄露、`/v1/debug/*` 是否严格 `BuildConfig.DEBUG`、状态页/CORS/任意 Host；插件 HTTP 超时与重试。
-3. **隐私与密钥**：settings shared_prefs / config.prop 明文 Key/token；日志/异常是否打印 Key、完整 cdnurl/filekey、图片 base64；debug state 掩码是否覆盖全部密钥字段；`allowBackup`、`usesCleartextTraffic`、`MANAGE_EXTERNAL_STORAGE` 等声明的必要性；C4.1 描述缓存与 DB v2 媒体元信息的隐私面。
+2. **桥接/HTTP 安全**：LocalHttpServer 是否只绑 127.0.0.1、token 比较/空 token、请求体 2MB 上限（超限应拒绝而非截断交给路由）、限频、错误响应泄露、`/v1/debug/*` 是否严格 `BuildConfig.DEBUG`、状态页/CORS/任意 Host；插件 HTTP 超时与重试。
+3. **隐私与密钥**：settings shared_prefs / config.prop 明文 Key/token；日志/异常是否打印 Key、完整 cdnurl/filekey、图片 base64；debug state 掩码是否覆盖全部密钥字段；`allowBackup`、`usesCleartextTraffic`、`MANAGE_EXTERNAL_STORAGE` 等声明的必要性；C4.1 描述缓存与 DB 媒体元信息的隐私面。
 4. **Agent 主流程正确性**：事件去重（`seen_event_*` kv 是否无限增长）、meta 增长、历史合并 O(n²)/排序、并发（contactLock）、异常回滚、LLM 超时/重试/成本、回复清洗/分段/长度、pause/quiet hours/限频/静默边界、C3 resend 标记与兜底、C4.1 缓存命中/写回时序。
-5. **记忆/人格/提示词注入**：用户消息能否诱导写入任意 L1/L2/persona；`Consolidator` 跳过纯占位消息的逻辑在 **DB v2** 下是否仍正确（目前按文本精确等于 `[图片]`/`[表情包]` 判断，是否应改按 msg_type）；L1 容量/去重/过期；态度/人格单步与总上限；evolutions 审计；debug reset 风险；历史媒体描述是否可能被当成事实写入 L1。
+5. **记忆、人格与提示词边界**：核对 `Consolidator` 是否同时排除媒体类型和纯占位文本、记忆权限是否约束工具和自动巩固、清理后在途任务能否写回、反思是否仅使用允许的共享记忆。历史重识别不写 L1/L2。
 6. **工具权限/SSRF**：ToolPermissions 默认值、未授权工具路径、限频 60/h 可绕过性、web_search 的 URL/超时/SSRF、工具参数注入、`tool_audit` 完整性、工具结果进入提示词的注入风险。
-7. **DB v2/迁移/数据生命周期**：onCreate 与 onUpgrade 的 schema 一致性；onDowngrade 语义（≤1.4.0 旧版会抛错）；迁移失败/事务；`trimMessages`/`clearContactData`/`clearAll` 是否覆盖新列与 kv（`vision_desc_*`、`media_last_*`、`seen_event_*` 的增长与清理）；`messagesWithMedia` SQL 注入/talker 过滤/limit；媒体文件被 trim 后 DB 里的 media_path 悬空处理；C4.1 缓存无 TTL 的容量风险。
+7. **DB v3、迁移与生命周期**：核对新建库和逐版本迁移的等价性、降级及旧数据保留、联系人和全部资料清除、KV 与媒体归属，以及通讯录同步代次和在途批次。
 8. **媒体管道（B1/C1/C3/C4）**：`MediaCache` 原子写/trim/并发（两个事件同时写同名文件）、魔数校验、MAX_BYTES 一致性（900KB/1.2MB/2MB/1.6M 字符等门槛是否自洽）、SSRF 白名单是否可绕过（大小写/后缀仿冒/IP/重定向）、HttpMediaFetcher 超时；C3 `reply.media` 大小/数量校验、插件写文件路径/文件名安全、sendImage 失败降级；C4 debug reanalyze 读取 DB 路径是否可能被篡改导致越权读文件；C4.1/EXIF/方向等已知限制是否记录。
-9. **视觉与成本**：缓存 key 语义（image_md5 vs 文件 SHA-256）、provider 失效维度、失败不缓存、统计计数定义（requests/cache_hits/api_calls/latency/tokens 是否一致）、reanalyze force 的 API 成本与限流、视觉调用在 /v1/event 同步链路中的延迟（超时/阻塞）、图片 >2MB/非图片/空描述的降级是否完整、GIF/动图限制。
+9. **视觉与成本**：会话归属、文件字节 SHA-256、旧条目兼容与跨会话独立副本、provider 失效维度、失败不缓存、统计计数定义（requests/cache_hits/api_calls/latency/tokens 是否一致）、reanalyze force 的 API 成本与限流、视觉调用在 /v1/event 同步链路中的延迟（超时/阻塞）、图片 >2MB/非图片/空描述的降级是否完整、GIF/动图限制。
 10. **Android 平台/组件**：FGS 类型（dataSync/specialUse）与 Android 14+/17 限制、POST_NOTIFICATIONS、BootReceiver、**exported 的 WakeReceiver/WakeService 是否可被任意 App 唤醒**、targetSdk 34 行为、SharedPreferences 并发、Coroutine scope/泄漏、Compose 状态、manifest 权限最小化、debug/release 差异。
-11. **测试质量与缺口**：124 个 JVM 测试是否覆盖关键边界与失败路径；插件 harness 是否只覆盖 happy path（67 断言分布）；**DB 迁移只有「SQL 契约单测 + 真机一次性验证」，没有 Robolectric/androidTest** 的残余风险；`tools/e2e_test.py` 是否与当前版本/接口一致（是否已过时）；mock 断言是否过拟合；缺失测试清单（按优先级）。
-12. **文档与代码一致性**：逐项核对 HANDOVER §2.3/§4/§5.6~5.8/§7.3 与 `docs/02/03/04/06/07` 中的版本号、sha256、测试计数（124/67）、DB v2 描述、debug 路由列表、C2 暂停声明、C4 缓存/重识别限制是否与实际代码一致；发现不一致按「文档问题/代码问题」分类。
+11. **测试质量与缺口**：按现有 JVM、插件仿真、主机 E2E、Android 仪器测试和隔离模拟器各自的覆盖面检查。确认夹具确实经过目标分支，区分自动化结果和真实设备未验证的部分。
+12. **文档与代码一致性**：核对交接首页、专题文档和源码中的交付版本、SHA-256、不同日期的测试基线、DB v3、鉴权、语音、缓存和暂缓事项。历史文档通过保留编号的直达链接引用，报告注明本机未留存的证据。
 
 ## 5. 可运行命令（只读；不要改代码、不要提交、不要动设备配置）
 
 ```bash
-cd D:/WeChatAI_Mobile
-export JAVA_HOME='C:/Program Files/HBuilderX.4.76.2025082103/HBuilderX/plugins/amazon-corretto'
-export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
-git log --oneline -8 && git status --short
-./gradlew :app:testDebugUnitTest --no-daemon
-bash test/plugin-harness/run.sh mock
-python -m py_compile tools/*.py
+git log --oneline -8
+git --no-optional-locks status --short --branch
+git diff
+git diff --cached
+git ls-files --others --exclude-standard
 ```
 
+- 需要运行本地回归时，使用 [测试报告 §6](../06-testing.md#6-自动化资产)。构建和测试会生成本地缓存或产物。设备 E2E 使用隔离模拟器，现有手机禁止运行设备 E2E 和 `connectedDebugAndroidTest`。
 - 需要 adb/真机证据时：仅在设备已在线且用户允许时做**只读**命令（`adb devices`、`dumpsys`、`/v1/debug/*` 只读 GET）；**不要**解锁、改设置、装/卸载、重启 App/微信、改数据库。
 - 不要读取/打印真实 API Key/token；debug 接口的掩码字段就按掩码看，不要尝试还原。
 

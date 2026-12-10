@@ -12,7 +12,7 @@
 │   ┌──────────────────────┐         ┌──────────────────────────────┐  │
 │   │  WeChatAI APK (大脑)  │         │  微信进程 (com.tencent.mm)     │  │
 │   │  ───────────────────  │         │  ──────────────────────────   │  │
-│   │  前台服务 EngineService│◀──HTTP──│  WAuxiliary (LSPosed 模块)    │  │
+│   │  前台服务 AgentService│◀──HTTP──│  WAuxiliary (LSPosed 模块)    │  │
 │   │  · 桥接 HTTP Server   │ 127.0.0.1│   └─ WeChatAI 插件 (BeanShell)│  │
 │   │  · AgentEngine        │  端口可配 │       · 消息触发/过滤/限频    │  │
 │   │  · 分层记忆 (SQLite)  │         │       · 调用桥接 /v1/event    │  │
@@ -34,14 +34,14 @@
 | 全部写进 APK（用无障碍/通知读取微信） | 不需要 root，但拿不到完整消息流，也不满足"基于 WAuxiliary"的要求 |
 | **APK 做大脑 + 插件做手脚（本方案）** | 逻辑用 Kotlin 实现，可单元测试、可在无 root 设备上模拟运行；插件只在微信进程内做收发；职责清晰、可独立升级 |
 
-**后台运行**：EngineService 是 `dataSync` 类型前台服务，常驻通知显示引擎/桥接状态；`BOOT_COMPLETED` 自启（可在系统设置中授权）。WAuxiliary 插件运行在微信进程内，只要微信存活即可接收消息；两者互相独立，App 重启不影响插件，插件重载只需重新连上桥接。
+**后台运行**：AgentService 是 `dataSync` 类型前台服务，常驻通知显示引擎/桥接状态；`BOOT_COMPLETED` 自启（可在系统设置中授权）。WAuxiliary 插件运行在微信进程内，只要微信存活即可接收消息；两者互相独立，App 重启不影响插件，插件重载只需重新连上桥接。
 
 ## 2. 消息流
 
-1. 微信收到一条文本消息 → WAuxiliary 调用插件 `onHandleMsg(msgInfoBean)`。
-2. 插件做**本地过滤**（自己发送/非文本/黑白名单/群聊开关/触发模式/静默时段/限频/会话级开关/去重）。
-3. 插件异步（不阻塞微信 UI 线程）组装事件 JSON：当前消息、发送者、会话、群信息，以及 `queryHistoryMsg` 取到的最近 N 条上下文。
-4. `POST http://127.0.0.1:<port>/v1/event` 到 App 的桥接服务（可选令牌头）。
+1. 微信收到消息后，WAuxiliary 调用插件 `onHandleMsg(msgInfoBean)`，由 `Service.java` 分流文本、图片、表情包和语音。
+2. 插件检查发送者、触发规则、静默、去重和限频。通过规则的图片、表情包和语音与文本共用工作队列。文件和视频不进入自动回复链路。
+3. 插件在已有 worker 中组装事件、读取可用媒体并发送桥接请求。语音需从当前账号精确定位后才附带转码音频。媒体字段和降级行为见 [桥接协议](02-bridge-protocol.md)。
+4. `BridgeController` 在鉴权后按会话串行准入，先检查静默、去重和限频，再通过 `AppContainer` 解析媒体。视觉识别与 ASR 按各自的配置和上传同意执行，失败时用占位文本继续处理。
 5. App 的 AgentEngine：
    - 写入 L0 工作记忆；
    - 读取人格状态 L3、联系人态度、L2 摘要、检索 L1 情景记忆；
@@ -50,7 +50,7 @@
    - 消毒/切分回复，写入 L0 的助手消息；
    - 异步触发巩固任务（摘要/记忆提取/态度与人格更新）。
 6. App 返回 `{action:"reply", reply:{text, delay_ms, parts}}`。
-7. 插件按 `delay_ms` 延迟、必要时分条 `sendText(talker, ...)` 发送；失败只记录日志并限频告警，不重试发送以避免重复。
+7. 插件在同一个 worker 内按回复分段发送文字，之后才尝试发送所附的第一项媒体。发送失败记录日志。
 
 ## 3. 模块划分
 
@@ -63,15 +63,30 @@
 | `core.persona` | 人格向量、态度向量、有界演化算法、演化日志 |
 | `core.tools` | 工具定义、权限级别、注册表、内置工具实现、审计 |
 | `core.agent` | 提示词组装、回复协议解析、回复消毒、主流程 |
+| `core.media` | 私有媒体缓存、图片解析、视觉描述缓存、语音解码 |
 | `core.bridge` | 本地 HTTP 服务器、路由、事件/响应模型（纯 JVM 可实现 + 测试） |
 | `data` | SQLiteOpenHelper 实现 AgentStore、设置仓库 |
-| `service` | EngineService 前台服务、BootReceiver、巩固调度器 |
+| `service` | AgentService 前台服务、BootReceiver、巩固调度器 |
 | `deploy` | 插件包部署（外部存储/下载目录）、安装引导 |
 | `ui` | Compose 控制台 |
 
 ### 3.2 WAuxiliary 插件（BeanShell）
 
 `info.prop` + `main.java` + `src/*.java`（通过 `loadJava` 加载），兼容 WA 插件 API 的最新文档（v1.2.7 插件体系）。不依赖 loadDex/loadJar，最大兼容性；只使用文档公开接口（sendText、queryHistoryMsg、getFriend*、getGroup*、get/post 不用，改用原生 Socket HTTP，避免明文策略限制）。
+
+`Service.java` 使用容量 64 的队列和单个 BeanShell worker。`poll` 最长等待 60 秒，队列空闲或到达周期时，在同一个 worker 中做配置刷新、心跳及通讯录同步。禁止再起脚本线程或定时器。微信媒体目录由 `wcaiMicroMsgRoot()` 从宿主 Context 的私有目录定位。另有仅供无 Context 的 JVM 仿真使用的目录注入入口。
+
+**按改动定位实现**
+
+| 范围 | 源码入口 |
+| --- | --- |
+| 构建与运行 | `app/build.gradle.kts`、`app/src/main/AndroidManifest.xml`、`service/AgentService.kt` |
+| 插件收发与配置 | `plugin/WeChatAI/main.java`、`src/Service.java`、`src/Bridge.java`、`src/Config.java`、`src/Http.java` |
+| App 桥接与媒体 | `BridgeController.kt`、`AppContainer.kt`、`core/bridge/BridgeJson.kt`、`core/media/` |
+| 引擎、记忆与存储 | `core/agent/AgentEngine.kt`、`PromptBuilder.kt`、`Consolidator.kt`、`core/memory/`、`data/DbMigrations.kt`、`data/WeChatAiDb.kt` |
+| 模型配置 | `core/config/ModelProfiles.kt`、`core/llm/ModelListClient.kt`、`ModelMetaClient.kt`、`ModelMetaResolver.kt`，以及 `ui/ModelScreen.kt`、`ModelEditScreen.kt`、`VisionEditScreen.kt` |
+
+App Kotlin 源码入口以 `app/src/main/java/com/wechatai/app/` 为根。用户选用模型配置时，将配置写入 `AppSettings.provider`，引擎从该字段读取当前模型。权限与测试见 [安全](05-tools-security.md) 和 [测试](06-testing.md)。
 
 ## 4. 分层记忆模型
 
@@ -80,8 +95,8 @@
 | L0 | 工作记忆（原始对话） | `messages` 表 | 每条消息 | 最近对话窗口，直接进入提示词 |
 | L1 | 情景记忆（事件/事实/偏好/约定） | `memories` 表 | 巩固任务（每 N 条或空闲） | 长期可检索记忆，按相关度+时间+重要性召回 |
 | L2 | 摘要记忆（每联系人滚动摘要） | `summaries` 表 | 巩固任务 | 压缩长历史，提供关系脉络 |
-| L3 | 人格与关系状态 | `persona_state`、`attitudes` 表 | 反思任务（周期性/每 N 次巩固） | 自我叙事+性格向量；对每个联系人的态度向量+叙述 |
-| L4 | 演化历史 | `persona_history`、`attitude_history` | 每次演化 | 可解释、可回滚的成长记录 |
+| L3 | 人格与关系状态 | `persona`、`attitudes` 表 | 反思任务（周期性/每 N 次巩固） | 自我叙事+性格向量；对每个联系人的态度向量+叙述 |
+| L4 | 演化历史 | `evolutions` 表 | 每次演化 | 可解释、可回滚的成长记录 |
 
 ### 4.1 记忆提取
 
@@ -96,8 +111,8 @@
 - 初始只需一份非常简短的人设（甚至留空使用默认"自然、真诚"基线）。
 - 性格向量：`warmth/curiosity/humor/empathy/assertiveness/honesty/playfulness/energy`，初始 0.5。
 - 态度向量（每个联系人）：`affinity/trust/familiarity/patience` + 阶段立场 + 自然语言叙述。
-- 反思任务输入：近期记忆 + 摘要 + 当前状态 + 互动统计；输出**有界增量**（性格单项单次 ≤0.05，态度单项 ≤0.08），并给出理由与证据。
-- 保护：核心价值/安全边界为不可变锚点；familiarity 主要由互动量决定；用户可在 App 中冻结/重置/回滚。
+- 反思输入为当前性格、用户初始人设和近期高重要性的共享 L1 记忆。性格增量和联系人态度更新各有独立约束，详见 [记忆与人格 §4](04-memory-persona.md#4-反思与人格演化可选功能)。
+- 用户设定的人设和边界独立于反思增量。可关闭演化或清空演化记录，当前没有逐版本回滚按钮，见 [已知限制 §5](07-limitations.md#5-记忆与人格)。
 - 这一切可关闭（"固定人格"模式），默认开启但每次反思的改动会写入演化历史，可在 UI 查看。
 
 ## 5. 工具与权限
@@ -105,7 +120,7 @@
 | 工具 | 说明 | 默认权限 |
 |---|---|---|
 | `memory_search` | 检索长期记忆 | 允许 |
-| `memory_save` | 主动写入记忆 | 允许（限频） |
+| `memory_save` | 主动写入记忆 | 关闭（可按会话控制） |
 | `time_now` | 当前时间/星期 | 允许 |
 | `web_search` | 联网搜索（需配置搜索 API） | 关闭 |
 | `note_add` / `note_list` | 个人笔记 | 关闭 |
@@ -118,31 +133,23 @@
 
 ## 6. 数据模型（SQLite 摘要）
 
-```
-messages(id, msg_id, talker, sender, sender_name, is_self, text, create_time, event_id)
-memories(id, contact_id, kind, text, importance, emotion, tags, source, confidence,
-         created_at, last_access_at, access_count, expires_at)
-summaries(contact_id PK, summary, topics, message_count, updated_at)
-persona_state(id=1, name, self_narrative, traits_json, style, values_json,
-              boundaries_json, version, updated_at)
-persona_history(id, version, self_narrative, traits_json, reason, created_at)
-attitudes(contact_id PK, display_name, affinity, trust, familiarity, patience,
-          stance, narrative, interaction_count, updated_at)
-attitude_history(id, contact_id, dims_json, reason, created_at)
-tool_audit(id, request_id, tool, args, result, ok, created_at)
-kv(key PK, value)
-```
+当前数据库版本为 **v3**，由 `DbMigrations` 和 `DbSchema` 定义。
+
+- `messages` 保存 L0 消息。v1→v2 增加 `msg_type`、`media_path` 和 `media_md5`，媒体字节仍在私有缓存。
+- `memories`、`summaries`、`persona`、`attitudes` 和 `evolutions` 分别保存长期记忆、摘要、人格、联系人态度及演化记录。
+- v2→v3 新增 `contacts` 保存好友通讯录。联系人界面合并通讯录与互动档案。
+- `tool_audit` 保留工具审计。会话设置和缓存指针等用 `kv` 保存，生命周期见 [记忆与人格 §6](04-memory-persona.md#6-数据管理)。
 
 ## 7. 安全与隐私
 
 - LLM API Key 仅保存在 App 私有目录（SQLite/SharedPreferences），不上传第三方。
 - 桥接服务器只绑定 127.0.0.1，默认要求令牌（首次启动自动生成，可在设置中关闭/重置）；仅本机应用可连接。
-- 插件默认只回复白名单/被 @ 的消息；群聊默认仅 @ 时回复；支持黑白名单、静默时段、限频、会话级暂停。
+- 私聊默认触发模式为 `all`，配置了非空白名单后仅匹配其中的发送者。群聊默认仅 @ 我时回复，且受群聊开关、限频、静默和会话暂停约束。现有手机的保护性配置见 [交接首页](../HANDOVER_NEXT.md)。
 - 所有记忆/人格数据可导出/清空；提供"停止自动回复"和"全局 Kill Switch"。
 - 日志脱敏：不记录 API Key；消息内容默认只在本地数据库。
 
 ## 8. 已知限制
 
 - **LSPosed + WAuxiliary 需要 root 环境**。当前目标设备为 OnePlus PJZ110 / Android 17（KernelSU + Zygisk LSPosed + 微信 8.0.65 + WAuxiliary 1.2.7），Phase A/B/C 均已在真机微信完成端到端验收；本地 JVM 仿真（harness）用于插件逻辑回归。
-- WAuxiliary 官方适配微信 8.0.44~8.0.65，测试机微信为 8.0.71，插件 API 兼容性存在风险，插件做了防御式编程。
-- LLM 非流式调用；超长回复会被切分。Phase B/C 起支持图片与表情包多模态：App 视觉模型（VisionConfig 双开关）先把图片/表情包识别成文字描述，再注入主模型提示词；主模型本身仍只接收文本。语音输入尚未支持。
+- 微信与 WAuxiliary 版本兼容性、宿主限制与后台存活见 [已知限制](07-limitations.md)。
+- LLM 非流式调用，超长回复会切分。图片与表情包可用视觉描述，语音可用 ASR 转写，主模型通过文字理解这些输入。详细边界见 [已知限制](07-limitations.md)。

@@ -15,6 +15,8 @@
 | `POST /v1/debug/settings` | 完整设置 JSON 可附带同级字段 `expect_revision`（整数）和 `require_empty_data`（布尔值，默认 `false`）。修订号不匹配返回 409 `settings_conflict`，要求空库时若消息、记忆或联系人数非零则返回 409 `data_not_empty`。两种拒绝均保留当前设置。省略两个字段时直接保存。 |
 | `POST /v1/debug/reset` | 显式调用时清空资料。可在请求体提供 `{"settings": {...}}`，清空后保存该完整设置。成功响应包含 `settings_restored`，只清空资料时值为 `false`。空请求体或无 `settings` 字段的对象沿用只清空资料的行为。 |
 
+其他调试路由包括 `GET /v1/debug/logs?limit=`（默认 100 条，范围 1–500）、`POST /v1/debug/consolidate`（巩固）和 `POST /v1/debug/reflect`（反思）。`GET /v1/debug/media/history` 查询有媒体元信息的历史消息，支持 `limit` 和可选 `talker`。`POST /v1/debug/media/reanalyze` 按需重识别，例如 `{"limit":5,"force":false}`，可选 `talker`。一次最多 20 条，视觉未配置返回 400。重识别不触发回复、不写 L1/L2，原文件缺失计入 `missing`。`GET /` 和 `GET /health` 提供 HTML 状态页。
+
 ## 1. GET /v1/ping
 
 响应：
@@ -68,6 +70,7 @@
 - `group_trigger_mode`：`at_me` | `all` | `keyword` | `prefix`
 - 插件在 `onLoad` 与每 30 分钟异步刷新；离线时使用 config.prop 缓存。
 - Phase B/C1/C3 均未新增插件 config 键；视觉模型配置只存在于 App 设置，插件不感知（表情包字段随事件上报；C3 的待重发媒体随回复 JSON 下发，均不走 config）。
+- `config.prop` 中的 `wcai_bridge_host`、`wcai_bridge_port`、`wcai_bridge_token` 配置桥接连接。启用 `wcai_sync_from_app` 时，App 下发的行为设置会更新本地缓存，包括启停、触发模式、关键词、前缀、用户及群聊黑白名单和限频。`wcai_trace_enabled` 与 `wcai_selftest_send` 是默认关闭的本地选项。
 
 ## 3. POST /v1/event （核心）
 
@@ -108,6 +111,8 @@
 
 `history[].msg_id` 可选，表示正消息 ID。旧插件可省略该字段。
 
+App 兼容 `create_time` 的秒值和毫秒值，入库、比较和排序前统一为毫秒。合并历史时优先用消息 ID 排除当前消息。允许处理的事件按会话串行准入，依次检查静默、去重、限频，再解析媒体。重复投递不消耗限频额度，去重标记由引擎写入。
+
 ### 3.1 图片 / 表情包消息（Phase B 起；Phase C1 补表情包语义；可选字段，向后兼容；Phase C4.1/C4.3 无协议变化）
 
 插件 **v1.1.x** 起，图片与表情包也会作为事件上报；图片消息如拿到本地已解密的缩略图字节，会附带 Base64。**插件 v1.2.3（Phase C1）** 起，表情包消息额外从原始 XML 提取表情 `md5` 与可直接下载的 `cdnurl`，复用同一组可选字段上报，使 App 能下载表情图片并交给视觉模型识别图案含义。**Phase C3 未新增事件字段**：C3 的媒体是反方向 `reply.media`（见 §3.2），事件字段与 C1 相同。
@@ -125,6 +130,8 @@
 | `voice_b64` | string ≤1,600,000 字符 | 语音 MP3 的 Base64。插件 1.4.6 起，必须从宿主消息的 `getImgPath()` 取得语音标识，按其精确定位当前账号的 `voice2/<MD5(id)前2位>/<接下来2位>/msg_<id>.amr`，再调用 WA `silkToMp3`。XML 如有 `bufid`，它必须与规范化后的宿主标识一致。宿主标识缺失、无效或冲突、文件归属不唯一、转码期间切换账号、源文件超过 2,000,000 字节、转码产物超过 1,200,000 字节或附带音频使事件超限时，保留 `[语音]` 占位及可用时长。 |
 | `voice_ms` | long | 语音时长毫秒（`voicemsg` XML 的 `voicelength`，1..600,000；非法/超上限 App 侧归零） |
 | `media_path` | string | **App 侧产物，插件不上报**：App 解析/下载并写入自身私有缓存后，在内部 `ChatEvent.mediaPath` 中记录的本地绝对路径。接收端忽略事件携带的该字段，视觉、ASR 和重发只读取 App 私有媒体目录 |
+
+语音与图片、表情包一样走媒体触发规则。插件随 `msg_type=voice` 发送 `[语音]`，仅在精确定位并成功转码后附带 `voice_b64`。App 只在已启用 ASR、同意转写上传且服务配置完整时调用 ASR，成功的转写只供当前消息使用。缺音频、ASR 关闭或转写失败时保留 `[语音]`，通过触发规则的事件仍可收到文字回复。文件和视频不触发自动回复。
 
 图片事件示例（插件侧，不含 `media_path`）：
 
@@ -188,11 +195,11 @@ App 内部 `media_path` 示例（只在 App 进程/日志里出现，插件不�
 App 侧处理规则（B1 + C1）：
 
 - 解析可选字段：空串 → null；`image_b64` 超过 **1,600,000 字符**丢弃、`image_url` 超过 **4096** 丢弃、`image_md5`/`image_key` 超过 **128** 丢弃。
-- **图片消息（image）**：只接受 `image_b64` → Base64 解码 → 魔数校验（JPEG/PNG/GIF/WEBP，其他丢弃）→ 解码后超过 **1,200,000 字节**丢弃 → 原子写 `<cacheDir>/media/img_<md5或eventId>.<ext>`（先写 `.part` 再 rename）→ trim（最多 40 个文件且总量 ≤32MB）→ 写入 `ChatEvent.mediaPath`。**`image_url` 是 CDN key，绝不 HTTP 下载。**
+- **图片消息（image）**：只接受 `image_b64` → Base64 解码 → 魔数校验（JPEG/PNG/GIF/WEBP，其他丢弃）→ 解码后超过 **1,200,000 字节**丢弃 → 原子写 `<cacheDir>/media/own_<会话标识>_<内容SHA-256>.<ext>`（先写 `.part` 再 rename）→ trim（最多 40 个文件且总量 ≤32MB）→ 写入 `ChatEvent.mediaPath`。**`image_url` 是 CDN key，绝不 HTTP 下载。**
 - **表情包消息（emoji）**：优先 `image_b64`（若有）；没有则校验 `image_url` 通过 **SSRF 白名单**后下载，再走与图片相同的 `storeBytes` 落盘（魔数校验、原子写、trim）：
   - 仅 `http`/`https`；URL ≤ **4096**；host 必须以下列腾讯后缀之一结尾（含前导点）：`.qq.com` / `.qpic.cn` / `.weixin.qq.com` / `.wechat.com` / `.gtimg.cn` / `.tencent.com`；拒绝 `localhost`、IP 字面量（IPv4/IPv6）、`file://` 等其他协议与白名单外域名；
-  - `HttpURLConnection`：建连超时 **4s**、读超时 **6s**、微信 UA、分块读取超过 **1,200,000 字节**立即放弃；**不自动跟随重定向**（P1-2）：3xx 时手动解析 `Location`（相对地址按当前 URL 解析），下一跳必须重新通过上面同一套白名单，最多跟随 **1** 次，最终仍只接受 **2xx**（白名单域 302 → 非白名单/超跳数一律放弃并回落占位）；
-  - 任一失败（非法 URL/非 2xx/超时/超限/非图片/落盘失败）返回 `mediaPath=null`，记 WARN `表情包缓存失败（回落占位）`；成功记 INFO `表情包缓存成功: <path> · <N>B · <ext>`。
+  - 下载由 `HttpMediaFetcher` 调用 `CdnHttp`。建连和读超时上限分别为 4 秒和 6 秒，DNS、建连、读取与重定向共享 10 秒总预算。正文超过 **1,200,000 字节**即放弃。重定向最多手动跟随一次，每一跳重新校验域名与 DNS 地址，最终只接受 2xx。HTTPS 校验原主机名。见 [安全说明 §7](05-tools-security.md#7-数据与隐私)。
+  - 任一失败（非法 URL/非 2xx/超时/超限/非图片/落盘失败）返回 `mediaPath=null`，记 WARN `表情包缓存失败（回落占位）`；成功日志记录缓存大小和扩展名。
 - 字段缺失时静默回落；带媒体载荷但解码/校验/下载/落盘失败时保持 `mediaPath=null` 并记 WARN 日志。图片与表情包失败都回落 Phase A 占位提示词，不阻塞、不崩溃。
 - 媒体**字节不落库**、**元信息落库（DB v2）**：messages 表存 `msg_type`/`media_path`/`media_md5`（C4.2），图片/表情**字节**仍只在私有 `cache/media/`；历史图片/表情包消息的 `text` 仍为占位文本，但带上 `media_path` 的消息可按需重识别（C4.4 debug 接口）。
 - `history` 中的图片/表情同样归一化为 `[图片]`/`[表情包]`，不会出现微信原始 XML；语音/文件等历史直接跳过。
@@ -279,7 +286,7 @@ C3 由模型输出标记 + App 意图兜底共同触发：
 1. **提示词与模型标记**：当该会话存在最近已缓存媒体（`PromptContext.hasCachedMedia=true`）时，App 系统提示词新增「## 重发媒体（可选；用户明确要求时必须执行）」段，要求模型在用户明确要求「再发一遍/重发刚才那张图或表情」时，于 reply JSON 输出 `"resend_last_media": true`，并明确「只在文字里答应而不加该字段，系统不会发图」。该标记只是 App 内部协议，**不传给插件**。
 2. **App 附加媒体**：`ToolProtocol` 解析 reply 的 `resend_last_media`；命中且缓存文件有效（`isFile`、`0 < size ≤ 500KB`）时，App 重新读取该文件并 Base64 编码为 `reply.media`（最多 1 项）。文件缺失/为空/超限/读取异常时**不带 media、文字照发**，App 日志记 `重发媒体失败或缺失（忽略）`。
 3. **意图兜底**：模型未输出标记、但用户文本含「再发 / 重发 / 复读 / 再来一次 / 再来一张」时，App 也自动附加最近媒体，日志 `命中重发意图（模型未加标记，兜底附加媒体）`，避免「只说不做」。该兜底是关键词匹配，属可接受取舍（见 `docs/07-limitations.md` §4.3）。
-4. **插件发送**：插件（v1.3.2 引入，当前 1.4.1）解析 `reply.media`，先按 `parts`/`text` 发送文字，再间隔 **300ms** 将第 1 项 media 的 `b64` 解码写入插件 `cacheDir/wcai_send_<md5>.<ext>`，调用 WA `sendImage(talker, path)` 发出；日志 `已重发媒体: wcai_send_….png · N B · kind=emoji`。b64/字节超限、解码失败、写文件失败、`sendImage` 异常都**只记日志，不重试、不影响已发送文字**。1.3.3 起对 md5 文件名做清洗（P3-1）、1.3.4 起发送前清理过期 `wcai_send_*`（P3-2，保留 24h/至多 20 个）。
+4. **插件发送**：插件（v1.3.2 引入）解析 `reply.media`，先按 `parts`/`text` 发送文字，再间隔 **300ms** 将第 1 项 media 的 `b64` 解码写入插件 `cacheDir/wcai_send_<md5>.<ext>`，调用 WA `sendImage(talker, path)` 发出；日志 `已重发媒体: wcai_send_….png · N B · kind=emoji`。b64/字节超限、解码失败、写文件失败、`sendImage` 异常都**只记日志，不重试、不影响已发送文字**。1.3.3 起对 md5 文件名做清洗（P3-1）、1.3.4 起发送前清理过期 `wcai_send_*`（P3-2，保留 24h/至多 20 个）。
 5. **大响应读取修复**：插件 v1.3.2 同时修复 `Http.java` 的 HTTP 响应读取——原实现逐字符解释执行，遇到约 188KB 的含媒体响应会卡死 worker（真实微信侧表现为完全不回复）；改为**分块字节读取（局部 `byte[16KB]`）+ 一次性 UTF-8 解码**后，188,439 字节响应约 90ms 读完，4MB 上限不变。该修复对今后所有大响应生效。
 
 带重发媒体的成功响应示例（与上面成功响应同结构，仅 `reply` 多一个 `media`）：

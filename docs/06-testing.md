@@ -1,6 +1,6 @@
 # 测试报告
 
-> 检查点时间：2026-11-29（交付 **App 1.8.0（versionCode 30）+ 插件 1.4.1**；Phase C4 系列完成并真机验证，C2「wxgf 原图解码」经 0 号实验后暂停见 §15；2026-11-27 代码审查的 P1/P2/P3 修复与测试加固见 §17.1~§17.14；2026-11-28 审查遗留补齐完成见 §17.15；模型页改版/视觉改版/思考参数自主配置见 §18~§18.3；**2026-11-29 选项按钮排版修复（OptionButton 选中态颜色化 + effort FlowRow）见 §18.4；「启用视觉」改标准开关见 §18.5；「设为使用/使用中」按钮宽度对齐见 §18.6**）。本文件记录**已实际执行**的验证结果与**待复跑**项，避免把未验证内容写成已通过。
+> 最新交付和各批测试基线见 [交接首页](../HANDOVER_NEXT.md)。下文的版本、通过数和待办按各次验收日期记录。2026-11-29 历史检查点为 App 1.8.0（versionCode 30）和插件 1.4.1。
 > 历史记录（Phase A、目标设备部署等）保留在 §5~§10；Phase B 验收见 §11；Phase C1 验收见 §12；Phase C3 验收见 §13；Phase C4.1/C4.3 验收见 §14；C2 0 号实验结论见 §15；C4.2/C4.4 验收见 §16；**审查修复与补齐记录见 §17（§17.1~§17.15）**。
 
 ## 1. 测试环境
@@ -17,11 +17,9 @@
 
 ## 2. JVM 单元测试（已通过）
 
-命令：
+按 [安装文档的环境要求](03-installation.md#1-环境要求) 在当前仓库根目录运行。
+
 ```bash
-cd D:/WeChatAI_Mobile
-export JAVA_HOME='C:/Program Files/HBuilderX.4.76.2025082103/HBuilderX/plugins/amazon-corretto'
-export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 ./gradlew :app:testDebugUnitTest --no-daemon
 ```
 
@@ -75,7 +73,7 @@ export ANDROID_HOME='D:/WeChatAI_Mobile/toolchain/android-sdk'
 命令：
 ```bash
 bash test/plugin-harness/run.sh          # mock 模式（内置 Mock WA API + Mock 桥接）
-bash test/plugin-harness/run.sh real 18765 <token>   # 真实 App 桥接
+bash test/plugin-harness/run.sh real 18765 "$WCAI_TEST_TOKEN"   # 已获批的真实 App 桥接
 ```
 
 实现方式：BeanShell 2.0b5 + MockHost（模拟 WA 全局函数：sendText/queryHistoryMsg/getFriendList/getGroupList/配置读写/日志/通知等），加载真实插件脚本 `plugin/WeChatAI/main.java` 与 `src/*.java`，驱动 `onHandleMsg` 并断言发出的消息。
@@ -115,7 +113,7 @@ real 模式（插件连接真实 App 桥接）已纳入 §4 的 E2E 第 14 步�
 
 链路：PC 脚本 → `adb forward` → 手机 App（真实 SQLite/引擎/桥接） → `adb reverse` → PC Mock LLM。
 
-**最近一次完整 E2E 结果（2026-11-28 复跑，设备 8d70e509）：通过 36，失败 0。** 覆盖：
+**2026-11-28 历史真机 E2E** 在设备 8d70e509 上通过 36 项。当前隔离设备流程的复跑结果见 [§18.29](#1829-12-07-待办全量收口dist-刷新--p2-b-停读真机复现--设备-e2e-新合同--语音夹具)。历史覆盖范围如下。
 
 > 口径说明：11-28 版本有 **37 个 `check()` 调用点**，其中 1 个是异常兜底分支，实际唯一断言 **36 项**（历史口径 32/33 项见 git 历史；**2026-11-28 审查遗留补齐新增 3 个 check**——`/v1/debug/media/history` ×2、`/v1/debug/media/reanalyze` 视觉未配置 400，对应审查缺口 7，见 §17.15 G1）。2026-11-28 真机复跑 36/36 全绿（3 项新增 check 逐一 PASS：history limit=5 → 200、reanalyze → 400 `vision_not_configured`、history talker+limit → 200）；本次安装的 APK 为 **App 1.5.6**（覆盖安装）。Phase B/C1/C3 不含视觉/重发断言，对应自动化覆盖在 JVM 单测与插件 harness，真机专项验收见 §11/§12/§13。
 
@@ -135,14 +133,14 @@ real 模式（插件连接真实 App 桥接）已纳入 §4 的 E2E 第 14 步�
 | 插件↔App 联调 | JVM 仿真插件 real 模式连接真实 App 桥接，全部断言通过 |
 
 证据：运行日志（检查点前）见会话记录；截图：
-- `reports/screen_page2.png`：桌面上的 WeChatAI 图标
-- `reports/screen_tap.png`：App 首页真机截图（后台服务运行中、桥接 127.0.0.1:18765、模型 DeepSeek、人格 v1）
+- `reports/screen_page2.png`（当前工作区未留存）：桌面上的 WeChatAI 图标
+- `reports/screen_tap.png`（当前工作区未留存）：App 首页真机截图（后台服务运行中、桥接 127.0.0.1:18765、模型 DeepSeek、人格 v1）
 
-> 注意：`tools/e2e_out.log` 在挂起的那次运行中被截断为 0 字节；当时按该版本的脚本重跑得到 33/33。
+> 注意：`tools/e2e_out.log`（当前工作区未留存） 在挂起的那次运行中被截断为 0 字节；当时按该版本的脚本重跑得到 33/33。
 
 ## 5. 目标设备（root + Zygisk）真机插件验收清单（新版本回归）
 
-> 目标设备已具备 root 与 Zygisk。以下步骤在**目标设备**执行；本地无 root 测试机的数据仅用于 App 侧验证，不作为验收依据。
+> 以下清单供获批的目标设备验收。现有手机须先遵守 [交接归档 §0.0-9 的设备保护约束](handover/history-2026-11-to-12.md#9-接续范围与保留现场)。机主与常用分身不用于设备 E2E，普通安装脚本不可直接用作分身更新。无 root 联调机只用于 App 侧验证。
 > 历史：该清单已于 2026-11-24 部署实测、2026-11-25 完成 Phase A/Phase B 验收、2026-11-26 完成 Phase C1/Phase C3 验收（见 §9~§13）；后续升级微信/插件/App 后按本清单复跑。
 
 ### 5.1 环境准备
@@ -174,18 +172,18 @@ real 模式（插件连接真实 App 桥接）已纳入 §4 的 E2E 第 14 步�
 11. **表情包消息（Phase A 基线）**：第二账号发表情包 → App 收到 `msg_type=emoji`、`text=[表情包]`、无 `media_path` → 微信收到 AI 文字回复（Phase C1 升级后行为见第 18~19 步：有 `image_md5`/`image_url`，可能带 `media_path`）；
 12. **文本回归**：媒体验收后再发普通文本，回复链路正常；`/ai status` 等命令仍只对文本生效；
 13. **群聊媒体**：群内发图片（未 @）→ 不回复（图文消息无法携带 @，属预期限制）；
-14. **图片传输（Phase B，B1）**：第二账号发图片 → 插件日志 `图片本地命中: .../th_xxx · b64Len=...` → App 日志 `图片缓存成功: .../cache/media/img_xxx.jpg · N B · jpg` → `/v1/debug/state.media.last_ok=true`；微信收到 AI 文字回复，文本链路随后回归正常；
-15. **视觉模型（Phase B，B2）**：App「模型」页视觉区启用+同意并填好真实视觉 API（如 DeepSeek `deepseek-flash`）→ 发图片 → App 日志 `视觉识别成功: ...` → AI 回复能准确描述画面且不编造识别结果之外的内容；关闭「启用视觉」或「同意上传图片」任一个 → 恢复 Phase A 占位文案；
+14. **图片传输（Phase B，B1）**。第二账号发送图片后，核对插件缩略图诊断、App 的「图片缓存成功」和 `/v1/debug/state.media.last_ok=true`。缓存文件按会话和内容哈希命名，随后确认文本仍可正常回复。
+15. **视觉模型（Phase B，B2）**。在测试 App 中启用视觉并配置服务。UI 只有一个合并开关，同步设置 `enabled` 与 `consent`。启用时验证客观描述，关闭后验证占位回退。使用 Mock 可检查请求和提示词，真实视觉效果须另行授权后验证。
 16. **降级**：视觉填错 Key/断网/图片缺失时，AI 仍正常文字回复（占位），App 日志出现 `视觉识别失败（回落占位）` 或 `图片缓存失败（回落占位）`，不崩溃；
-17. **媒体缓存**：`/v1/debug/state.media` 的 `last_path/last_bytes` 合理；重启 App 后历史图片消息仍为占位（媒体不落库，属预期）。
-18. **表情包语义（Phase C1）**：第二账号发表情包 → 插件日志 `[EMOJI] rawLen=... md5=... urlLen=... urlHost=vweixinf.tc.qq.com` → App 日志 `表情包缓存成功: .../cache/media/img_<md5>.jpg · N B · jpg` → `/v1/debug/state.media.last_ok=true` → 视觉双开时 App 日志 `视觉识别成功: …` → AI 回复能体现表情含义且不编造；Mock LLM 请求日志含 `data:image/...;base64,`（OpenAI image_url）；
+17. **媒体缓存**。核对 `/v1/debug/state.media` 的 `last_path` 和 `last_bytes`。重启后历史文本仍为占位，DB 中只保存媒体元信息。
+18. **表情包语义（Phase C1）**。发测试表情包后核对插件 `[EMOJI]` 诊断、App 的「表情包缓存成功」和 `media.last_ok=true`。视觉启用且已同意上传时，检查视觉描述进入当轮，诊断只用长度、状态和文件类型。
 19. **表情包降级**：断网/视觉关闭/cdnurl 失效时，表情包事件仍正常文字回复（占位提示词），App 日志出现 `表情包缓存失败（回落占位）` 或 `视觉识别失败（回落占位）`，不崩溃；确认图片消息的 `image_url` 仍不触发任何下载（仅 emoji 允许按白名单下载）。
 20. **AI 重发最近媒体（Phase C3）**：第二账号先发一张图/表情包（App 日志 `图片缓存成功`/`表情包缓存成功`），再发文本「再发一遍刚才那个表情」→ App 日志 `已附加重发媒体: emoji …B`（模型漏标记时为 `命中重发意图（模型未加标记，兜底附加媒体）`）→ 插件 trace `resp bytes=…` → `resp media n=1` → `media decoded len=…` → `media sendImage ok`，插件日志 `已重发媒体: wcai_send_….png · N B · kind=emoji`；微信侧先收到文字、约 300ms 后再收到同一张图片/表情（发送文件 sha256 应与源缓存一致）。旧插件（≤1.2.3）忽略 `reply.media`、只发文字属预期，需升级插件复测。
-21. **视觉描述缓存与成本统计（Phase C4.1/C4.3，App 1.4.0+）**：同一图片/表情重复出现（同 md5 或同文件内容）→ 第一次 App 日志 `视觉识别成功: …`，第二次 `视觉描述缓存命中: …`；`/v1/debug/state.vision` 的 `cache_hits` 递增而 `api_calls` 不增、Mock LLM `/__stats.vision` 不增；重启 App 后同 md5 仍命中；（C4.1 阶段）`PRAGMA user_version` 仍为 1；C4.2 起 DB 为 v2（见 §16）。
-22. **媒体落库（DB v2，C4.2）与历史媒体重识别（C4.4，App 1.5.0）**：升级安装 1.5.0 后首次启动，`PRAGMA user_version` 由 1 → 2、messages 由 9 列 → 12 列、旧消息数不变；发图片/表情后 `GET /v1/debug/media/history` 能查到 `msg_type/media_path/media_md5`；`POST /v1/debug/media/reanalyze`（`force=false`）应命中 C4.1 缓存（`cache_hits` 增、`api_calls=0`），`force=true` 应强制调用视觉 API 并覆盖缓存；重启 App 后 history/reanalyze 仍有效；C3 重发在 1.5.0 上仍正常。
+21. **视觉描述缓存与成本统计（C4.1/C4.3）**。在同一会话和同一视觉配置下重放相同媒体字节。首次识别后，再次处理时应增加 `cache_hits`，不增加 `api_calls` 或 Mock 的视觉调用计数。匹配依据是会话与实际字节的 SHA-256，微信 `image_md5` 不作为匹配键。跨会话复用与旧条目行为见 [已知限制 §4.4](07-limitations.md#44-视觉描述缓存与成本统计phase-c41c43-现状与限制)。
+22. **媒体落库和历史重识别（C4.2/C4.4）**。当前 DB 为 v3，v1→v2 媒体列和 v2→v3 通讯录迁移分别见 [测试报告 §16](#16-phase-c42-媒体落库db-v2-c44-历史媒体重识别验收记录2026-11-27) 和 [测试报告 §18.31](#1831-12-08-通讯录同步真机验收用户确认-pass)。用 debug 历史路由核对媒体元信息。按需重识别应遵守缓存与强制刷新规则，原文件缺失计入 `missing`，过程中不触发回复或写入 L1/L2。
 
-> Phase A 真机验收可先用 `tools/mock_llm.py`（见 HANDOVER_NEXT.md §3），无需真实 API Key；回复内容为 mock。
-> Phase B 的 B1 通道用 mock 即可验证；B2 视觉识别必须由用户提供真实视觉 API Key（临时填入 App，不写仓库/文档）。
+> Phase A 真机验收可先用 `tools/mock_llm.py`（运行方法见本报告 §6），无需真实 API Key；回复内容为 mock。
+> Phase B 的 B1 可用 Mock 验证传输，B2 同样可用 Mock 验证视觉请求和描述注入。需要评估真实服务识别效果时，先取得用户授权。
 > Phase C1 的表情包下载+视觉注入用 mock 即可验证（Mock 视觉返回固定描述）；真实视觉 API 复测同样需要用户临时提供 Key，不写入文件。
 > Phase C3 的重发媒体用 Mock LLM 即可验证（mock 对「再发/重发/复读/再来一次/再来一张」返回带 `resend_last_media:true` 的回复）；真实主模型路径已用 DeepSeek 复测（见 §13）。
 
@@ -211,7 +209,15 @@ App构建：targetSdk 34, versionName 1.5.0 (versionCode 8) / 插件 1.3.2（构
 | `test/e2e-host/` | 隔离 E2E 主机回归（模拟 ADB 与 App，真实本机回环 mock） |
 | `tools/e2e_test.py` | App 设备 E2E（独立 Android 次用户） |
 | `tools/build_plugin.py` | 插件 zip 打包 |
-| `tools/e2e_out.log` | E2E 输出（检查点时为 0 字节，需重跑） |
+| `tools/e2e_out.log`（当前工作区未留存） | E2E 输出（检查点时为 0 字节，需重跑） |
+
+### 日常复跑与诊断
+
+- App JVM 复跑用 `./gradlew :app:testDebugUnitTest --rerun-tasks`。插件用本报告 §3 的 harness。媒体和路径护栏的夹具须真实进入分支，例如准备仿真用 `MicroMsg` 目录，避免空枚举让循环体从未执行。BeanShell 未定义变量等求值异常可能越过脚本内的异常处理，在 worker 外层结束当前任务。新增护栏用变异对照确认断言可失败，再复跑恢复后的源码。
+- 主机 E2E 可用 `python3 -m unittest discover -s test/e2e-host -v`。设备 E2E 复用 §18.10 的参数示例、§18.24 的模拟器准备和 §18.26 的首写与退出恢复规则。每轮创建全新空白次用户，先 `am start-user -w <id>` 再切到前台。现有手机的机主和常用分身禁止运行设备 E2E 或 `connectedDebugAndroidTest`。
+- 在隔离环境手动联调时，可用 `WCAI_MOCK_BIND=127.0.0.1 python3 tools/mock_llm.py 19090` 启动回环 Mock。用本轮专用的 ADB 反向映射让测试 App 访问 `http://127.0.0.1:19090/v1`，结束后只清除本轮映射。调用计数见 `/__stats`。通过测试 App 配置 Mock 地址，或在隔离环境按 [调试设置协议](02-bridge-protocol.md) 写入完整测试设置。
+- 排查时按目标 Android 用户查 `WAuxiliary/Plugin/WeChatAI/plugin.log`。临时开启 `wcai_trace_enabled` 才会有 `WAuxiliary/Cache/wcai_trace.log`，结束后还原开关。App 可查「运行日志」或在获批的调试实例用桥接令牌读取 `GET /v1/debug/logs?limit=50` 和 `GET /v1/debug/state`。重发故障先确认 App 已附加媒体，再查插件发送结果。二进制 SQLite 快照用 [数据管理](04-memory-persona.md#6-数据管理) 中的 `adb exec-out`，避免经交互 shell 破坏字节。不要把凭据或原始会话内容写进验收日志。
+
 ## 6.1 Android 14/15 注意事项
 
 - 应用 targetSdk 34；在 Android 14+ 上前台服务需要声明 `FOREGROUND_SERVICE_DATA_SYNC`（已声明）。
@@ -636,7 +642,7 @@ App 日志：第 1 张 `视觉识别成功: …`、第 2 张 `视觉描述缓存
 
 ## 17. P1/P2 修复记录（2026-11-27，代码审查 2026-11-27 后续迭代）
 
-**背景**：按 `reports/code-review-20261127.md`（只读审查报告，未跟踪）修复 P1 的 P1-1/P1-2/P1-4（P1-3 属发布准备期，本次不做）与 P2-1/P2-2/P2-5/P2-6/P2-7，另处理 P3-9/P3-13 与文档同步。**本次不部署、不改设备、不采集真机数据**：只改代码 + 跑 JVM 单测/harness（红线 9）。
+**背景**：按 `reports/code-review-20261127.md`（当前工作区未留存）（只读审查报告，未跟踪）修复 P1 的 P1-1/P1-2/P1-4（P1-3 属发布准备期，本次不做）与 P2-1/P2-2/P2-5/P2-6/P2-7，另处理 P3-9/P3-13 与文档同步。**本次不部署、不改设备、不采集真机数据**：只改代码 + 跑 JVM 单测/harness（红线 9）。
 
 **环境**：同 §1（JDK 17.0.12 / Gradle 8.9，命令见 §2）。基线（动手前实跑）：`git log` HEAD `4a9cccb`，工作区仅 `reports/` 与任务提示词未跟踪；`./gradlew :app:testDebugUnitTest --rerun-tasks --no-daemon` = **124/124**；`bash test/plugin-harness/run.sh mock` = **67/67**。
 
@@ -692,8 +698,8 @@ App 日志：第 1 张 `视觉识别成功: …`、第 2 张 `视觉描述缓存
 
 ### 17.4 交付物
 
-- App **1.5.1**（versionCode 9，debug）：`./gradlew :app:assembleDebug` 产物重建为 `dist/WeChatAI-App-1.5.1-debug.apk`（1.5.0 及更早保留在 `dist/`），sha256 见 `docs/03` §2.1。
-- 插件 **1.3.2** 未变（`dist/WeChatAI-Plugin-1.3.2.zip` sha256 不变）。
+- App **1.5.1**（versionCode 9，debug）：`./gradlew :app:assembleDebug` 产物重建为 `dist/WeChatAI-App-1.5.1-debug.apk`（当前工作区未留存）（1.5.0 及更早保留在 `dist/`），sha256 见 `docs/03` §2.1。
+- 插件 **1.3.2** 未变（`dist/WeChatAI-Plugin-1.3.2.zip`（当前工作区未留存） sha256 不变）。
 - 真机复跑已完成（2026-11-27 23:03–23:22），逐项证据见 §17.5（含 413/401/唤醒 action/表情包真实下载链路/C4.4/C3 与 E2E 33/33）。
 
 ### 17.5 真机复跑（2026-11-27 23:03–23:22，App 1.5.1 / 插件 1.3.2，未重推插件）
@@ -773,7 +779,7 @@ App 日志：第 1 张 `视觉识别成功: …`、第 2 张 `视觉描述缓存
 
 #### 17.7.1 收尾：1.5.2 重建与 e2e 脚本修复
 
-- **1.5.2 重建**：本轮有生产代码改动（新增 `DbSchema`、新增 `RateLimiter` 并让 `AppContainer.allowRate` 委托），原 `dist/` 的 1.5.1 APK 已不对应源码，故升 `versionCode 9→10` / `versionName 1.5.1→1.5.2` 并重建 `dist/WeChatAI-App-1.5.2-debug.apk`（sha256 `d01e2a7fb854ce670dfa591b5653fc4645e4cf8db7b236d80ca3fc349807d24a`，AAPT 校验 versionCode=10 / versionName=1.5.2）；1.5.1 产物保留。
+- **1.5.2 重建**：本轮有生产代码改动（新增 `DbSchema`、新增 `RateLimiter` 并让 `AppContainer.allowRate` 委托），原 `dist/` 的 1.5.1 APK 已不对应源码，故升 `versionCode 9→10` / `versionName 1.5.1→1.5.2` 并重建 `dist/WeChatAI-App-1.5.2-debug.apk`（当前工作区未留存）（sha256 `d01e2a7fb854ce670dfa591b5653fc4645e4cf8db7b236d80ca3fc349807d24a`，AAPT 校验 versionCode=10 / versionName=1.5.2）；1.5.1 产物保留。
 - **行为一致性验证（真机）**：1.5.2 覆盖安装后 `tools/e2e_test.py` = **33/33**（鉴权、回复、工具、巩固、反思、暂停、去重、心跳、插件联调全部通过），证明 `DbSchema`/`RateLimiter` 重构未改变行为。
 - **e2e 脚本缺陷修复（国区 Windows）**：`tools/e2e_test.py` 的 `run()` 用 `text=True` 但未指定编码，中文 Windows 下按 GBK 解码 adb 输出的 UTF-8 中文会触发解码失败 → 捕获线程崩溃 → `stdout` 变成 `None` → `read_token()` 抛 `TypeError`，脚本直接不可用。改为显式 `encoding="utf-8", errors="replace"`，并对 `r.stdout` 兜底空串。修复后 `read_token()` 正常读到 32 位 token。
 - **未完成**：本轮想在真机上再验一次「`rate_limit_per_min` 调低 → 第 N+1 条 `rate_limited`」的端到端行为，脚本中途把 debug state 里已掩码的 token 回写导致鉴权失败，该用例已放弃（限频逻辑由 `RateLimiterTest` 的 7 项纯 JVM 用例覆盖，含 8 线程并发）；设备设置已用开测前备份完整还原（token 32 位、白名单、rate=20、视觉双开）。
@@ -802,7 +808,7 @@ App 日志：第 1 张 `视觉识别成功: …`、第 2 张 `视觉描述缓存
 - 改用真实备份框架（`bmgr` + `com.android.localtransport`）：`backupnow` 报 Success、logcat 可见 `Calling doFullBackup() on com.wechatai.app` 且**无规则解析错误**，但该 ColorOS 设备的 transport 未落盘该包的数据块（`backing-up/` 下为空、`@pm@` 仅含包名元数据），**无法从数据侧判定排除是否生效**。
 - 结论：规则已正确编译进 APK（`aapt2 dump xmltree` 可见 5 条 exclude 与正确 domain）、manifest 属性生效（`aapt2 dump xmltree AndroidManifest.xml` 见 `allowBackup=true` / `fullBackupContent` / `dataExtractionRules`）、domain 取值经 AOSP 允许集校验；**真机端到端备份演练不做结论**，记为待有可落盘 transport 的设备时复验。
 
-**产物**：升 `versionCode 10→11` / `versionName 1.5.2→1.5.3`，重建 `dist/WeChatAI-App-1.5.3-debug.apk`（sha256 `dd36d15ea49198b9aa30548222f3bbbd6ed1189720c7fb3884d5dd3e44921bba`，AAPT 校验 versionCode=11 / versionName=1.5.3）；1.5.0/1.5.1/1.5.2 保留。
+**产物**：升 `versionCode 10→11` / `versionName 1.5.2→1.5.3`，重建 `dist/WeChatAI-App-1.5.3-debug.apk`（当前工作区未留存）（sha256 `dd36d15ea49198b9aa30548222f3bbbd6ed1189720c7fb3884d5dd3e44921bba`，AAPT 校验 versionCode=11 / versionName=1.5.3）；1.5.0/1.5.1/1.5.2 保留。
 
 **验证**：单测 **190 → 197**（`BackupRulesTest` +7）；harness **71/71** 未变；1.5.3 真机 `tools/e2e_test.py` = **33/33**。
 
@@ -898,7 +904,7 @@ val peerMsgs = msgs.filter { !it.isSelf && !isMediaMessage(it) && !isMediaPlaceh
 
 **e2e 脚本同步**：`base_settings` 的 `tools` 从 `{}` 改为显式 `{"memory_save":"auto",...}`——脚本要验证「巩固产生摘要/记忆」，必须显式打开；否则会得到 `memory_disabled`（这正是新默认生效的证明）。改后 `tools/e2e_test.py` = **33/33**。
 
-**产物**：升 `versionCode 11→12` / `versionName 1.5.3→1.5.4`，重建 `dist/WeChatAI-App-1.5.4-debug.apk`（sha256 `35fb37184b8a8ebcc601f7d435f7070327f7c66f0e269916a07f7f9cf9b4fc69`）；1.5.0~1.5.3 保留。
+**产物**：升 `versionCode 11→12` / `versionName 1.5.3→1.5.4`，重建 `dist/WeChatAI-App-1.5.4-debug.apk`（当前工作区未留存）（sha256 `35fb37184b8a8ebcc601f7d435f7070327f7c66f0e269916a07f7f9cf9b4fc69`）；1.5.0~1.5.3 保留。
 
 ### 17.12 P2-8 慢请求保护：视觉超时只收紧到 30s（2026-11-28，用户确认）
 
@@ -929,7 +935,7 @@ val peerMsgs = msgs.filter { !it.isSelf && !isMediaMessage(it) && !isMediaPlaceh
 
 **未做**：未加「事件级整体 deadline」（比视觉+主模型两段的联合上限），因为它需要跨调用计时且会改变主模型行为；本次只解决视觉这一段最不可控的部分。
 
-**产物**：升 `versionCode 12→13` / `versionName 1.5.4→1.5.5`，重建 `dist/WeChatAI-App-1.5.5-debug.apk`（sha256 `20c81f34bbd1a88485c589a093f1d8d9b332ba83d9d41a7abc15f20609b088ce`）。
+**产物**：升 `versionCode 12→13` / `versionName 1.5.4→1.5.5`，重建 `dist/WeChatAI-App-1.5.5-debug.apk`（当前工作区未留存）（sha256 `20c81f34bbd1a88485c589a093f1d8d9b332ba83d9d41a7abc15f20609b088ce`）。
 
 ### 17.13 P3-1 插件媒体文件名清洗 + 插件 1.3.3 升版本（2026-11-28，真机验收）
 
@@ -965,7 +971,7 @@ String name = "wcai_send_" + hint + "." + ext;
 
 **插件加载确认**：强制停止并重启微信后，`plugin.log` 出现 `WeChatAI 微信智能体 v1.3.3 已加载 · 构建 p31-sanitize` —— 版本缓存坑已绕过（未升版本时 WA 会继续跑旧脚本）。
 
-**产物**：`dist/WeChatAI-Plugin-1.3.3.zip`（9 files，25,189B；1.3.2 保留为历史）。**App 无需改动**（本次只在插件侧），App 仍为 1.5.5。
+**产物**：`dist/WeChatAI-Plugin-1.3.3.zip`（当前工作区未留存）（9 files，25,189B；1.3.2 保留为历史）。**App 无需改动**（本次只在插件侧），App 仍为 1.5.5。
 
 **红线核对**：未新增脚本线程/定时器；未调用 `downloadImg`；`Http.java` 分块字节读取未动；协议 `protocol=1` 未变、未新增字段；2MB/900KB 上限未放宽；插件仍单 worker + `poll(60s)`。
 
@@ -1008,13 +1014,13 @@ String name = "wcai_send_" + hint + "." + ext;
 
 **插件升版本（三项全做）**：`info.prop 1.3.3 → 1.3.4`、`main.java build 20261128a → 20261128b`、`Service.java` 构建标记 `p31-sanitize → p32-prune`。重启微信后日志确认 `v1.3.4 已加载 · 构建 p32-prune`。
 
-**产物**：`dist/WeChatAI-Plugin-1.3.4.zip`（9 files，sha256 `787fb647ec6cc5346953a636ee046a674ac22054c7bf50a3c232b55b4023d493`）；1.3.2/1.3.3 保留为历史。**App 零改动**（仍 1.5.5）。
+**产物**：`dist/WeChatAI-Plugin-1.3.4.zip`（当前工作区未留存）（9 files，sha256 `787fb647ec6cc5346953a636ee046a674ac22054c7bf50a3c232b55b4023d493`）；1.3.2/1.3.3 保留为历史。**App 零改动**（仍 1.5.5）。
 
 **红线核对**：未新增线程/定时器（清理在既有 worker 线程内）；未调 `downloadImg`；`Http.java` 分块读未动；协议未变、未新增字段；2MB/900KB 上限未放宽。
 
 ### 17.15 审查遗留补齐记录（2026-11-28，测试缺口 5 项 + 文档不一致 2 项，App 1.5.6）
 
-**来源**：`reports/code-review-20261127.md` §4「测试缺口清单」与 §5「文档不一致清单」的**残留项**（P1/P2/P3 主体修复见 §17.1~§17.14）。本轮共 6 项（G1~G6），逐项独立 commit；除 G6（P3-8，改 App 生产代码并升版 1.5.6，**已获用户确认**）外均为纯测试/脚本改动，无行为变更。
+**来源**：`reports/code-review-20261127.md`（当前工作区未留存） §4「测试缺口清单」与 §5「文档不一致清单」的**残留项**（P1/P2/P3 主体修复见 §17.1~§17.14）。本轮共 6 项（G1~G6），逐项独立 commit；除 G6（P3-8，改 App 生产代码并升版 1.5.6，**已获用户确认**）外均为纯测试/脚本改动，无行为变更。
 
 | 项 | 审查编号 | 改动 | 测试证据 |
 |---|---|---|---|
@@ -1029,7 +1035,7 @@ String name = "wcai_send_" + hint + "." + ext;
 
 **计数变化**：App 单测 **227 → 233**（G4 +2、G5 +2、G6 +2）；harness **80 → 82**（G3 +2）；e2e check() 调用点 **34 → 37**（有效断言 **33 → 36，2026-11-28 真机复跑 36/36**，见 G1 行）。
 
-**行为变更（仅 G6）**：App 内「一键部署」写出的 VERSION 文件内容、「导出插件包」的 zip 文件名从 `1.0.0` 修正为内置插件实际版本（当前 1.3.4）。WAuxiliary 按 `info.prop` 的 version 缓存编译产物，VERSION 文件仅记录用途，无兼容性影响。随本项升版 **App 1.5.6（versionCode 14）**，APK `dist/WeChatAI-App-1.5.6-debug.apk` sha256 `ccf3cffb59d26bfaae156aadad22d1598e34b19081cf4825949b8aba3dad55b0`（AAPT 校验 versionCode=14/versionName=1.5.6），`docs/03` §2.1 表与 `tools/install_on_target.sh` 默认 APK 已同步。
+**行为变更（仅 G6）**：App 内「一键部署」写出的 VERSION 文件内容、「导出插件包」的 zip 文件名从 `1.0.0` 修正为内置插件实际版本（当前 1.3.4）。WAuxiliary 按 `info.prop` 的 version 缓存编译产物，VERSION 文件仅记录用途，无兼容性影响。随本项升版 **App 1.5.6（versionCode 14）**，APK `dist/WeChatAI-App-1.5.6-debug.apk`（当前工作区未留存） sha256 `ccf3cffb59d26bfaae156aadad22d1598e34b19081cf4825949b8aba3dad55b0`（AAPT 校验 versionCode=14/versionName=1.5.6），`docs/03` §2.1 表与 `tools/install_on_target.sh` 默认 APK 已同步。
 
 **红线核对**：插件零改动（G3 只改 harness 夹具，未触发升版本流程）；协议/DB schema 未变；2MB/900KB/700KB 上限未放宽；`onDowngrade` 空实现语义未动（仅测试）；触发白名单未动；无 Key/token 落仓库；`reports/` 保持未跟踪未提交。
 
@@ -1150,7 +1156,7 @@ String name = "wcai_send_" + hint + "." + ext;
 
 **自动化**：App 单测 **283→289**（+VisionConfigTest 6）；harness **82/82**（插件零改动）；插件包重构建无差异（1.3.4 不变）。
 
-**真机验证（设备 8d70e509，App 1.7.7 覆盖安装，数据保留；截图在 `reports/ui-177/`）**：
+**真机验证（设备 8d70e509，App 1.7.7 覆盖安装，数据保留；原截图目录 `reports/ui-177/` 当前工作区未留存）**：
 1. **配置跨升级保留**：vision.enabled/consent=true、deepseek-flash @ api.deepseek.com、modelProfiles 2 条（千帆/DeepSeek，用户重填的真实 Key）完好。
 2. **视觉链路回归（真实 DeepSeek API）**：注入合成「白底蓝色三角」PNG 事件（talker=wxid_e2e_friend，不经插件、不发真实微信）→ `图片缓存成功 img_bff902ee….png · 371B` → `视觉识别成功: 蓝色三角形…背景为纯白色`（准确）→ 主模型正常回复（3021ms）；`/v1/debug/state.vision`: requests=1, api_calls=1, failures=0。
 3. **UI 结构**：第一级视觉卡片=摘要行（「视觉模型 · OpenAI 兼容 · deepseek-flash · 900 tokens」）+「● 启用视觉」+「复用语言模型配置」，平铺表单已移除；点摘要行进入「编辑视觉模型」二级页（三卡片齐全、已选模型预填、保存/测试视觉在底部）。
@@ -1158,7 +1164,7 @@ String name = "wcai_send_" + hint + "." + ext;
 
 **追加修复 2（App 1.7.9，Typography 固定颜色清理）**：按用户要求移除 `AppTypography` 全部固定 `color`（6 个样式）——这是 1.7.8 Snackbar 白字事故的根因。外观 1:1 保持：33 处无显式色的 `bodySmall/labelSmall` 提示文本自动扫描后显式补 `WcaiMuted`（多行调用 1 处补丁语法错误已修），对话框 1 处 `bodyMedium` 补 `WcaiText`；白色正文类从 `LocalContentColor`（onBackground/onSurface=WcaiText）继承不变；按钮/输入框/导航栏颜色链路（labelLarge/label colors/NavigationBarItemDefaults）不经过被清理的样式，不受影响。真机核对首页（KeyValueRow/StatTile 灰标签）、模型页、视觉编辑页、人格页、设置页与 Snackbar（仍白底黑字）截图均与 1.7.8 一致（`reports/ui-177/v179_*.png`）；无功能/协议/DB 变更，单测 289/82 不变。
 
-**追加修复（App 1.7.8）**：用户反馈保存配置时底部白色横幅（Snackbar）文字为白色、可读性极差。根因：默认 Snackbar 容器取 `inverseSurface`（浅色），且全局 `Typography` 把 `bodyMedium` 颜色固定为浅色 `WcaiText`，Snackbar 内部 `Text` 的样式色会盖过 `contentColor` 参数（`style.color.takeOrElse`）——单传 `containerColor/contentColor` 只能改背景。修复：AppRoot 唯一 `SnackbarHost` 改为自定义 content 的 Snackbar（容器显式白色 + 消息 Text 显式黑色，App 全部 toast 走此一处）。真机复验：触发「视觉已启用」toast 截图确认白底黑字清晰可读（`reports/ui-177/snackbar_toast_fixed.png`）；无功能/协议/DB 变更，单测不变 289/82。
+**追加修复（App 1.7.8）**：用户反馈保存配置时底部白色横幅（Snackbar）文字为白色、可读性极差。根因：默认 Snackbar 容器取 `inverseSurface`（浅色），且全局 `Typography` 把 `bodyMedium` 颜色固定为浅色 `WcaiText`，Snackbar 内部 `Text` 的样式色会盖过 `contentColor` 参数（`style.color.takeOrElse`）——单传 `containerColor/contentColor` 只能改背景。修复：AppRoot 唯一 `SnackbarHost` 改为自定义 content 的 Snackbar（容器显式白色 + 消息 Text 显式黑色，App 全部 toast 走此一处）。真机复验：触发「视觉已启用」toast 截图确认白底黑字清晰可读（`reports/ui-177/snackbar_toast_fixed.png`（当前工作区未留存））；无功能/协议/DB 变更，单测不变 289/82。
 
 **红线核对**：插件零改动；协议/DB schema 未变；`isConfigured()` 双开语义不变（单测锁定）；`SettingsRedaction` 掩码面不变（未新增密钥字段）；模型页语言模型部分未触碰（ModelProfilesTest/ModelListClientTest/ModelMetaTest/LlmReasoningTest/SettingsRedactionTest 随全量基线通过）；无 Key/token 落仓库（文档一律 `sk-…` 占位）。
 
@@ -1185,7 +1191,7 @@ String name = "wcai_send_" + hint + "." + ext;
 **真机验证（设备 8d70e509，App 1.7.10 覆盖安装 versionCode 27，数据保留）**：
 1. 覆盖安装后 `/v1/ping` version=1.7.10、engine=ready；vision.enabled/consent=true、modelProfiles 2 条、provider=deepseek-flash 全部保留。
 2. uiautomator 结构核验：模型页第一级按钮文本=`设为使用`/`使用中`（无●前缀）；编辑页格式三选文本干净；参数对话框 thinking 三选 + effort 六选项（FlowRow 两行布局：off/low/medium/high 一行、xhigh/max 换行）、点击 enabled/medium 切换选中正常；视觉编辑页格式三选、记忆人详情记忆权限三选（跟随全局/允许/禁止）文本全部单行完整。
-3. 截图证据 `reports/ui-fix/`（model_page/model_edit/params_dialog_selected/vision_edit/memory_permission_selected 等 9 张）；视觉模型子代理（GLM-5.3-Flash）逐图审查确认：全部按钮文字单行完整无换行甩字、选中态绿底清晰、无截断省略号 → **排版修复验收 PASS**。
+3. 截图证据 `reports/ui-fix/`（当前工作区未留存）（model_page/model_edit/params_dialog_selected/vision_edit/memory_permission_selected 等 9 张）；视觉模型子代理（GLM-5.3-Flash）逐图审查确认：全部按钮文字单行完整无换行甩字、选中态绿底清晰、无截断省略号 → **排版修复验收 PASS**。
 4. 探索过程改动的 `memory_policy_wxid_e2e_friend` 已恢复（删 kv 键回到「跟随全局」），DB 属主修正回 u0_a181、user_version=2、74 条消息完整。
 
 **红线核对**：插件零改动（harness 82/82 不变）；协议/DB schema 未变；引擎/数据模型零改动（纯 Compose UI 层）；`VisionConfig` 数据模型与 `withMergedSwitch` 语义不变；无新增密钥字段；无 Key/token 落仓库/文档（截图仅含界面结构，Key 均掩码显示）。
@@ -1196,7 +1202,7 @@ String name = "wcai_send_" + hint + "." + ext;
 
 **改动（App-only，单文件）**：`ModelScreen.kt` 视觉卡片——配置摘要行（provider 名称/副标题，点击进二级页）与「启用视觉」改为上下堆叠，启用项用既有 `SwitchRow`（左标签 + 右 Material Switch，绿轨道+深色滑块为开）；`onCheckedChange` 直调 `vm.setVisionEnabled(on)`（合并开关唯一写入口不变，`withMergedSwitch` 同步 enabled/consent 的语义与隐私红线零改动）。
 
-**验证**：单测 **289/289**；真机 1.7.11 覆盖安装后——① uiautomator 结构：开关节点 `checked=true clickable=true`，与「启用视觉」标签同行右侧；② **开关联动红线复验**：切关 → `/v1/debug/state` vision.enabled=**false 且 consent=false**（双字段同步），切开 → 双 **true**（用户原配置已恢复开启）；③ 截图 `reports/ui-fix/vision_switch_off.png` / `vision_switch_on.png`（灰轨道/绿轨道两态）交视觉模型子代理审查确认布局正常。
+**验证**：单测 **289/289**；真机 1.7.11 覆盖安装后——① uiautomator 结构：开关节点 `checked=true clickable=true`，与「启用视觉」标签同行右侧；② **开关联动红线复验**：切关 → `/v1/debug/state` vision.enabled=**false 且 consent=false**（双字段同步），切开 → 双 **true**（用户原配置已恢复开启）；③ 截图 `reports/ui-fix/vision_switch_off.png`（当前工作区未留存） / `vision_switch_on.png`（灰轨道/绿轨道两态）交视觉模型子代理审查确认布局正常。
 
 **红线核对**：插件零改动；协议/DB 未变；`SwitchRow` 复用现有组件（记忆页/模型参数页同款）；`setVisionEnabled` 仍是唯一写入口；无新增密钥字段。
 
@@ -1206,13 +1212,13 @@ String name = "wcai_send_" + hint + "." + ext;
 
 **改动（App-only，单行）**：`ModelScreen.kt` ProfileRow 的 OptionButton 加 `Modifier.widthIn(min = 92.dp)`——按 4 字宽度统一最小宽度，按钮不再随内容收缩。
 
-**验证**：单测 **289/289**；真机 1.7.12 覆盖安装后 uiautomator 实测：两条配置行按钮容器宽度完全一致（均 242px）、右缘对齐（right_edge=1006px）；「使用中」3 字在统一宽度内居中自然。截图 `reports/ui-fix/profile_buttons_aligned.png`。
+**验证**：单测 **289/289**；真机 1.7.12 覆盖安装后 uiautomator 实测：两条配置行按钮容器宽度完全一致（均 242px）、右缘对齐（right_edge=1006px）；「使用中」3 字在统一宽度内居中自然。截图 `reports/ui-fix/profile_buttons_aligned.png`（当前工作区未留存）。
 
 **红线核对**：插件零改动；协议/DB 未变；纯 UI 一行改动；无新增密钥字段。
 
 ### 18.8 语音 ASR（2026-11-29，App 1.8.0 + 插件 1.4.0）
 
-**需求（§7.2 方向 1）**：语音消息自动转写为文本注入主模型（同视觉两段式：语音→ASR API→转写注入提示词与当前消息文本）。
+**当时的需求（现状见 [交接 §7.2](../HANDOVER_NEXT.md#72-phase-c-后续建议按优先级)）**：语音消息自动转写为文本注入主模型（同视觉两段式：语音→ASR API→转写注入提示词与当前消息文本）。
 
 **链路（协议 v1 新增可选字段，向后兼容）**：
 ```
@@ -1253,11 +1259,11 @@ String name = "wcai_send_" + hint + "." + ext;
    **修复（App 侧）**：新增 `VoiceWav`（MediaCodec async callback + extractor.readSampleData 帧对齐喂入 + HandlerThread 隔离 + 哨兵值队列——手工切块喂入判 CORRUPTED、同步模式触发 Android 14 "Pending dequeue" 已知 bug、`LinkedBlockingQueue.offer(null)` NPE，三个坑逐一踩过并修复）；`AsrClient.transcribe` 支持 fileName/fileMime；适配器 mp3→WAV→上传。
    **修复后真机验证**：合成语音事件（真实微信语音 mp3）→ `ASR wav 转换成功: 24236B` → SiliconFlow 真实转写成功（探针历史语音转写「别管了。」9.6s；mock 14ms）→ 主模型自然回应转写内容。最终清理版（探针路由已移除）复验通过。
 5. **真实语音消息端到端（2026-11-29 13:14，用户用「渚」账号发真实语音）**：插件 `[VOICE] rawLen=4 bufid= voicelength=0`——**真机语音 content 不含 voicemsg XML**（bufid 拿不到）→ **修复（插件 1.4.1）**：① voice2 目录哈希实测修正为 `md5(bufid)` 前 4 位（`md5("34130011...")=3ca5... → voice2/3c/a5/msg_<bufid>.amr`；此前按 bufid 字符直取目录是错的）；② bufid 拿不到时**回退扫描 voice2 取 60 秒窗口内最新 .amr**（递归扫描，worker 线程内）。真机重发验证：`语音回退定位（最新文件）→ 语音本地命中转码 b64Len=63488 → App 语音缓存 47616B → ASR wav 转换成功 285740B → SiliconFlow 真实转写 3402ms：「你要的是这个金斧头还是这个银木头？」→ 主模型自然回应`——**完整端到端 PASS**。
-6. UI：模型页「语音识别（ASR）」卡片与 asr_edit 页真机 uiautomator 结构核验齐全（截图 `reports/ui-fix/asr_card_real.png`、`asr_edit_real.png`）
+6. UI：模型页「语音识别（ASR）」卡片与 asr_edit 页真机 uiautomator 结构核验齐全（截图 `reports/ui-fix/asr_card_real.png`（当前工作区未留存）、`asr_edit_real.png`）
 
 **红线核对**：协议新增字段全部可选（voice_b64/voice_ms；旧 App 忽略、旧插件不带→App 占位）；`protocol` 仍 1；插件不联网不新增线程（转码在既有 worker，WA 宿主 API）；语音字节只在微信进程（读）与 App 私有 cacheDir（落盘），不落库；ASR 双开红线（enabled+consent，AsrConfig 单测锁定）；`asr.provider.apiKey` 掩码（SettingsRedaction 单测范围）；失败/超长/未配置一律回落占位，文本链路无回归（307/307 既有用例全绿）；真机设置恢复流程遵守「整体替换取值源=原始 XML」教训（真实 Key 完好）。
 
-**遗留（非阻塞）**：① 真实 ASR 服务验证（SiliconFlow Fun-ASR / Groq whisper）待用户配置后实测（当前 mock 链路已全通）；② ASR 卡片真机截图待用户解锁后补拍；③ 语音消息真机端到端（用户发真实语音）待用户解锁配合测试账号发送。
+**本节收尾状态**。真实 SiliconFlow 转写、真实微信专用语音的端到端复测及 ASR 界面结构核对已在上文记录。截图当前工作区未留存。较新的精确归属和分身闭环分别见 [§18.13](#1813-12-05-分身真实语音归属及单样本验收)、[§18.14](#1814-12-05-分身真实语音自动回复闭环)，故障回退和数字单条复测见 [归档 §0.0-31](handover/history-2026-11-to-12.md#31-12-10-分身连续语音asr-503-回退与-6382-复测)。
 
 ### 18.9 多用户（应用分身）适配 + 当前消息重复问题修复（2026-11-29，App 1.8.1 + 插件 1.4.2）
 
@@ -1313,7 +1319,7 @@ App 单测 **307 → 315 全绿**。
 
 ### 18.10 2026-12-04 审查遗留修复离线验证
 
-起点为 `c1af236`，附带报告为 `reports/code-review-20261203.md`。本次设备离线，工作区源码插件为 1.4.4，协议 v1 和 DB v2。已交付设备和 `dist/` 的上一套记录见 `HANDOVER_NEXT.md` §3，P1 的历史验证见同文 §0.0-5/6。
+起点为 `c1af236`，附带报告为 `reports/code-review-20261203.md`。本次设备离线，源码插件为 1.4.4、协议 v1、DB v2。此前的设备部署和 P1 验收见 [归档 §0.0-5](handover/history-2026-11-to-12.md#5-代码审查-p1-修复2026-12-03本轮) 与 [§0.0-6](handover/history-2026-11-to-12.md#6-真机部署与-voicewav-instrumented-验证2026-12-04)。当前交付另见 [交接首页](../HANDOVER_NEXT.md)。
 
 | 验证 | 覆盖 |
 | --- | --- |
@@ -1609,7 +1615,7 @@ python -m unittest discover -s test/e2e-host -v
 3. **P2-C** 在模拟器空白独立次用户复跑设备 E2E。该用户需预装 debug App、无微信、设置和资料为空。核验首写 CAS、空资料准入及退出清理并恢复原设置。
 4. **插件 1.4.6** 获批后部署真机。版本升至 `1.4.6`，`main.java` 与 onLoad 构建串均为 `20261207b`。备份后整目录重推并保留设备上的 `config.prop`，重启微信使 WAuxiliary 重新加载脚本，再核对加载日志。
 
-现有手机继续遵守 `HANDOVER_NEXT.md` §0.0-9 的数据保护约束。设备 E2E 仅使用模拟器，现有手机禁止运行 `connectedDebugAndroidTest`、卸载或清空数据。获批执行分身插桩时，仅同签名覆盖测试 APK，并使用 `am instrument --user 999` 和独立夹具。
+现有手机继续遵守 [归档 §0.0-9](handover/history-2026-11-to-12.md#9-接续范围与保留现场) 的数据保护约束。设备 E2E 仅使用模拟器，现有手机禁止运行 `connectedDebugAndroidTest`、卸载或清空数据。获批执行分身插桩时，仅同签名覆盖测试 APK，并使用 `am instrument --user 999` 和独立夹具。
 
 ### 18.28 12-07 真机设备验证（OnePlus 8d70e509，§18.27 待验证项 1/2/4 完成）
 

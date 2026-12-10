@@ -14,6 +14,15 @@
 | 视觉模型（可选） | 支持图片输入的多模态 API：DeepSeek **deepseek-flash**、Qwen-VL、GPT-4o-mini、Gemini Flash 等；**deepseek-chat 不支持图片**。不配置则图片/表情包消息回落占位提示词 |
 | 构建环境（可选） | JDK 17、Android SDK platform-34 / build-tools 34.0.0 |
 
+在仓库根目录构建，使用本机 JDK 17。跨 Windows 和 Linux 使用同一工作区时，核对 `local.properties` 的 `sdk.dir` 是否指向本机 SDK。
+
+```bash
+export ANDROID_HOME="${ANDROID_HOME:-$PWD/toolchain/android-sdk}"
+./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
+```
+
+构建会同步插件 assets，APK 输出到 `app/build/outputs/apk/debug/`。需要强制复跑时可加 `--rerun-tasks`。`bash resume.sh` 用于主动重建，会尝试清除 ADB 转发并可能覆盖 `dist/`。其操作范围见 [交接启动清单](../HANDOVER_NEXT.md#9-新会话启动检查清单)。
+
 ### 1.1 目标设备准备 LSPosed + WAuxiliary
 
 1. 确认 root 管理器（Magisk / KernelSU）已启用 **Zygisk**（Zygisk Next 也可），重启生效；
@@ -55,9 +64,9 @@ sha256sum dist/WeChatAI-App-1.8.1-debug.apk dist/WeChatAI-Plugin-1.4.7.zip
 Get-FileHash dist\WeChatAI-App-1.8.1-debug.apk, dist\WeChatAI-Plugin-1.4.7.zip -Algorithm SHA256
 ```
 
-> 安装前核对 SHA-256。12-10 原签名 APK 已在真机覆盖安装，并用分身已有联系人复核搜索和排序。两 Android 用户的设置哈希和数据库逻辑内容在安装前后一致。旧版 12-08 构建（`c358a7b6…`）可从 Git 历史回溯。详见 HANDOVER §0.0-30。
+> 安装前核对 SHA-256。12-10 原签名 APK 已在真机覆盖安装，并用分身已有联系人复核搜索和排序。两 Android 用户的设置哈希和数据库逻辑内容在安装前后一致。旧版 12-08 构建（`c358a7b6…`）可从 Git 历史回溯。详见 [12-10 正式覆盖安装记录](handover/history-2026-11-to-12.md#30-12-10-通讯录搜索稳定排序与真机验收)。
 >
-> **App 1.8.1 + 插件 1.4.7（2026-12-08 同步功能验收）**：**账号好友通讯录同步**——插件经 WAuxiliary `getFriendList()` 读好友（过滤群/公众号/系统账号/本人），≤200 条分批 POST `/v1/contacts`（令牌鉴权+限频+2MiB）；App DB v2→v3 新增 contacts 表（迁移只增表不丢数据，真机逐行验证），联系人列表=互动档案∪通讯录（「通讯录」徽标，备注优先）；清空数据代次护栏作废在途批次（409）；404/401 退避 1h/6h/24h。每次插件加载后首次心跳全量、同账号每 24h 一次；本地键 `wcai_contacts_sync_enabled` 默认开。真机验收见 docs/06 §18.31、HANDOVER §0.0-28/29。
+> **App 1.8.1 + 插件 1.4.7（2026-12-08 同步功能验收）**：**账号好友通讯录同步**——插件经 WAuxiliary `getFriendList()` 读好友（过滤群/公众号/系统账号/本人），≤200 条分批 POST `/v1/contacts`（令牌鉴权+限频+2MiB）；App DB v2→v3 新增 contacts 表（迁移只增表不丢数据，真机逐行验证），联系人列表=互动档案∪通讯录（「通讯录」徽标，备注优先）；清空数据代次护栏作废在途批次（409）；404/401 退避 1h/6h/24h。每次插件加载后首次心跳全量、同账号每 24h 一次；本地键 `wcai_contacts_sync_enabled` 默认开。真机验收见 [测试报告 §18.31](06-testing.md#1831-12-08-通讯录同步真机验收用户确认-pass) 和 [归档 §0.0-29](handover/history-2026-11-to-12.md#29-12-08-通讯录同步真机验收-pass用户确认-dist-刷新--合并-master)，离线交付见 [归档 §0.0-28](handover/history-2026-11-to-12.md#28-12-07-账号好友通讯录同步featcontact-sync-20261207离线交付真机验收已于-00-29-完成)。
 >
 > **App 1.8.0 + 插件 1.4.1（2026-11-29 历史验收）**：**语音 ASR**——语音消息自动转写：插件读微信 voice2 SILK（bufid 定位）→ WA silkToMp3 转 mp3 → voice_b64 上报 → App 落盘 → AsrClient（OpenAI 兼容 audio/transcriptions）转写 → 注入提示词（两段式；未配置/失败回落占位）。协议 v1 新增可选字段 voice_b64/voice_ms；模型页新增「语音识别（ASR）」卡片与编辑页；SettingsRedaction 第六组掩码。单测 307/307、harness 96/96；**真机实测（真实 SiliconFlow Key + 用户真实语音消息）完整端到端 PASS**：插件回退定位 voice2 最新 .amr → 转码上报 → App MediaCodec 解码 WAV（WA silkToMp3 产物为坏流，SiliconFlow/Android 解码器均拒绝，故改传 WAV）→ 真实转写 → 主模型回应内容。详见 docs/06 §18.8。**注意：整目录重推插件后 config.prop 会丢失（需恢复桥接 token）——本轮已踩坑，脚本重推后需从 App 同步或备份恢复。**
 > **App 1.7.12（2026-11-29，上一交付）**：**「设为使用/使用中」按钮固定宽度对齐**——语言模型列表各行的操作按钮宽度随内容收缩（4 字 vs 3 字不一致），加 `widthIn(min=92dp)` 统一最小宽度；真机实测两行按钮容器均 242px、右缘对齐。单行 UI 改动；单测不变 289。详见 docs/06 §18.6。
@@ -108,9 +117,9 @@ Get-FileHash dist\WeChatAI-App-1.8.1-debug.apk, dist\WeChatAI-Plugin-1.4.7.zip -
 
 ## 3. 部署 WAuxiliary 插件
 
-准备更新时，先核对目标 Android 用户、App APK 和插件来源。App 一键部署使用 APK 内置副本。手动复制、脚本推送和从源码导出的 ZIP 使用仓库对应修订。现有手机的部署与数据保护约束见 `HANDOVER_NEXT.md` §0.0-9 和 §3。
+准备更新时，先核对目标 Android 用户、App APK 和插件来源。App 一键部署使用 APK 内置副本。手动复制、脚本推送和从源码导出的 ZIP 使用仓库对应修订。现有手机的部署与数据保护约束见 [交接首页](../HANDOVER_NEXT.md) 和 [归档 §0.0-9](handover/history-2026-11-to-12.md#9-接续范围与保留现场)。
 
-最近一次真机记录中，App 为 **1.8.1**，机主插件为 **1.4.3**，分身插件为 **1.4.4**（构建标记 `20261205-voice-owner`）。当时分身自动 ASR 已关闭，机主 App 暂停且插件停用。离线提交后的部署状态待下次获批设备检查。
+12-10 核对的 App 为 **1.8.1**。机主 user 0 的插件 **1.4.3** 停用且自动回复暂停，分身 user 999 使用 **1.4.7 / `20261207c`**，自动回复启用、自动 ASR 关闭。分身插件部署与正式覆盖安装分别见 [归档 §0.0-29](handover/history-2026-11-to-12.md#29-12-08-通讯录同步真机验收-pass用户确认-dist-刷新--合并-master) 和 [归档 §0.0-30](handover/history-2026-11-to-12.md#30-12-10-通讯录搜索稳定排序与真机验收)。
 
 先确认微信插件目录：`/storage/emulated/0/Android/media/com.tencent.mm/WAuxiliary/Plugin`（首次启用 WAuxiliary 后才会创建）。
 
@@ -139,6 +148,8 @@ python tools/build_plugin.py
 ## 4. 启用插件
 
 > WAuxiliary 会缓存脚本。更新后重启对应 Android 用户的微信，并在 `plugin.log` 核对加载版本、构建标记及配置同步。分身历史验收曾在版本号保持 1.4.4 时，通过更新入口构建标记和源码、重启微信加载新版。
+
+正式发版时同步更新 `info.prop` 的版本和 `main.java` 的构建标记。当前交付插件为 **1.4.7 / `20261207c`**，源码、交付 ZIP 和 APK 内置副本的标记一致。更新现有分身时先备份，通过 §4.0.3 的步骤逐文件更新并保留 `config.prop`。
 
 1. 微信 → 我 → 设置 → **WAuxiliary** → **插件管理**；
 2. 找到「WeChatAI 微信智能体」并启用（如没有，重启微信或重新载入插件列表）；
@@ -204,12 +215,14 @@ bash tools/check_target.sh
 
 检查项包括：设备/Android 版本、root、Zygisk/LSPosed 模块、WAuxiliary 是否注入微信、微信版本、插件目录、App/插件是否已安装、页大小/ABI。全部 PASS 后再执行安装。
 
-目标设备连接 adb 后，可运行：
+仅在已获批的普通安装目标上运行下列脚本。脚本调用未指定 `--user` 的 `adb install -r`，插件默认写入 `/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI`。它不负责选择 Android 用户。现有手机的分身更新走 [§4.0.3 分身部署](#403-部署步骤实测流程)，逐文件备份、覆盖并保留 `config.prop`。
 
 ```bash
 bash tools/install_on_target.sh   # 安装 App 1.8.1 并推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.8.1-debug.apk）
 # 默认使用 dist APK 与当前源码插件。可用 APK=... 指定已核验的 APK
 ```
+
+在 Windows Git Bash 中覆盖 `APK` 时使用 `D:/...` 形式的绝对路径。脚本为设备路径设置了 `MSYS_NO_PATHCONV=1`。
 
 脚本会：安装 App APK → 在目标设备创建插件目录 → 逐个 push 插件文件 → 打印 LSPosed/WAuxiliary 启用与验收清单。
 （脚本在无 root 的本地测试机上未做最终验证；如失败请按上面手动步骤操作。）
@@ -233,13 +246,14 @@ bash tools/install_on_target.sh   # 安装 App 1.8.1 并推送插件（脚本默
 | 私聊表情包 | 按私聊触发规则 | **Phase C1**：插件从原始 XML 提取表情 `md5` 与可下载 `cdnurl`（清洗后随 `image_md5`/`image_url` 上报）→ App 仅对白名单腾讯 CDN 下载表情图片 → 私有缓存 → 视觉已启用+同意则识别图案含义并注入提示词 → 主模型自然回应；下载/识别失败回落 Phase A 占位 |
 | 群聊图片/表情包 | 仅 @我 | 微信图片消息本身无法携带 @，因此群图片实际基本不会触发；未 @ 时静默丢弃 |
 | 用户要求重发最近图片/表情（Phase C3） | 任意文本消息触发 | 用户发「再发一遍刚才那个表情/图」等 → App 取本会话最近一次成功缓存的媒体，随回复 `reply.media` 下发 → 插件写 `wcai_send_<md5>.<ext>` → WA `sendImage` 再发一次；一次最多 1 张，失败只记日志、不影响文字回复 |
-| 语音/文件/视频 | 不触发 | 本阶段只识别打标，保持原有过滤行为；留待后续（ASR/文件文本） |
+| 语音 | 按媒体触发规则 | 精确定位当前账号的语音文件并转码后，插件可随事件附带音频。App 仅在 ASR 已启用、同意上传且配置完整时转写。无法精确归属、ASR 关闭或转写失败时按 `[语音]` 占位处理。详见 [桥接协议 §3.1](02-bridge-protocol.md)。 |
+| 文件/视频 | 不触发 | 当前不进入自动回复链路。 |
 | `/ai ...` 命令 | 仅文本 | 自己发出的图片/表情包不会触发命令 |
 
-- **插件不下载图片/表情包**：不调用 WA `downloadImg`（BeanShell 多线程下会永久阻塞/死锁）。图片消息时插件只提取 `image_md5`、`image_url`（bigImgUrl→midImgUrl 兜底）、`image_key` 字符串；然后在唯一 worker 线程内把 `getImgPath()` 返回的虚拟路径 `THUMBNAIL_DIRPATH://th_<hash>` 解析为微信进程内已解密的缩略图文件（`/data/data/com.tencent.mm/MicroMsg/<账号hash>/image2/<hash前2位>/<hash第3-4位>/th_<hash>`，枚举账号目录、最多 6 次×250ms 重试），流式读取（≤900KB）、校验 JPEG/PNG/GIF 魔数后 Base64 上报 `image_b64`/`image_mime`。找不到/失败则不带该字段，App 回落占位。
+- **插件不下载图片/表情包**：不调用 WA `downloadImg`（BeanShell 多线程下会永久阻塞/死锁）。图片消息时插件只提取 `image_md5`、`image_url`（bigImgUrl→midImgUrl 兜底）、`image_key` 字符串；然后在唯一 worker 线程内把 `getImgPath()` 返回的虚拟路径 `THUMBNAIL_DIRPATH://th_<hash>` 解析为微信进程内已解密的缩略图文件（从宿主上下文解析 `MicroMsg`，再按 `<账号hash>/image2/<hash前2位>/<hash第3-4位>/th_<hash>` 查找，最多 6 次×250ms 重试），流式读取（≤900KB）、校验 JPEG/PNG/GIF 魔数后 Base64 上报 `image_b64`/`image_mime`。找不到/失败则不带该字段，App 回落占位。
 - **图片消息的 `image_url` 是 CDN key（非 URL），App 永不下载**；只有 `msg_type=emoji` 才允许按 `image_url` 联网取图。
 - **表情包语义（Phase C1）**：插件收到 `msg_type=emoji` 时读取原始 XML，提取 `md5` 与 `cdnurl`（属性解析容忍 `name = "value"` 两侧空格；`*#*`→`:`、`&amp;`→`&`；仅 http/https 且 12~4000 字符），复用可选字段 `image_md5`/`image_url` 上报；诊断日志一行 `[EMOJI] rawLen=... md5=... urlLen=... urlHost=...`，只打印长度与 host（不打印完整 URL）。真机确认 `cdnurl` 是 **http 明文直链、免鉴权可直接下载**，返回明文 PNG/JPEG/GIF；本地 `/data/data/com.tencent.mm/MicroMsg/<账号>/emoji/<md5>` 缓存文件是**加密的（文件头随机）**，本阶段不使用。
-- **App 侧下载与缓存（仅 emoji 允许联网）**：表情包优先用 `image_b64`（若有）；无 b64 时用清洗后的 `image_url`，先过 **SSRF 白名单**（仅 http/https、URL≤4096、host 必须为 `.qq.com`/`.qpic.cn`/`.weixin.qq.com`/`.wechat.com`/`.gtimg.cn`/`.tencent.com` 结尾，拒绝 localhost/IP 字面量/file 协议），再用 `HttpURLConnection` 下载（建连 4s / 读 6s、微信 UA、超过 1.2MB 放弃；**不自动跟随重定向**：3xx 时手动解析 `Location`（含相对地址）并重新过同一白名单，最多跟随 1 次，最终仍只接受 2xx）。字节 → 魔数校验（JPEG/PNG/GIF/WEBP）→ 原子写入 `<cacheDir>/media/img_<md5或eventId>.<ext>`（`.part`→rename）→ trim（≤40 文件且 ≤32MB）→ `media_path`；失败记 WARN `表情包缓存失败（回落占位）`，成功记 INFO `表情包缓存成功: <path> · <N>B · <ext>`。媒体**字节**不落库、**元信息**落库（DB v2：messages 存 `msg_type/media_path/media_md5`，C4.2）；Phase C3 另有 `kv` 表的 `media_last_<talker>` 最近媒体指针，均不含字节。
+- **App 侧下载与缓存**。表情包优先使用附带的 `image_b64`，其次用通过校验的 `image_url`。App 以同一媒体缓存入口校验、原子写入和裁剪。图片消息的 CDN key 不用于下载。下载、重定向与缓存命名见 [桥接协议 §3.1](02-bridge-protocol.md) 和 [安全说明 §7](05-tools-security.md#7-数据与隐私)。
 - **视觉两段式（图片与表情包都适用）**：视觉已配置（启用+同意+provider 完整）时，App 读本地图片 → 视觉模型生成客观描述（提示词要求只描述看到的、不确定就说不确定）→ 描述注入主模型系统提示词，并同时附在当前消息文本（`[图片]（图片内容：…）` / `[表情包]（图片内容：…）`）；主模型仍用原 provider 与人格回复。任何失败（未配置/文件缺失/下载失败/HTTP 错误/空描述）回落 Phase A 占位提示词（"看不到画面/不要编造"文案不变）。
 - **触发后仍受静默时段、限频、会话静音、去重约束**；图片/表情包仍以占位文本写 L0、不进入 L1 记忆提取，视觉描述不落库。
 - **隐私**：表情包下载是**设备直接向腾讯 CDN 取图**（不经第三方视觉 API）；视觉识别仍受「启用视觉」+「同意上传图片」双开关约束，未同意不会上传任何图片。
@@ -273,7 +287,7 @@ bash tools/install_on_target.sh   # 安装 App 1.8.1 并推送插件（脚本默
 - **历史消息里的图片仍显示占位**：DB v2 只落库媒体**元信息**（路径/类型/md5），字节仍在 `cache/media/`，历史图片/表情包消息仍以 `[图片]`/`[表情包]` 占位参与上下文；文件仍在时可用 debug 接口 `POST /v1/debug/media/reanalyze` 按需重识别（C4.4，不触发回复），这是已知限制（见 `docs/07-limitations.md` §4.1/§4.2）。
 - **表情包 AI 没描述图案/只回了句话**：先确认插件日志有 `[EMOJI] rawLen=... md5=... urlLen=... urlHost=...`（说明插件已解析到表情 md5/cdnurl），再看 App 日志是否有 `表情包缓存成功: ...` 与 `/v1/debug/state.media.last_ok=true`。若出现 `表情包缓存失败（回落占位）`，常见原因：cdnurl 过期/失效、CDN 域名不在白名单、下载超时（4s/6s）、超过 1.2MB、或当前网络不可达；视觉未同时开启「启用视觉」+「同意上传图片」也会回落占位。以上都属设计内降级，不影响文字回复。
 - **表情包会下载/上传吗**：仅表情包允许 App 按白名单腾讯 CDN 直链下载到本机私有缓存（图片消息的 CDN key 永不下载），下载不经过第三方；只有视觉双开关打开时，本地图片才会上传到你配置的视觉 API；日志不打印完整 URL/Key。
-- **视觉描述缓存（App 1.4.0+，C4.1）**：同一图片/表情再次出现（同 `image_md5` 或同本地文件内容）时不会再次调用视觉 API，App 日志出现 `视觉描述缓存命中: …`；缓存存在 App 私有 DB `kv`（key `vision_desc_*`，含 provider/model/耗时/token/时间），C4.2 起 DB 为 v2（媒体元信息在 messages 表，缓存仍在 kv）；换视觉模型/服务商/BaseURL 后自动重新识别。`/v1/debug/state.vision` 可查看 `requests/cache_hits/api_calls/failures/latency_ms_total/prompt_tokens/completion_tokens`，App 重启后计数清零（缓存不受影响）。
+- **视觉描述缓存**：按会话和文件内容的完整 SHA-256 归属。同一视觉配置下可复用匹配描述，服务类型、Base URL 或模型变化时重新识别。用 `/v1/debug/state.vision` 查看计数，详细规则见 [已知限制 §4.4](07-limitations.md#44-视觉描述缓存与成本统计phase-c41c43-现状与限制)。
 - **媒体落库与历史重识别（App 1.5.0，C4.2/C4.4）**：图片/表情消息的 `msg_type/media_path/media_md5` 会随 L0 写入 DB（v2；不含图片字节，路径指向私有 `cache/media/`）。debug 接口 `GET /v1/debug/media/history?limit=` 查看已落库媒体；`POST /v1/debug/media/reanalyze {"limit":5,"force":false}` 对最近历史媒体按需重跑视觉链路（只刷新描述缓存、不触发回复；`force=true` 强制重新识别并覆盖缓存；文件被 trim/清理的消息计入 `missing`）。
 - **说了「再发一遍」但没收到图/表情**：先确认版本（App 1.5.0 + 插件 1.3.2）；只有**本会话最近一次成功缓存**的图片/表情才能重发，缓存从未成功、被 trim（40 文件/32MB）或系统清理时只能退回文字。模型漏输出标记时 App 会按关键词兜底，日志出现 `命中重发意图（模型未加标记，兜底附加媒体）` 即表示已尝试附加；插件成功日志为 `已重发媒体: wcai_send_<md5>.<ext> · N B · kind=emoji`，失败只记日志、不重试，不影响已发送的文字。若插件仍为旧版（≤1.2.3）会忽略 `reply.media`，只会发文字，需升级插件。
 - **能重发几次/多大**：一次回复最多重发 **1 张**；每次用户明确要求都可以再发，但始终是本会话最近一次缓存的**同一张**媒体（不会翻更早的历史媒体）。上限：App 侧源文件 ≤500KB；插件侧 b64 ≤900,000 字符且 Base64 解码后 ≤700,000 字节，超限跳过（文字照发）。
