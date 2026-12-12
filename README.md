@@ -56,7 +56,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 打开 App：
 1. 「模型」页填入大模型 API Key / 模型名（支持 OpenAI 兼容、Anthropic、Gemini）；
 2. 「人格」页按喜好写一两句初始人设（也可留空），选择是否开启演化；
-3. 「设置 → 后台与通知」启动后台服务，并按提示允许通知、加入电池白名单。
+3. 在「设置 → 后台与通知」启动后台服务并打开「开机自动启动」，按提示允许通知并加入电池白名单。ColorOS 还需在系统设置中允许 WeChatAI 自启动。手机重启后先完成首次解锁，详见[后台服务与系统自启动](docs/03-installation.md#22-后台服务与系统自启动)。
 
 ### 3. 部署微信插件
 
