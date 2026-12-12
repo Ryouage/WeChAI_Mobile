@@ -1086,12 +1086,16 @@ public class Harness {
         }
         readsBefore = host.friendListReads;
 
+        due += 1_200_000L;
         host.friendListUnavailable = true;
         syncContactsAt(due);
         check("好友列表返回 null 时停止并保留上次同步时间", host.contactsPosts.size() == postsBefore
                 && host.friendListReads == readsBefore + 1 && host.getLong(syncedKey, 0) == last
                 && contactWarnings("friend_list_unavailable") == 1);
         host.friendListUnavailable = false;
+        syncContactsAt(due + 600_000L);
+        check("好友列表异常时下一心跳不重读", host.friendListReads == readsBefore + 1);
+        due += 2_400_000L;
 
         try {
             interp.eval("wcaiContactsSyncEnabled = false; wcaiSaveConfig(); wcaiContactsSyncEnabled = true; wcaiLoadConfig();");
@@ -1112,6 +1116,14 @@ public class Harness {
                 && host.contactsPosts.get(postsBefore + 1).getInt("offset") == 200
                 && host.getLong(syncedKey, 0) == last && contactWarnings("HTTP 500") == 1);
 
+        readsBefore = host.friendListReads;
+        syncContactsAt(due + 600_000L);
+        check("500 后下一心跳跳过好友读取", host.friendListReads == readsBefore);
+        due += 3_600_000L;
+        syncContactsAt(due);
+        check("连续 500 到期重试且短退避封顶 60 分钟", host.friendListReads == readsBefore + 1
+                && ((Number) interp.get("wcaiContactsBackoffUntil")).longValue() == due + 3_600_000L);
+        due += 3_600_000L;
         postsBefore = host.contactsPosts.size();
         host.contactsStatus = 409;
         syncContactsAt(due);
@@ -1161,6 +1173,27 @@ public class Harness {
         check("通讯录整轮成功后清零退避计时和阶梯", host.getLong(syncedKey, 0) == attemptAt
                 && ((Number) interp.get("wcaiContactsBackoffUntil")).longValue() == 0L
                 && ((Number) interp.get("wcaiContactsBackoffStep")).intValue() == 0);
+
+        attemptAt += day;
+        host.contactsStatus = 429;
+        for (long delay : new long[]{1_200_000L, 2_400_000L, 3_600_000L}) {
+            readsBefore = host.friendListReads;
+            syncContactsAt(attemptAt);
+            syncContactsAt(attemptAt + delay - 1);
+            check("429 退避期间只读取一次，延迟 " + delay, host.friendListReads == readsBefore + 1
+                    && ((Number) interp.get("wcaiContactsBackoffUntil")).longValue() == attemptAt + delay);
+            attemptAt += delay;
+        }
+        String previous = host.loginWxid;
+        host.loginWxid = "different_owner";
+        host.contactsStatus = 200;
+        syncContactsAt(attemptAt - 1);
+        check("切号清除退避并立即同步新账号", host.getLong(syncedKey, 0) == attemptAt - 1
+                && host.loginWxid.equals(interp.get("wcaiContactsSyncedOwner")));
+        host.loginWxid = previous;
+        interp.eval("wcaiContactsFailed(" + attemptAt + "L, \"SocketTimeoutException\");");
+        check("超时从 20 分钟退避开始", ((Number) interp.get("wcaiContactsBackoffUntil")).longValue()
+                == attemptAt + 1_200_000L);
     }
 
     private static long contactWarnings(String failure) {

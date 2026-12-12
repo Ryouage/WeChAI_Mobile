@@ -184,6 +184,42 @@ class LocalHttpServerTest {
     }
 
     @Test
+    fun slowContactsWritesHaveBoundedQueueAndLeaveEventsAndHeartbeatAvailable() {
+        server.stop()
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val busy = java.util.concurrent.CountDownLatch(1)
+        server = LocalHttpServer(HttpRouter { request ->
+            if (request.path == "/v1/contacts") {
+                started.countDown()
+                release.await(10, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            HttpResponseData()
+        })
+        assertTrue(server.start(0))
+        val executor = java.util.concurrent.Executors.newFixedThreadPool(4)
+        try {
+            val writes = List(4) {
+                executor.submit<String> {
+                    val status = statusLine(post("/v1/contacts", "{}"))
+                    if (status == "HTTP/1.1 503 Service Unavailable") busy.countDown()
+                    status
+                }
+            }
+            assertTrue(started.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(busy.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            for (path in listOf("/v1/event", "/v1/heartbeat")) {
+                assertEquals("HTTP/1.1 200 OK", statusLine(post(path, "{}")))
+            }
+            release.countDown()
+            assertEquals(3, writes.count { it.get() == "HTTP/1.1 200 OK" })
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
     fun slowEventPoolKeepsHealthReadsAvailableAndRejectsExcessEvents() {
         server.stop()
         val started = java.util.concurrent.CountDownLatch(4)

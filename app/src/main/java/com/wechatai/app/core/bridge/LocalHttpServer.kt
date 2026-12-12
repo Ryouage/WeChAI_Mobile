@@ -51,6 +51,7 @@ class LocalHttpServer(
         val readers = pool(4, 8, "wcai-bridge-reader")
         val events = pool(4, 4, "wcai-bridge-event")
         val mediaEvents = pool(2, 4, "wcai-bridge-media")
+        val contacts = pool(1, 2, "wcai-bridge-contacts")
         val maintenance = pool(1, 2, "wcai-bridge-maintenance")
         val writeTimeouts = ScheduledThreadPoolExecutor(1) { work ->
             Thread(work, "wcai-bridge-write-timeout").apply { isDaemon = true }
@@ -115,6 +116,7 @@ class LocalHttpServer(
             val pool = when {
                 request.method == "POST" && request.path == "/v1/event" ->
                     if (router.isMediaEvent(request)) active.mediaEvents else active.events
+                ContactsSyncRoute.matches(request) -> active.contacts
                 request.method == "POST" && request.path in MAINTENANCE_ROUTES -> active.maintenance
                 else -> null
             }
@@ -217,6 +219,7 @@ class LocalHttpServer(
         active.readers.shutdownNow()
         active.events.shutdownNow()
         active.mediaEvents.shutdownNow()
+        active.contacts.shutdownNow()
         active.maintenance.shutdownNow()
         active.writeTimeouts.shutdownNow()
         active.connections.forEach { closeConnection(active, it) }

@@ -8,6 +8,9 @@ boolean wcaiSelfTestSend = false;
 boolean wcaiTraceEnabled = false;
 long wcaiLastHeartbeatAt = 0L;
 String wcaiContactsSyncedOwner = "";
+String wcaiContactsAttemptOwner = "";
+boolean wcaiContactsLongBackoff = false;
+long[] wcaiContactsRetryDelays = new long[] {1200000L, 2400000L, 3600000L};
 long wcaiContactsBackoffUntil = 0L;
 int wcaiContactsBackoffStep = 0;
 long[] wcaiContactsBackoffDelays = new long[] {3600000L, 21600000L, 86400000L};
@@ -189,11 +192,35 @@ String wcaiSafeLoginWxid() {
     try { return getLoginWxid(); } catch (Throwable t) { return ""; }
 }
 
+void wcaiResetContactsBackoff() {
+    wcaiContactsBackoffUntil = 0L;
+    wcaiContactsBackoffStep = 0;
+    wcaiContactsLongBackoff = false;
+}
+
+void wcaiContactsFailed(long now, String failure) {
+    if ("stale_generation".equals(failure) || "account_changed".equals(failure) || "disabled".equals(failure)) {
+        wcaiResetContactsBackoff();
+        return;
+    }
+    boolean slow = "HTTP 404".equals(failure) || "HTTP 401".equals(failure);
+    if (slow != wcaiContactsLongBackoff) wcaiContactsBackoffStep = 0;
+    wcaiContactsLongBackoff = slow;
+    long[] delays = slow ? wcaiContactsBackoffDelays : wcaiContactsRetryDelays;
+    wcaiContactsBackoffUntil = now + delays[wcaiContactsBackoffStep];
+    wcaiContactsBackoffStep = Math.min(wcaiContactsBackoffStep + 1, delays.length - 1);
+}
+
 void wcaiSyncContactsAt(long now, Object initialGeneration) {
     if (!wcaiContactsSyncEnabled || !wcaiRepliesEnabled() || !"127.0.0.1".equals(wcaiBridgeHost)) return;
-    if (now < wcaiContactsBackoffUntil) return;
     String owner = wcaiSafeLoginWxid();
     if (owner == null || owner.trim().length() == 0) return;
+    if (!owner.equals(wcaiContactsAttemptOwner)) {
+        wcaiResetContactsBackoff();
+        wcaiContactsAttemptOwner = owner;
+        wcaiContactsSyncedOwner = "";
+    }
+    if (now < wcaiContactsBackoffUntil) return;
     if (owner.equals(wcaiContactsSyncedOwner) && now >= wcaiContactsSyncedAt
         && now - wcaiContactsSyncedAt < 86400000L) return;
 
@@ -263,10 +290,6 @@ void wcaiSyncContactsAt(long now, Object initialGeneration) {
             }
             if (wcaiHttpLastError.length() > 0) {
                 failure = "HTTP 409".equals(wcaiHttpLastError) ? "stale_generation" : wcaiHttpLastError;
-                if ("HTTP 404".equals(failure) || "HTTP 401".equals(failure)) {
-                    wcaiContactsBackoffUntil = now + wcaiContactsBackoffDelays[wcaiContactsBackoffStep];
-                    wcaiContactsBackoffStep = Math.min(wcaiContactsBackoffStep + 1, wcaiContactsBackoffDelays.length - 1);
-                }
                 return;
             }
             JSONObject reply = response == null ? null : new JSONObject(response);
@@ -287,12 +310,14 @@ void wcaiSyncContactsAt(long now, Object initialGeneration) {
         putLong("wcai_contacts_synced_at", now);
         wcaiContactsSyncedAt = now;
         wcaiContactsSyncedOwner = owner;
-        wcaiContactsBackoffUntil = 0L;
-        wcaiContactsBackoffStep = 0;
+        wcaiResetContactsBackoff();
     } catch (Throwable t) {
         failure = t.getClass().getSimpleName();
     } finally {
-        if (failure.length() > 0) log("WARN 联系人同步失败: " + failure);
+        if (failure.length() > 0) {
+            wcaiContactsFailed(now, failure);
+            log("WARN 联系人同步失败: " + failure);
+        }
         log("联系人同步: n=" + contacts.size() + " batches=" + batches + " ok=" + succeeded
             + " cost=" + ((System.nanoTime() - start) / 1000000L));
     }

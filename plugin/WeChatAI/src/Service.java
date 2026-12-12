@@ -18,8 +18,8 @@ void wcaiInitRuntime() {
     wcaiSeenCleanAt = 0L;
     wcaiWorkerStop = false;
     wcaiContactsSyncedOwner = "";
-    wcaiContactsBackoffUntil = 0L;
-    wcaiContactsBackoffStep = 0;
+    wcaiContactsAttemptOwner = "";
+    wcaiResetContactsBackoff();
 }
 
 
