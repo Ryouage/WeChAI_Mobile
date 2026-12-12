@@ -11,6 +11,28 @@ import org.junit.Test
 
 class ContactListTest {
     @Test
+    fun unicodeSpacesAreEquivalentAcrossDisplayNameNicknameAndRemark() {
+        val contacts = mergeContacts(emptyList(), listOf(
+            DirectoryContact("a", "李　明"),
+            DirectoryContact("b", "李\u00a0明", "隐藏昵称"),
+            DirectoryContact("c", "别名", "李  明"),
+        ))
+        for (query in listOf("李 明", " 李　明 ", "李\u00a0明")) {
+            assertEquals(contacts, filterContacts(contacts, query))
+        }
+        assertEquals("李　明", contacts.first().displayName)
+    }
+
+    @Test
+    fun memoryFlagsFollowBothInteractionAndDirectoryRows() {
+        val entries = mergeContacts(
+            listOf(PersonaEngine.initialAttitude("a", "Alice", 1)),
+            listOf(DirectoryContact("b"), DirectoryContact("c")), setOf("a", "c"),
+        )
+        assertEquals(listOf(true, false, true), entries.map { it.memoryDisabled })
+    }
+
+    @Test
     fun searchesHiddenRemarksAndNicknamesIndependentlyOfDisplayName() {
         val contacts = mergeContacts(
             listOf(PersonaEngine.initialAttitude("profile", "聊天显示名", 1)),

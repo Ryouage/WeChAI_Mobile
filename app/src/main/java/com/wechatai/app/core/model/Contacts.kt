@@ -28,6 +28,7 @@ data class ContactListEntry(
     val displayName: String,
     val attitude: ContactAttitude?,
     val directory: DirectoryContact? = null,
+    val memoryDisabled: Boolean = false,
 ) {
     val fromDirectory: Boolean get() = attitude == null
 }
@@ -35,16 +36,20 @@ data class ContactListEntry(
 fun contactDisplayName(wxid: String, attitude: ContactAttitude?, directory: DirectoryContact?): String =
     attitude?.displayName?.takeIf { it.isNotBlank() && it != wxid } ?: directory?.displayName ?: wxid
 
-fun mergeContacts(attitudes: List<ContactAttitude>, directory: List<DirectoryContact>): List<ContactListEntry> {
+fun mergeContacts(
+    attitudes: List<ContactAttitude>,
+    directory: List<DirectoryContact>,
+    disabled: Set<String> = emptySet(),
+): List<ContactListEntry> {
     val remaining = directory.associateByTo(LinkedHashMap()) { it.wxid }
     return buildList {
         for (attitude in attitudes) {
             val id = attitude.contactId
             val contact = remaining.remove(id)
-            add(ContactListEntry(id, contactDisplayName(id, attitude, contact), attitude, contact))
+            add(ContactListEntry(id, contactDisplayName(id, attitude, contact), attitude, contact, id in disabled))
         }
         for (contact in remaining.values) {
-            add(ContactListEntry(contact.wxid, contact.displayName, null, contact))
+            add(ContactListEntry(contact.wxid, contact.displayName, null, contact, contact.wxid in disabled))
         }
     }
 }
@@ -55,12 +60,15 @@ internal fun sortContacts(contacts: List<ContactListEntry>): List<ContactListEnt
     return contacts.sortedWith(byName.thenBy { it.contactId })
 }
 
+private val searchWhitespace = Regex("[\\p{Z}\\s\\u0085]+")
+private fun String.searchText() = replace(searchWhitespace, " ").trim()
+
 internal fun filterContacts(contacts: List<ContactListEntry>, query: String): List<ContactListEntry> {
-    val keyword = query.trim()
+    val keyword = query.searchText()
     if (keyword.isEmpty()) return contacts
     return contacts.filter { contact ->
-        contact.displayName.contains(keyword, ignoreCase = true) ||
-            contact.directory?.nickname?.contains(keyword, ignoreCase = true) == true ||
-            contact.directory?.remark?.contains(keyword, ignoreCase = true) == true
+        contact.displayName.searchText().contains(keyword, ignoreCase = true) ||
+            contact.directory?.nickname?.searchText()?.contains(keyword, ignoreCase = true) == true ||
+            contact.directory?.remark?.searchText()?.contains(keyword, ignoreCase = true) == true
     }
 }

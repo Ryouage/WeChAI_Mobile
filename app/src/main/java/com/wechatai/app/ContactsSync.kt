@@ -10,6 +10,7 @@ data class ContactsSyncState(
     val lastSyncAt: Long = 0L,
     val ownerWxid: String = "",
     val lastBatchAccepted: Int = 0,
+    val revision: Long = 0, // Equal-sized batches can commit in the same millisecond.
 ) {
     fun appendToDebugState(state: JSONObject, stored: Int): JSONObject = state.put(
         "contacts_sync",

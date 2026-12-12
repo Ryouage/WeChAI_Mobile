@@ -1,6 +1,7 @@
 package com.wechatai.app.data
 
 import com.wechatai.app.core.memory.KvRetention
+import com.wechatai.app.core.memory.MemoryPolicy
 import com.wechatai.app.core.model.MESSAGE_FUTURE_SKEW_MS
 import com.wechatai.app.core.model.MESSAGE_SECONDS_THRESHOLD
 
@@ -37,6 +38,7 @@ object DbSchema {
     const val DELETE_DIRECTORY_CONTACT = "DELETE FROM contacts WHERE wxid = ?"
     const val UPSERT_CONTACT = "INSERT OR REPLACE INTO contacts (wxid, nickname, remark, synced_at, owner_wxid) VALUES (?, ?, ?, ?, ?)"
     const val COUNT_DIRECTORY_CONTACTS = "SELECT COUNT(*) FROM contacts"
+    const val CONTACT_POLICIES = "SELECT key, value FROM kv WHERE key GLOB '${MemoryPolicy.KEY_PREFIX}*'"
     const val COUNT_CONTACT_UNION = "SELECT COUNT(*) FROM (SELECT contact_id FROM attitudes UNION SELECT wxid FROM contacts)"
 
     val CLEAR_ALL_TABLES: List<String> = listOf(

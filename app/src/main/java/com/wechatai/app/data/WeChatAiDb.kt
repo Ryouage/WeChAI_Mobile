@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.wechatai.app.core.memory.AgentStore
 import com.wechatai.app.core.memory.KvRetention
+import com.wechatai.app.core.memory.MemoryPolicy
 import com.wechatai.app.core.memory.StoreStats
 import com.wechatai.app.core.model.ContactAttitude
 import com.wechatai.app.core.model.ContactSummary
@@ -525,6 +526,19 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
 
     // ---------- 元数据 ----------
 
+    fun memoryDisabledContacts(): Set<String> =
+        readableDatabase.rawQuery(DbSchema.CONTACT_POLICIES, null).use { rows ->
+            buildSet {
+                while (rows.moveToNext()) {
+                    if (MemoryPolicy.stateOf(rows.getString(1)) == MemoryPolicy.STATE_OFF) {
+                        add(rows.getString(0).removePrefix(MemoryPolicy.KEY_PREFIX))
+                    }
+                }
+            }
+        }
+
+    fun contactCount(): Int = countRows(readableDatabase, DbSchema.COUNT_CONTACT_UNION)
+
     override fun meta(key: String): String? {
         readableDatabase.rawQuery("SELECT value FROM kv WHERE key=?", arrayOf(key)).use { c ->
             return if (c.moveToFirst()) c.getString(0) else null
@@ -564,7 +578,7 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
         return StoreStats(
             messages = countRows(db, "SELECT COUNT(*) FROM messages"),
             memories = countRows(db, "SELECT COUNT(*) FROM memories"),
-            contacts = countRows(db, DbSchema.COUNT_CONTACT_UNION),
+            contacts = contactCount(),
             personaVersion = getPersona().version,
             repliesToday = repliesToday(),
             lastEventAt = meta("last_event_at")?.toLongOrNull() ?: 0L,

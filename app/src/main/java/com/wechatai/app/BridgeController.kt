@@ -276,7 +276,7 @@ class BridgeController internal constructor(
         }
         val stats = container.db.stats()
         val state = container.stateSnapshot()
-        return state.contactsSync.appendToDebugState(settingsState, container.db.directoryContactCount())
+        return container.directorySync.value.appendToDebugState(settingsState, container.db.directoryContactCount())
             .put("persona", JSONObject()
                 .put("version", persona.version)
                 .put("self_narrative", persona.selfNarrative)

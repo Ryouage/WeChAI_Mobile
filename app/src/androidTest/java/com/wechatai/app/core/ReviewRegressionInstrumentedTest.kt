@@ -234,6 +234,24 @@ class ReviewRegressionInstrumentedTest {
     }
 
     @Test
+    fun directoryBatchesDoNotInvalidateFullEngineState() {
+        val friends = directoryFixture()
+        val initial = container.state.value
+        val generation = assertContactsAccepted(postContacts(friends.take(200), 0, 205), 200, 200)
+            .getLong("generation")
+        assertTrue(initial === container.state.value)
+        assertContactsAccepted(postContacts(friends.drop(200), 200, 205, generation), 5, 205)
+        assertTrue(initial === container.state.value)
+        assertEquals(2L, container.directorySync.value.revision)
+        container.setMemoryState(friends.first().wxid, "off")
+        container.setMemoryState(friends.last().wxid, "on")
+        assertEquals(setOf(friends.first().wxid), container.db.memoryDisabledContacts())
+        assertEquals(205, container.db.contactCount())
+        container.setMemoryState(friends.first().wxid, "inherit")
+        assertTrue(container.db.memoryDisabledContacts().isEmpty())
+    }
+
+    @Test
     fun contactsSnapshotStoresMoreThanTwoHundredFriendsAcrossBatches() {
         val friends = directoryFixture()
         val firstBatch = friends.take(200)

@@ -13,7 +13,6 @@ import com.wechatai.app.core.llm.LlmRequest
 import com.wechatai.app.core.llm.ModelListClient
 import com.wechatai.app.core.llm.ModelMetaResolver
 import com.wechatai.app.core.media.LlmVisionDescriber
-import com.wechatai.app.core.memory.AgentStore
 import com.wechatai.app.core.memory.MemoryPolicy
 import com.wechatai.app.core.memory.StoreStats
 import com.wechatai.app.core.model.ChatEvent
@@ -101,22 +100,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var bridgePort: Int = settings.value.bridge.port
 
     init {
-        refresh()
-        viewModelScope.launch {
-            container.state.collect { refresh() }
+        viewModelScope.launch { container.state.collect { refresh() } }
+        viewModelScope.launch(Dispatchers.IO) {
+            container.directorySync.collect { if (it.revision != 0L) refreshContacts() }
         }
+    }
+
+    private suspend fun refreshContacts(full: Boolean = false) = contactsRefreshLock.withLock {
+        val db = container.db
+        val directory = db.listContacts()
+        // 保留旧插件下的档案列表上限，通讯录可用时展示完整并集。
+        val attitudes = if (directory.isEmpty()) db.listAttitudes() else db.listAttitudes(limit = -1)
+        _contacts.value = mergeContacts(attitudes, directory, db.memoryDisabledContacts())
+        _stats.value = if (full) db.stats() else _stats.value.copy(contacts = db.contactCount())
     }
 
     fun refresh() {
         viewModelScope.launch(Dispatchers.IO) {
             val db = container.db
-            contactsRefreshLock.withLock {
-                val directory = db.listContacts()
-                // 保留旧插件下的档案列表上限，通讯录可用时展示完整并集。
-                val attitudes = if (directory.isEmpty()) db.listAttitudes() else db.listAttitudes(limit = -1)
-                _contacts.value = mergeContacts(attitudes, directory)
-                _stats.value = db.stats()
-            }
+            refreshContacts(full = true)
             _persona.value = db.getPersona()
             _memories.value = db.allMemories(300)
             _summaries.value = db.listSummaries()
@@ -435,7 +437,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** P2-4：读取某会话的记忆写入状态（inherit / on / off） */
-    fun memoryStateOf(talker: String): String = try {
+    private fun memoryStateOf(talker: String): String = try {
         MemoryPolicy.stateOf(container.db.meta(MemoryPolicy.keyFor(talker)))
     } catch (e: Exception) {
         MemoryPolicy.STATE_INHERIT
@@ -446,6 +448,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 container.setMemoryState(talker, state)
+                refreshContacts()
                 showToast("已更新：" + MemoryPolicy.describe(state))
                 loadContactDetail(talker)
             } catch (e: Exception) {

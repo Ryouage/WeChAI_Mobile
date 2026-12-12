@@ -85,7 +85,6 @@ data class EngineState(
     val visionCompletionTokens: Long = 0L,
     val lastVisionAt: Long = 0L,
     val lastVisionLatencyMs: Long = 0L,
-    val contactsSync: ContactsSyncState = ContactsSyncState(),
 )
 
 /** 应用级依赖容器：数据库、设置、引擎、桥接服务、日志 */
@@ -187,7 +186,11 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
     private val logLock = Any()
     private val contactLocks = Array(128) { Any() }
     private val dataLock = ReentrantReadWriteLock(true)
-    private val contactsSync = ContactsSync(db, db::clearAll, { sync -> updateState { it.copy(contactsSync = sync) } })
+    private val _directorySync = MutableStateFlow(ContactsSyncState())
+    internal val directorySync = _directorySync.asStateFlow()
+    private val contactsSync = ContactsSync(db, db::clearAll, { sync ->
+        _directorySync.update { sync.copy(revision = it.revision + 1) }
+    })
     private val rateLimiter = RateLimiter()
 
     private var http: LocalHttpServer? = null
@@ -551,11 +554,12 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
     fun resetAllData() = dataLock.write {
         synchronized(memoryWorkLock) {
             contactsSync.clearAll()
+            _directorySync.update { ContactsSyncState(revision = it.revision + 1) }
             memoryJobs.values.forEach { it.invalidated = true }
         }
         mediaCache.clearAll()
         updateState {
-            it.copy(lastMediaAt = 0L, lastMediaPath = "", lastMediaBytes = 0, lastMediaOk = false, contactsSync = ContactsSyncState())
+            it.copy(lastMediaAt = 0L, lastMediaPath = "", lastMediaBytes = 0, lastMediaOk = false)
         }
         log("WARN", "全部记忆/人格数据已清空")
     }

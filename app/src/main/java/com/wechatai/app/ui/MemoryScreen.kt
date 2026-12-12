@@ -143,7 +143,7 @@ fun MemoryScreen(vm: MainViewModel, onOpenContact: (String) -> Unit) {
                     matches.isEmpty() -> EmptyHint("没有匹配的联系人")
                     else -> LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(matches, key = { it.contactId }) { contact ->
-                            ContactRow(contact, vm) { onOpenContact(contact.contactId) }
+                            ContactRow(contact) { onOpenContact(contact.contactId) }
                         }
                     }
                 }
@@ -173,7 +173,7 @@ private fun MemoryRow(m: MemoryItem, onDelete: () -> Unit) {
 }
 
 @Composable
-private fun ContactRow(contact: ContactListEntry, vm: MainViewModel, onClick: () -> Unit) {
+private fun ContactRow(contact: ContactListEntry, onClick: () -> Unit) {
     SectionCard {
         Row(Modifier.fillMaxWidth().clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -191,7 +191,7 @@ private fun ContactRow(contact: ContactListEntry, vm: MainViewModel, onClick: ()
                     if (a.narrative.isNotBlank()) Text(a.narrative, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, maxLines = 2, color = WcaiMuted)
                 }
                 // P2-4：一眼看出该会话是否关闭了记忆写入
-                if (vm.memoryStateOf(contact.contactId) == MemoryPolicy.STATE_OFF) {
+                if (contact.memoryDisabled) {
                     Text("记忆已关闭", style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = WcaiRed)
                 }
             }

@@ -232,6 +232,36 @@ class ContactsSyncTest {
     }
 
     @Test
+    fun bulkPolicyQueryMatchesTwoThousandIndividualLookups() {
+        DriverManager.getConnection("jdbc:sqlite::memory:").use { db ->
+            db.createStatement().use { st ->
+                DbSchema.CREATE_ALL.forEach { st.execute(it) }
+                st.execute("INSERT INTO kv(key,value) VALUES ('memoryXpolicyXunrelated','1')")
+                for (i in 0 until 2000 step 4) {
+                    st.execute("INSERT INTO kv(key,value) VALUES ('memory_policy_id$i','1')")
+                }
+                val individual = mutableSetOf<String>()
+                val bulk = mutableSetOf<String>()
+                val before = kotlin.system.measureNanoTime {
+                    for (i in 0 until 2000) {
+                        st.executeQuery("SELECT value FROM kv WHERE key='memory_policy_id$i'").use {
+                            if (it.next() && it.getString(1) == "1") individual.add("id$i")
+                        }
+                    }
+                }
+                val after = kotlin.system.measureNanoTime {
+                    st.executeQuery(DbSchema.CONTACT_POLICIES).use {
+                        while (it.next()) if (it.getString(2) == "1") bulk.add(it.getString(1).removePrefix("memory_policy_"))
+                    }
+                }
+                assertEquals(500, individual.size)
+                assertEquals(individual, bulk)
+                println("SQLite policy lookup ns: 2000 queries=$before, bulk=$after")
+            }
+        }
+    }
+
+    @Test
     fun duplicateIdsCountOnceAndKeepLastName() {
         val rows = body(JSONObject().put("wxid", "a"), JSONObject().put("wxid", "a").put("nickname", "last"))
         val reply = JSONObject(bridge.handle(request(rows.toString())).body)
