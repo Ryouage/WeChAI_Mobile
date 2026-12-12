@@ -245,6 +245,8 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
         synchronized(contactLocks[Math.floorMod(talker.hashCode(), contactLocks.size)], work)
     }
 
+    internal val contactsGeneration: Long get() = contactsSync.generation
+
     internal fun storeContactsBatch(batch: ContactsBatch): StoredContactsBatch? = dataLock.read {
         contactsSync.storeBatch(batch)
     }

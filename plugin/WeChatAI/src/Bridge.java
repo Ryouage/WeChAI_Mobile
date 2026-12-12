@@ -163,14 +163,23 @@ void wcaiSendHeartbeat() {
     try {
         wcaiEnsureAppAwake();
         JSONObject body = new JSONObject();
-        body.put("login_wxid", wcaiSafeLoginWxid());
+        String heartbeatOwner = wcaiSafeLoginWxid();
+        body.put("login_wxid", heartbeatOwner);
         body.put("plugin_version", pluginVersion);
         body.put("host_ver", String.valueOf(hostVerName));
         body.put("last_event_at", wcaiLastHeartbeatAt);
         body.put("muted_count", wcaiCsvCount(wcaiMutedTalkers));
         String resp = wcaiHttpPost("/v1/heartbeat", body.toString(), 8000);
         wcaiLastHeartbeatAt = System.currentTimeMillis();
-        if (resp != null) wcaiLastBridgeOkAt = System.currentTimeMillis();
+        if (resp == null) return;
+        JSONObject heartbeat = new JSONObject(resp);
+        if (!heartbeat.optBoolean("ok", false)) return;
+        wcaiLastBridgeOkAt = System.currentTimeMillis();
+        Object initialGeneration = heartbeat.opt("contacts_generation");
+        if (initialGeneration != null && !(initialGeneration instanceof Integer || initialGeneration instanceof Long)) return;
+        if (heartbeatOwner != null && heartbeatOwner.equals(wcaiSafeLoginWxid())) {
+            wcaiSyncContactsAt(wcaiLastHeartbeatAt, initialGeneration);
+        }
     } catch (Throwable t) {
         log("WeChatAI 心跳失败: " + t.getClass().getSimpleName());
     }
@@ -180,11 +189,7 @@ String wcaiSafeLoginWxid() {
     try { return getLoginWxid(); } catch (Throwable t) { return ""; }
 }
 
-void wcaiSyncContacts() {
-    wcaiSyncContactsAt(System.currentTimeMillis());
-}
-
-void wcaiSyncContactsAt(long now) {
+void wcaiSyncContactsAt(long now, Object initialGeneration) {
     if (!wcaiContactsSyncEnabled || !wcaiRepliesEnabled() || !"127.0.0.1".equals(wcaiBridgeHost)) return;
     if (now < wcaiContactsBackoffUntil) return;
     String owner = wcaiSafeLoginWxid();
@@ -229,7 +234,7 @@ void wcaiSyncContactsAt(long now) {
 
         int total = contacts.size();
         batches = Math.max(1, (total + 199) / 200);
-        Object generation = null;
+        Object generation = initialGeneration;
         for (int batch = 0; batch < batches; batch++) {
             int offset = batch * 200;
             JSONArray rows = new JSONArray();
@@ -242,7 +247,7 @@ void wcaiSyncContactsAt(long now) {
             body.put("offset", offset);
             body.put("total", total);
             body.put("contacts", rows);
-            if (offset > 0 && generation != null) body.put("sync_generation", generation);
+            if (generation != null) body.put("sync_generation", generation);
             if (!owner.equals(wcaiSafeLoginWxid())) {
                 failure = "account_changed";
                 return;
@@ -272,6 +277,10 @@ void wcaiSyncContactsAt(long now) {
             if (offset == 0) {
                 Object value = reply.opt("generation");
                 if (value instanceof Integer || value instanceof Long) generation = value;
+                else if (initialGeneration != null) {
+                    failure = "bad_response";
+                    return;
+                }
             }
             succeeded++;
         }

@@ -963,8 +963,8 @@ public class Harness {
                     && p.getInt("total") == 204)
                 && posts.get(0).getInt("offset") == 0 && posts.get(0).getJSONArray("contacts").length() == 200
                 && posts.get(1).getInt("offset") == 200 && posts.get(1).getJSONArray("contacts").length() == 4);
-        check("首批接收 generation，后续批原样携带 64 位代次", posts.size() == 2
-                && !posts.get(0).has("sync_generation")
+        check("首批携带心跳代次，后续批携带首批返回的 64 位代次", posts.size() == 2
+                && posts.get(0).getLong("sync_generation") == 3_000_000_000L
                 && posts.get(1).optLong("sync_generation", -1) == host.contactsGeneration);
         check("单个好友 getter 抛异常时跳过并继续", rows.stream().noneMatch(r -> r.getString("wxid").equals("broken_friend"))
                 && rows.stream().anyMatch(r -> r.getString("wxid").equals("nameless_friend")));
@@ -1170,7 +1170,7 @@ public class Harness {
     }
 
     private static void syncContactsAt(long now) throws Exception {
-        interp.eval("wcaiSyncContactsAt(" + now + "L);");
+        interp.eval("wcaiSyncContactsAt(" + now + "L, null);");
     }
 
     static void checkQuietHoursDuringReplies() throws Exception {

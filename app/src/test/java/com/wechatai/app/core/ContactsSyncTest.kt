@@ -155,7 +155,7 @@ class ContactsSyncTest {
         val first = bridge.handle(request(body(JSONObject().put("wxid", "first")).put("total", 2).toString()))
         assertEquals(200, first.code)
         val generation = JSONObject(first.body).getLong("generation")
-        assertEquals(0L, generation)
+        assertEquals(contactsSync.generation, generation)
         val next = bridge.handle(request(laterBody("second", generation).toString()))
         assertEquals(200, next.code)
         with(JSONObject(next.body)) {
@@ -195,6 +195,53 @@ class ContactsSyncTest {
     }
 
     @Test
+    fun previousOwnerCannotReplaceNewSnapshotEvenWithoutGeneration() {
+        val previous = startSnapshot("old")
+        val next = body(JSONObject().put("wxid", "keep")).put("login_wxid", "B")
+            .put("sync_generation", previous)
+        assertEquals(200, bridge.handle(request(next.toString())).code)
+        assertStaleGeneration(previous)
+        val legacy = laterBody("late", previous).apply { remove("sync_generation") }
+        assertEquals(409, bridge.handle(request(legacy.toString())).code)
+        assertStaleGeneration(contactsSync.generation)
+        assertEquals(listOf("keep"), store.listContacts().map { it.wxid })
+    }
+
+    @Test
+    fun staleFirstBatchCannotUndoEitherClearOrReplaceNewerSnapshot() {
+        for (all in listOf(false, true)) {
+            val before = startSnapshot("remove")
+            val pending = body(JSONObject().put("wxid", "remove")).put("sync_generation", before)
+            if (all) contactsSync.clearAll() else contactsSync.clearContactData("remove")
+            assertEquals(409, bridge.handle(request(pending.toString())).code)
+            assertTrue(store.listContacts().isEmpty())
+            pending.put("sync_generation", contactsSync.generation)
+            assertEquals(200, bridge.handle(request(pending.toString())).code)
+            assertEquals(409, bridge.handle(request(pending.toString())).code)
+        }
+    }
+
+    @Test
+    fun restartedProcessRejectsOldSnapshotAndOrphanTail() {
+        val before = startSnapshot("keep")
+        val restarted = ContactsSync(store, store::clearAll, {})
+        val late = batch(DirectoryContact("late"), complete = true)
+        assertEquals(null, restarted.storeBatch(late.copy(syncGeneration = before)))
+        assertEquals(null, restarted.storeBatch(late.copy(offset = 1)))
+        assertEquals(listOf("keep"), store.listContacts().map { it.wxid })
+    }
+
+    @Test
+    fun duplicateIdsCountOnceAndKeepLastName() {
+        val rows = body(JSONObject().put("wxid", "a"), JSONObject().put("wxid", "a").put("nickname", "last"))
+        val reply = JSONObject(bridge.handle(request(rows.toString())).body)
+        assertEquals(1, reply.getInt("accepted"))
+        assertEquals(1, reply.getInt("total_stored"))
+        assertEquals(1, sync.lastBatchAccepted)
+        assertEquals(listOf(DirectoryContact("a", "last")), store.listContacts())
+    }
+
+    @Test
     fun clearAllRejectsAnInFlightBatchAndAllowsAFreshSnapshot() {
         val oldGeneration = startSnapshot("before-clear")
         contactsSync.clearAll()
@@ -202,7 +249,7 @@ class ContactsSyncTest {
         assertTrue(store.listContacts().isEmpty())
 
         val nextGeneration = startSnapshot("fresh")
-        assertEquals(oldGeneration + 1, nextGeneration)
+        assertEquals(oldGeneration + 2, nextGeneration)
         assertStaleGeneration(oldGeneration)
         assertEquals(200, bridge.handle(request(laterBody("fresh-later", nextGeneration).toString())).code)
         assertEquals(listOf("fresh", "fresh-later"), store.listContacts().map { it.wxid })
@@ -216,7 +263,7 @@ class ContactsSyncTest {
         assertStaleGeneration(oldGeneration, "remove")
         assertEquals(listOf("keep"), store.listContacts().map { it.wxid })
         assertEquals(previousState, sync)
-        assertEquals(oldGeneration + 1, startSnapshot("fresh"))
+        assertEquals(oldGeneration + 2, startSnapshot("fresh"))
     }
 
     @Test

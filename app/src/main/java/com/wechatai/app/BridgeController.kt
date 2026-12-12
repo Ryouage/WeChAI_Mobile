@@ -207,13 +207,15 @@ class BridgeController internal constructor(
     private fun handleHeartbeat(body: String): HttpResponseData {
         val o = BridgeJson.parseHeartbeat(body)
             ?: return json(400, BridgeJson.errorResponse("bad_request", "invalid heartbeat"))
+        val generation = container.contactsGeneration
         container.markPluginSeen(
             loginWxid = o.optString("login_wxid", ""),
             hostVer = o.optString("host_ver", ""),
             pluginVer = o.optString("plugin_version", ""),
         )
         container.log("INFO", "收到插件心跳")
-        return json(200, JSONObject().put("ok", true).put("server_time", System.currentTimeMillis()))
+        return json(200, JSONObject().put("ok", true).put("server_time", System.currentTimeMillis())
+            .put("contacts_generation", generation))
     }
 
     // ---------- 仅 debug 构建可用的测试接口 ----------

@@ -27,15 +27,24 @@ internal class ContactsSync(
     private val onStored: (ContactsSyncState) -> Unit,
     private val clock: Clock = Clock.SYSTEM,
 ) {
-    private var generation = 0L
+    // A new process must never resume a previous process's in-flight snapshot.
+    @Volatile var generation = java.security.SecureRandom().nextLong()
+        private set
+    private var owner: String? = null
 
     @Synchronized
     fun storeBatch(batch: ContactsBatch): StoredContactsBatch? {
         val supplied = batch.syncGeneration
-        if (batch.offset > 0 && supplied != null && supplied != generation) return null
+        if (supplied != null && supplied != generation) return null
+        // Even legacy tails may only append to a snapshot opened by this account.
+        if (batch.offset > 0 && owner != batch.ownerWxid) return null
 
         val now = clock.now()
         val stored = store.upsertContacts(batch, now)
+        if (batch.offset == 0) {
+            owner = batch.ownerWxid
+            generation++
+        }
         onStored(ContactsSyncState(now, batch.ownerWxid, batch.contacts.size))
         return StoredContactsBatch(stored, generation)
     }

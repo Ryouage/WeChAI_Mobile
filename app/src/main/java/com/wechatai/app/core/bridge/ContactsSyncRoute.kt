@@ -48,15 +48,16 @@ internal class ContactsSyncRoute(
         }
         val array = body.optJSONArray("contacts") ?: return null
         if (offset < 0 || total < offset || array.length() > MAX_BATCH || array.length() > total - offset) return null
-        val contacts = ArrayList<DirectoryContact>(array.length())
+        val contacts = linkedMapOf<String, DirectoryContact>()
         for (index in 0 until array.length()) {
             val contact = array.optJSONObject(index) ?: return null
             val wxid = (contact.opt("wxid") as? String)?.takeUnless { it.isBlank() } ?: return null
             val nickname = optionalName(contact, "nickname") ?: return null
             val remark = optionalName(contact, "remark") ?: return null
-            contacts.add(DirectoryContact(wxid.clip(128), nickname.clip(256), remark.clip(256)))
+            val id = wxid.clip(128)
+            contacts[id] = DirectoryContact(id, nickname.clip(256), remark.clip(256))
         }
-        return ContactsBatch(owner.clip(128), complete, offset, contacts, generation)
+        return ContactsBatch(owner.clip(128), complete, offset, contacts.values.toList(), generation)
     }
 
     private fun optionalName(contact: JSONObject, key: String): String? =

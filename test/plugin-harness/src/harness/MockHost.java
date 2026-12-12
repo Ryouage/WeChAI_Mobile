@@ -230,7 +230,7 @@ public class MockHost {
 
     private void handleHeartbeat(HttpExchange ex) throws IOException {
         readBody(ex);
-        respond(ex, 200, new JSONObject().put("ok", true).put("server_time", System.currentTimeMillis()));
+        respond(ex, 200, new JSONObject().put("ok", true).put("contacts_generation", 3_000_000_000L).put("server_time", System.currentTimeMillis()));
     }
 
     private void handleContacts(HttpExchange ex) throws IOException {

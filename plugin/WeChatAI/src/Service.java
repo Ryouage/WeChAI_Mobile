@@ -68,7 +68,6 @@ void wcaiRunPeriodicTick() {
         }
         if (now - wcaiLastHeartbeatAt > 600000L) {
             wcaiSendHeartbeat();
-            wcaiSyncContacts();
         }
     } catch (Throwable t) {
         log("WeChatAI 定时任务异常: " + t.getClass().getSimpleName());
@@ -98,7 +97,6 @@ void wcaiWorkerLoop() {
             if ("sync".equals(kind)) {
                 wcaiSyncConfigFromApp();
                 wcaiSendHeartbeat();
-                wcaiSyncContacts();
                 wcaiSelfTestSend();
             } else if ("event".equals(kind)) {
                 wcaiWorker(job);
