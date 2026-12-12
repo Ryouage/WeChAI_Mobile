@@ -11,6 +11,7 @@ import com.wechatai.app.BridgeController
 import com.wechatai.app.core.agent.Consolidator
 import com.wechatai.app.core.bridge.HttpRequest
 import com.wechatai.app.core.bridge.HttpResponseData
+import com.wechatai.app.core.bridge.PluginStatus
 import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.config.BridgeConfig
 import com.wechatai.app.core.config.PluginTriggerConfig
@@ -150,6 +151,86 @@ class ReviewRegressionInstrumentedTest {
             assertEquals(accepted, it.getInt("accepted"))
             assertEquals(stored, it.getInt("total_stored"))
         }
+    }
+
+    private fun request(path: String, body: String? = null, auth: String = token) = controller.handle(
+        HttpRequest(if (body == null) "GET" else "POST", path, "", mapOf("x-wcai-token" to auth), body.orEmpty(), "127.0.0.1"),
+    )
+
+    @Test
+    fun coldTextEventEstablishesPresenceBeforeAnyHeartbeat() {
+        val event = """{"event_id":"cold","message":{"talker":"fixture","text":"hello"}}"""
+        assertEquals("reply", JSONObject(request("/v1/event", event).body).getString("action"))
+        val activity = container.pluginActivity.value
+        assertEquals(PluginStatus.ONLINE, activity.presence(true, android.os.SystemClock.elapsedRealtime()).status)
+        assertNull(activity.lastHeartbeatMs)
+        assertEquals(0L, JSONObject(request("/v1/ping").body).getJSONObject("stats").getLong("plugin_last_seen_at"))
+        assertEquals(0L, JSONObject(request("/v1/debug/state").body).getJSONObject("state").getLong("plugin_last_seen"))
+    }
+
+    @Test
+    fun rejectedRequestsAndDiagnosticsNeverEstablishPresence() {
+        for (path in listOf("/v1/ping", "/v1/plugin/config", "/v1/debug/state", "/v1/debug/logs")) {
+            assertEquals(path, 200, request(path).code)
+        }
+        val event = """{"event_id":"a","message":{"talker":"fixture","text":"hello"}}"""
+        assertEquals(401, request("/v1/event", event, "wrong").code)
+        assertEquals(401, request("/v1/heartbeat", """{"plugin_version":"1"}""", "wrong").code)
+        assertEquals(401, request("/v1/contacts", "{}", "wrong").code)
+        assertEquals(400, request("/v1/heartbeat", "{}").code)
+        assertEquals(400, request("/v1/contacts", "{}").code)
+        assertEquals(400, request("/v1/event", "bad json").code)
+        assertFalse(JSONObject(request("/v1/event", "{}").body).getBoolean("ok"))
+        assertNull(container.pluginActivity.value.lastCommunicationMs)
+        assertEquals(0L, container.stateSnapshot().pluginLastSeenAt)
+    }
+
+    @Test
+    fun contactsUpdateCommunicationOnlyAfterSuccessfulStore() {
+        val friend = DirectoryContact("friend", "昵称")
+        assertEquals(409, postContacts(listOf(friend), 1, 2, 999).code)
+        assertNull(container.pluginActivity.value.lastCommunicationMs)
+        assertContactsAccepted(postContacts(listOf(friend), 0, 1), 1, 1)
+        assertTrue(container.pluginActivity.value.lastCommunicationMs != null)
+        assertNull(container.pluginActivity.value.lastHeartbeatMs)
+        assertEquals(0L, container.stateSnapshot().pluginLastSeenAt)
+    }
+
+    @Test
+    fun heartbeatFieldsRemainHeartbeatOnlyWhenPausedMessagesArrive() {
+        val body = """{"login_wxid":"test","plugin_version":"1.4.7","host_ver":"8"}"""
+        assertEquals(200, request("/v1/heartbeat", body).code)
+        val seen = container.stateSnapshot().pluginLastSeenAt
+        val heartbeat = requireNotNull(container.pluginActivity.value.lastHeartbeatMs)
+        assertTrue(seen > 0)
+        assertEquals(heartbeat, container.pluginActivity.value.lastCommunicationMs)
+        container.settings.update { it.copy(paused = true) }
+        val event = """{"event_id":"paused","message":{"talker":"fixture","text":"hello"}}"""
+        // 确保两次采样跨过一个毫秒刻度，才能检查通信时间确实前移。
+        android.os.SystemClock.sleep(2)
+        assertEquals("paused", JSONObject(request("/v1/event", event).body).getString("reason"))
+        assertTrue(requireNotNull(container.pluginActivity.value.lastCommunicationMs) > heartbeat)
+        assertEquals(seen, container.stateSnapshot().pluginLastSeenAt)
+        assertEquals(heartbeat, container.pluginActivity.value.lastHeartbeatMs)
+        assertEquals("test", container.stateSnapshot().pluginLoginWxid)
+        assertEquals(0, calls.get())
+        container.stopBridge()
+        assertNull(container.pluginActivity.value.lastCommunicationMs)
+    }
+
+    @Test
+    fun diagnosticsAndDirectCallsDoNotProlongAnExistingConnection() {
+        assertEquals(200, request("/v1/heartbeat", """{"plugin_version":"1.4.7"}""").code)
+        val previous = container.pluginActivity.value
+        container.settings.update { it.copy(paused = true) }
+        controller.handlePluginEvent(imageEvent("fixture", "internal"))
+        assertEquals(200, request("/v1/ping").code)
+        assertEquals(200, request("/v1/debug/state").code)
+        assertEquals(400, request("/v1/heartbeat", "null").code)
+        assertEquals(401, request("/v1/heartbeat", """{"plugin_version":"1"}""", "wrong").code)
+        assertEquals(409, postContacts(listOf(DirectoryContact("a", "A")), 1, 2, 99).code)
+        assertEquals(previous, container.pluginActivity.value)
+        assertEquals(container.db.stats().repliesToday, container.db.repliesToday())
     }
 
     @Test

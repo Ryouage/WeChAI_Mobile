@@ -70,6 +70,10 @@
 | `deploy` | 插件包部署（外部存储/下载目录）、安装引导 |
 | `ui` | Compose 控制台 |
 
+**插件在线状态**由 `core.bridge.PluginActivity` 统一计算。`AppContainer` 使用独立的内存状态流保存最近通信与心跳的单调时钟读数，停止桥接时清空。间隔计算包含深度休眠时间，不依赖系统日期。状态变化不会触发整库刷新。桥接接口原有心跳时间戳仍按系统时间上报，见[心跳协议](02-bridge-protocol.md#4-post-v1heartbeat可选)。
+
+首页与插件页复用 `PluginStatusRows`，可见时每 30 秒或到达阈值时重算，回到前台立即刷新。`AgentService` 在通信、暂停状态、亮屏或状态到期时重算通知，仅在文案变化时更新。计时不唤醒设备，插件无需增加心跳或线程。
+
 ### 3.2 WAuxiliary 插件（BeanShell）
 
 `info.prop` + `main.java` + `src/*.java`（通过 `loadJava` 加载），兼容 WA 插件 API 的最新文档（v1.2.7 插件体系）。不依赖 loadDex/loadJar，最大兼容性；只使用文档公开接口（sendText、queryHistoryMsg、getFriend*、getGroup*、get/post 不用，改用原生 Socket HTTP，避免明文策略限制）。

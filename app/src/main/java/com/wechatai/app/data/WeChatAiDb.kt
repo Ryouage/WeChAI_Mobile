@@ -553,15 +553,20 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
 
     fun directoryContactCount(): Int = countRows(readableDatabase, DbSchema.COUNT_DIRECTORY_CONTACTS)
 
+    /** 通知仅需要当天计数，状态切换和亮屏时无需扫描消息、记忆和联系人表。 */
+    internal fun repliesToday(): Int {
+        val day = SimpleDateFormat("yyyyMMdd", Locale.CHINA).format(Date())
+        return meta("replies_" + day)?.toIntOrNull() ?: 0
+    }
+
     override fun stats(): StoreStats {
         val db = readableDatabase
-        val day = SimpleDateFormat("yyyyMMdd", Locale.CHINA).format(Date())
         return StoreStats(
             messages = countRows(db, "SELECT COUNT(*) FROM messages"),
             memories = countRows(db, "SELECT COUNT(*) FROM memories"),
             contacts = countRows(db, DbSchema.COUNT_CONTACT_UNION),
             personaVersion = getPersona().version,
-            repliesToday = meta("replies_" + day)?.toIntOrNull() ?: 0,
+            repliesToday = repliesToday(),
             lastEventAt = meta("last_event_at")?.toLongOrNull() ?: 0L,
         )
     }

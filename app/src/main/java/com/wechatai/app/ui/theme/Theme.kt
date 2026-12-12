@@ -20,6 +20,7 @@ val WcaiText = Color(0xFFE6EDF3)
 val WcaiMuted = Color(0xFF8B949E)
 val WcaiRed = Color(0xFFF87171)
 val WcaiAmber = Color(0xFFFBBF24)
+val WcaiOrange = Color(0xFFFB923C)
 
 private val DarkColors = darkColorScheme(
     primary = WcaiGreen,

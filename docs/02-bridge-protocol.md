@@ -25,13 +25,13 @@
 {
   "ok": true,
   "name": "WeChatAI",
-  "version": "1.5.1",
+  "version": "1.8.1",
   "protocol": 1,
   "engine": "ready",
   "paused": false,
   "token_required": true,
   "server_time": 1763900000000,
-  "stats": {"replies_today": 12, "memories": 240, "last_event_at": 1763899999000}
+  "stats": {"replies_today": 12, "memories": 240, "last_event_at": 1763899999000, "plugin_last_seen_at": 0}
 }
 ```
 
@@ -322,7 +322,16 @@ C3 由模型输出标记 + App 意图兜底共同触发：
 
 ## 4. POST /v1/heartbeat（可选）
 
-插件每 10 分钟上报一次：`{"login_wxid":"...","plugin_version":"1.4.1","host_ver":"8.0.65","last_event_at":...}`，用于 App 展示"插件在线"。
+插件通常约每 10 分钟上报心跳，加载或同步配置时也可上报。休眠可能延迟上报。插件 1.4.7 的请求示例如下。
+
+```json
+{"login_wxid":"wxid_example","plugin_version":"1.4.7","host_ver":"8.0.65","last_event_at":0,"muted_count":0}
+```
+
+- 请求体为 JSON 对象。`login_wxid`、`plugin_version`、`host_ver` 如提供须为字符串，至少一个非空白。未登录时可上报版本。`protocol` 如提供须为整数 1，`last_event_at`、`muted_count` 如提供须为数值。
+- 通过鉴权后，有效心跳返回 200 并更新最近通信与心跳。无效心跳返回 400（`bad_request`），不更新状态。
+- `GET /v1/ping` 的 `stats.plugin_last_seen_at` 和 `GET /v1/debug/state` 的 `state.plugin_last_seen` 仍表示当前 App 进程最后收到有效心跳的时间（毫秒，未收到为 0）。收到消息、同步通讯录均不改写这两个字段。
+- App 另外记录通过鉴权且解析成功的 `POST /v1/event` 和成功入库的 `POST /v1/contacts`。消息即使因暂停等原因跳过回复，也说明插件已通信。ping、配置读取、调试请求、单独的唤醒广播及鉴权或解析失败均不刷新最近通信。见[在线状态说明](03-installation.md#23-查看插件在线状态)。
 
 ### 4.1 POST /v1/contacts（可选）
 

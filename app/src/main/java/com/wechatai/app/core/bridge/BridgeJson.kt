@@ -15,6 +15,19 @@ object BridgeJson {
 
     class BadRequest(message: String) : Exception(message)
 
+    /** 允许未登录的插件上报版本，不接受空对象或字段类型错误的心跳。 */
+    internal fun parseHeartbeat(body: String): JSONObject? {
+        val root = Json.obj(body) ?: return null
+        if (root.has("protocol") && root.opt("protocol") != 1) return null
+        val identity = listOf("login_wxid", "plugin_version", "host_ver")
+        if (identity.any { root.has(it) && root.opt(it) !is String }) return null
+        if (identity.none { root.optString(it, "").isNotBlank() }) return null
+        for (key in listOf("last_event_at", "muted_count")) {
+            if (root.has(key) && root.opt(key) !is Number) return null
+        }
+        return root
+    }
+
     private val KNOWN_MSG_TYPES = setOf(
         ChatEvent.MSG_TYPE_TEXT,
         ChatEvent.MSG_TYPE_IMAGE,

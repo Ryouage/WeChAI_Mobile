@@ -5,22 +5,30 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import com.wechatai.app.AppContainer
 import com.wechatai.app.R
 import com.wechatai.app.WeChatAiApp
+import com.wechatai.app.core.bridge.PluginStatus
 import com.wechatai.app.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** 前台服务：常驻后台保持引擎与桥接可用 */
@@ -30,6 +38,10 @@ class AgentService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var lastNotifyText = ""
+    private val statusDeadline = Runnable { refreshNotification() }
+    private val screenOn = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = refreshNotification()
+    }
 
     private val tick = object : Runnable {
         override fun run() {
@@ -45,15 +57,15 @@ class AgentService : Service() {
         container.updateState { it.copy(serviceRunning = true) }
         container.startBridge()
         handler.postDelayed(tick, 60_000L)
+        ContextCompat.registerReceiver(
+            this, screenOn, IntentFilter(Intent.ACTION_SCREEN_ON), ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         scope.launch {
-            container.state.collect { state ->
-                val text = notificationText(state)
-                if (text != lastNotifyText) {
-                    lastNotifyText = text
-                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                    nm.notify(NOTIFICATION_ID, buildNotification(text))
-                }
-            }
+            combine(
+                container.state,
+                container.pluginActivity,
+                container.settings.settings.map { it.paused }.distinctUntilChanged(),
+            ) { _, _, _ -> Unit }.collect { refreshNotification() }
         }
     }
 
@@ -68,6 +80,8 @@ class AgentService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(tick)
+        handler.removeCallbacks(statusDeadline)
+        unregisterReceiver(screenOn)
         scope.cancel()
         container.stopBridge()
         container.updateState { it.copy(serviceRunning = false) }
@@ -115,11 +129,23 @@ class AgentService : Service() {
             .build()
     }
 
-    private fun notificationText(state: com.wechatai.app.EngineState): String {
-        val cfg = container.settings.current()
-        if (cfg.paused) return "已暂停自动回复 · 点按打开控制台"
-        val plugin = if (System.currentTimeMillis() - state.pluginLastSeenAt < 15 * 60_000L) "插件在线" else "插件未连接"
-        return "桥接 :" + state.port + " · " + plugin + " · 今日回复 " + container.db.stats().repliesToday
+    private fun refreshNotification() {
+        val state = container.stateSnapshot()
+        val presence = container.pluginActivity.value.presence(state.bridgeRunning, SystemClock.elapsedRealtime())
+        // Handler 不唤醒设备。休眠跨过阈值时，在亮屏或下一次通信时校正。
+        handler.removeCallbacks(statusDeadline)
+        val text = when {
+            container.settings.current().paused -> "已暂停自动回复 · 点按打开控制台"
+            presence.status == PluginStatus.STOPPED -> presence.status.label
+            else -> {
+                presence.nextChangeInMs?.let { handler.postDelayed(statusDeadline, it) }
+                "桥接 :${state.port} · 插件${presence.status.label} · 今日回复 " + container.db.repliesToday()
+            }
+        }
+        if (text == lastNotifyText) return
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(NOTIFICATION_ID, buildNotification(text))
+        lastNotifyText = text
     }
 
     /**

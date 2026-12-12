@@ -46,7 +46,6 @@ fun HomeScreen(
     val settings by vm.settings.collectAsStateWithLifecycle()
     val stats by vm.stats.collectAsStateWithLifecycle()
     val logs by vm.logs.collectAsStateWithLifecycle()
-    val pluginOnline = System.currentTimeMillis() - state.pluginLastSeenAt < 15 * 60_000L
     val engineOk = settings.provider.isConfigured()
     val engineLabel = when {
         !engineOk -> "未配置模型"
@@ -95,11 +94,8 @@ fun HomeScreen(
             SectionCard("运行状态") {
                 KeyValueRow("后台服务", if (state.serviceRunning) "运行中" else "未运行", if (state.serviceRunning) WcaiGreen else WcaiMuted)
                 KeyValueRow("桥接服务", if (state.bridgeRunning) "127.0.0.1:" + state.port else "未启动", if (state.bridgeRunning) WcaiGreen else WcaiRed)
-                KeyValueRow(
-                    "微信插件",
-                    if (pluginOnline) "在线 · " + (state.pluginLoginWxid.ifBlank { "已连接" }) else "未连接",
-                    if (pluginOnline) WcaiGreen else WcaiAmber,
-                )
+                PluginStatusRows(vm, state.bridgeRunning, "微信插件")
+                if (state.pluginLoginWxid.isNotBlank()) KeyValueRow("上次登录微信", state.pluginLoginWxid)
                 KeyValueRow("插件/微信版本", (state.pluginVer.ifBlank { "-" }) + " / " + (state.pluginHostVer.ifBlank { "-" }))
                 KeyValueRow("大模型", settings.provider.name + " · " + settings.provider.model)
                 KeyValueRow("最近延迟", if (state.lastLatencyMs > 0) state.lastLatencyMs.toString() + " ms" else "-")

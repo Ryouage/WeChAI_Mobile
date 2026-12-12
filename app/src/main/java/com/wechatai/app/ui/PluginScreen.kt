@@ -113,7 +113,7 @@ fun PluginScreen(vm: MainViewModel) {
                     style = MaterialTheme.typography.bodySmall, color = WcaiMuted,
                 )
                 Spacer(Modifier.height(6.dp))
-                KeyValueRow("插件状态", if (System.currentTimeMillis() - state.pluginLastSeenAt < 15 * 60_000L) "在线" else "未连接")
+                PluginStatusRows(vm, state.bridgeRunning, "插件状态")
                 KeyValueRow("登录微信", state.pluginLoginWxid.ifBlank { "-" })
                 KeyValueRow("微信版本", state.pluginHostVer.ifBlank { "-" })
             }

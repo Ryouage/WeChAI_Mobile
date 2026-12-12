@@ -32,7 +32,7 @@ class BridgeController internal constructor(
         { container },
         { container.settings.current().bridge },
         { container.allowRate(ContactsSyncRoute.PATH, ContactsSyncRoute.BATCHES_PER_MINUTE) },
-        container::storeContactsBatch,
+        { batch -> container.storeContactsBatch(batch)?.also { container.markPluginCommunication() } },
     )
 
     private val container get() = appContainer()
@@ -129,12 +129,16 @@ class BridgeController internal constructor(
     private fun handleEventBody(body: String): HttpResponseData {
         val eventJson = Json.obj(body)
             ?: return json(400, BridgeJson.errorResponse("bad_request", "invalid json"))
-        return json(200, handlePluginEvent(eventJson))
+        return json(200, handlePluginEvent(eventJson, fromBridge = true))
     }
 
-    fun handlePluginEvent(eventJson: JSONObject): JSONObject {
+    fun handlePluginEvent(eventJson: JSONObject): JSONObject = handlePluginEvent(eventJson, fromBridge = false)
+
+    private fun handlePluginEvent(eventJson: JSONObject, fromBridge: Boolean): JSONObject {
         return try {
             val event = BridgeJson.parseEvent(eventJson)
+            // 鉴权和解析成功已能证明插件通信，暂停、静默或模型失败都不改变这一事实。
+            if (fromBridge) container.markPluginCommunication()
             val talker = event.talker
             container.withContact(talker) {
                 RequestBudget.checkCurrent()
@@ -201,11 +205,12 @@ class BridgeController internal constructor(
     }
 
     private fun handleHeartbeat(body: String): HttpResponseData {
-        val o = Json.obj(body)
+        val o = BridgeJson.parseHeartbeat(body)
+            ?: return json(400, BridgeJson.errorResponse("bad_request", "invalid heartbeat"))
         container.markPluginSeen(
-            loginWxid = o?.optString("login_wxid", "") ?: "",
-            hostVer = o?.optString("host_ver", "") ?: "",
-            pluginVer = o?.optString("plugin_version", "") ?: "",
+            loginWxid = o.optString("login_wxid", ""),
+            hostVer = o.optString("host_ver", ""),
+            pluginVer = o.optString("plugin_version", ""),
         )
         container.log("INFO", "收到插件心跳")
         return json(200, JSONObject().put("ok", true).put("server_time", System.currentTimeMillis()))

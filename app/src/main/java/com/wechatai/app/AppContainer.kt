@@ -1,6 +1,7 @@
 package com.wechatai.app
 
 import android.content.Context
+import android.os.SystemClock
 import com.wechatai.app.core.agent.AgentEngine
 import com.wechatai.app.core.agent.Clock
 import com.wechatai.app.core.agent.ConsolidationReport
@@ -9,6 +10,7 @@ import com.wechatai.app.core.agent.VisionOutcome
 import com.wechatai.app.core.bridge.HttpRequest
 import com.wechatai.app.core.bridge.HttpResponseData
 import com.wechatai.app.core.bridge.LocalHttpServer
+import com.wechatai.app.core.bridge.PluginActivity
 import com.wechatai.app.core.bridge.RateLimiter
 import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.llm.LlmTransport
@@ -177,6 +179,10 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
     private val _state = MutableStateFlow(EngineState())
     val state: StateFlow<EngineState> = _state.asStateFlow()
 
+    // 独立于引擎状态，避免每次收信都触发 MainViewModel 的整库刷新。
+    private val _pluginActivity = MutableStateFlow(PluginActivity())
+    internal val pluginActivity = _pluginActivity.asStateFlow()
+
     private val logs = ArrayDeque<LogEntry>()
     private val logLock = Any()
     private val contactLocks = Array(128) { Any() }
@@ -229,6 +235,7 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
         http?.stop()
         http = null
         updateState { it.copy(bridgeRunning = false, port = 0) }
+        _pluginActivity.value = PluginActivity()
         log("INFO", "桥接服务已停止")
     }
 
@@ -522,7 +529,12 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
         scheduleReflectionIfDue()
     }
 
+    internal fun markPluginCommunication() {
+        _pluginActivity.update { it.record(SystemClock.elapsedRealtime()) }
+    }
+
     fun markPluginSeen(loginWxid: String, hostVer: String, pluginVer: String) {
+        _pluginActivity.update { it.record(SystemClock.elapsedRealtime(), heartbeat = true) }
         updateState { it.copy(
             pluginLastSeenAt = System.currentTimeMillis(),
             pluginLoginWxid = loginWxid,
