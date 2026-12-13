@@ -25,7 +25,7 @@
 {
   "ok": true,
   "name": "WeChatAI",
-  "version": "1.8.1",
+  "version": "1.8.2",
   "protocol": 1,
   "engine": "ready",
   "paused": false,
@@ -322,12 +322,12 @@ C3 由模型输出标记 + App 意图兜底共同触发：
 
 ## 4. POST /v1/heartbeat（可选）
 
-插件通常约每 10 分钟上报心跳，加载或同步配置时也可上报。休眠可能延迟上报。插件 1.4.7 的请求示例如下。
+插件通常约每 10 分钟上报心跳，加载或同步配置时也可上报。休眠可能延迟上报。插件 1.4.8 的请求示例如下。
 
-> 12-13 源码新增心跳响应字段 `contacts_generation`，供通讯录首批校验使用。12-12 交付包尚无此字段。
+> App 1.8.2 新增心跳响应字段 `contacts_generation`，供插件 1.4.8 校验通讯录首批。
 
 ```json
-{"login_wxid":"wxid_example","plugin_version":"1.4.7","host_ver":"8.0.65","last_event_at":0,"muted_count":0}
+{"login_wxid":"wxid_example","plugin_version":"1.4.8","host_ver":"8.0.65","last_event_at":0,"muted_count":0}
 ```
 
 - 请求体为 JSON 对象。`login_wxid`、`plugin_version`、`host_ver` 如提供须为字符串，至少一个非空白。未登录时可上报版本。`protocol` 如提供须为整数 1，`last_event_at`、`muted_count` 如提供须为数值。

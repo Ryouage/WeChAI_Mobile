@@ -966,7 +966,7 @@ public class Harness {
         }
         check("通讯录 v1 请求含账号、版本及完整快照分批元数据", posts.size() == 2
                 && posts.stream().allMatch(p -> p.getInt("protocol") == 1 && p.getBoolean("complete")
-                    && owner.equals(p.getString("login_wxid")) && "1.4.7".equals(p.getString("plugin_version"))
+                    && owner.equals(p.getString("login_wxid")) && "1.4.8".equals(p.getString("plugin_version"))
                     && p.getInt("total") == 204)
                 && posts.get(0).getInt("offset") == 0 && posts.get(0).getJSONArray("contacts").length() == 200
                 && posts.get(1).getInt("offset") == 200 && posts.get(1).getJSONArray("contacts").length() == 4);

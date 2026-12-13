@@ -36,22 +36,24 @@ export ANDROID_HOME="${ANDROID_HOME:-$PWD/toolchain/android-sdk}"
 
 ## 2. 安装 App
 
-> 当前交付为 App **1.8.1**（versionCode 31，debug）和插件 **1.4.7**，桥接协议为 **v1**，数据库为 **v3**。12-12 APK 沿用原签名，包含插件在线状态优化、联系人搜索和稳定排序。已安装插件 1.4.7 的设备只需覆盖安装 App。
+> 当前交付为 App **1.8.2**（versionCode 32，debug）和插件 **1.4.8 / 20261213a**。协议 v1、数据库 v3 不变。完整的通讯录首批保护需要同时更新 App 和插件。安装 APK 不会替换微信已加载的插件。
 > App 1.5.0 支持 Phase B（图片消息本地缩略图 Base64 上报、私有媒体缓存、视觉两段式识别与失败降级）、**Phase C1「表情包语义」**（插件从原始 XML 解析表情 `md5`/`cdnurl` 上报，App 仅对白名单腾讯 CDN 下载表情图片 → 私有缓存 → 视觉模型识别图案含义 → 主模型自然回应；下载/识别失败回落占位；插件全程不下载、不联网、不调用 WA `downloadImg`）与 **Phase C3「AI 主动重发媒体」**：用户明确要求「再发一遍/重发刚才那张图或表情」时，App 把本会话最近一次缓存的图片/表情随回复 `reply.media` 下发给插件，插件写缓存后调用 WA `sendImage` 再发一次（一次最多 1 张、源文件 ≤500KB；失败只记日志、不影响文字回复）。App 1.4.0 另新增 **Phase C4.1「视觉描述缓存」与 C4.3「成本/延迟统计」**：按 `image_md5`（缺失时用本地文件内容 SHA-256）把视觉识别结果缓存到 DB `kv`（key `vision_desc_*`，含 provider/model/耗时/token/时间；换 provider/model/BaseURL 自动失效；命中不调视觉 API、失败不缓存），并在 `/v1/debug/state.vision` 暴露 requests/cache_hits/api_calls/failures/latency/tokens 统计；**DB 仍为 v1，插件零改动**。App 1.5.0 再新增 **Phase C4.2「媒体落库（DB v2）」与 C4.4「历史媒体重识别」**：messages 表增加 `msg_type/media_path/media_md5`（`onUpgrade` v1→v2 只做 ADD COLUMN，旧数据默认 `text`/NULL，不丢数据；**降级说明**：≤1.4.0 旧版 App 遇到 v2 数据库会因版本降级抛错，需清除 App 数据才能回退；1.5.0 起新增 `onDowngrade` 保留数据，未来回退到 ≥1.5.0 可安全共存）；带媒体的历史消息可按需通过 debug 接口 `POST /v1/debug/media/reanalyze`（body `{"talker":"可选","limit":5,"force":false}`，仅 debug）重跑视觉链路、刷新 C4.1 描述缓存（`force=true` 强制重新识别），`GET /v1/debug/media/history` 可查看已落库媒体。
 > Phase A/B/C1 的早期产物与测试记录见 Git 历史及 `docs/06-testing.md` §10–§12。当前保留的产物见下表。
 
 ```bash
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 # 或使用交付物：
-adb install -r dist/WeChatAI-App-1.8.1-debug.apk
+adb install -r dist/WeChatAI-App-1.8.2-debug.apk
 ```
 
 ### 2.1 交付物与 sha256 校验
 
 | 交付物 | sha256 | 说明 |
 |---|---|---|
-| `dist/WeChatAI-App-1.8.1-debug.apk` | `0530802e6f08f2a288dc806c63e01eac35d1116bebaaf969d65ca564acfe18fb` | **当前交付（12-12 原签名）**，内置插件 1.4.7/20261207c，DB v3，含插件在线状态优化 |
-| `dist/WeChatAI-Plugin-1.4.7.zip` | `12232e7f5be7b1a2488f10a5481bce54c2449830075bea9f11911644733da134` | **当前交付插件（12-08）**，与 APK 内置副本逐字节一致 |
+| `dist/WeChatAI-App-1.8.2-debug.apk` | `fb86e05b4ed1c38d95ef0ffcaeac5e7d771daa3260270c10d62780eb1e1c27e0` | 当前交付，原签名，DB v3 |
+| `dist/WeChatAI-Plugin-1.4.8.zip` | `0d7e58e5eba6194d5634cd7137afeff1b3ea01faf0af8752e0245e65d59758c8` | 当前插件，构建 20261213a |
+| `dist/WeChatAI-App-1.8.1-debug.apk` | `0530802e6f08f2a288dc806c63e01eac35d1116bebaaf969d65ca564acfe18fb` | **历史交付（12-12 原签名）**，内置插件 1.4.7/20261207c，DB v3，含插件在线状态优化 |
+| `dist/WeChatAI-Plugin-1.4.7.zip` | `12232e7f5be7b1a2488f10a5481bce54c2449830075bea9f11911644733da134` | **历史插件（12-08）**，与 12-12 APK 内置副本逐字节一致 |
 | `dist/WeChatAI-Plugin-1.4.6.zip` | `e5192aee93c16bf15040c96cd862f78cb6928e16a82cefc4f221b8f5bbb5276e` | 12-07 历史交付插件（P2-B/P2-E） |
 | `dist/WeChatAI-Plugin-1.4.3.zip` | `e41dd73a3d197601eeebbb0986504e8db4b07ce484bc0a20b80c9bd0996948f7` | 12-04 历史交付插件（机主设备仍在用，停用态） |
 | `dist/WeChatAI-App-1.7.12-debug.apk` | `8ad1ab951b7169995b6c4e3278e59ddf2b7961a4a1143ccf056ac0a191ab665b` | 历史交付，内置插件 1.3.4 |
@@ -59,12 +61,12 @@ adb install -r dist/WeChatAI-App-1.8.1-debug.apk
 
 ```bash
 # Git Bash / Linux / macOS
-sha256sum dist/WeChatAI-App-1.8.1-debug.apk dist/WeChatAI-Plugin-1.4.7.zip
+sha256sum dist/WeChatAI-App-1.8.2-debug.apk dist/WeChatAI-Plugin-1.4.8.zip
 # Windows PowerShell
-Get-FileHash dist\WeChatAI-App-1.8.1-debug.apk, dist\WeChatAI-Plugin-1.4.7.zip -Algorithm SHA256
+Get-FileHash dist\WeChatAI-App-1.8.2-debug.apk, dist\WeChatAI-Plugin-1.4.8.zip -Algorithm SHA256
 ```
 
-> 安装前核对 SHA-256。12-12 交付包与[真机验收的 APK](06-testing.md#1834-12-12-插件在线状态与真机覆盖安装)逐字节一致，内置插件的 9 个文件与 1.4.7 ZIP 一致。12-10 的同名构建（`6f050666…`）可从提交 `eb35861` 回溯，见[联系人验收记录](handover/history-2026-11-to-12.md#30-12-10-通讯录搜索稳定排序与真机验收)。
+> 安装前核对 SHA-256。12-13 真机安装包与上表 1.8.2 APK 一致，内置的 9 个文件与插件 1.4.8 ZIP 完全一致。见[测试 §18.36](06-testing.md#1836-12-13-真机覆盖安装与分身插件更新)。
 >
 > **App 1.8.1 + 插件 1.4.7（2026-12-08 同步功能验收）**：**账号好友通讯录同步**——插件经 WAuxiliary `getFriendList()` 读好友（过滤群/公众号/系统账号/本人），≤200 条分批 POST `/v1/contacts`（令牌鉴权+限频+2MiB）；App DB v2→v3 新增 contacts 表（迁移只增表不丢数据，真机逐行验证），联系人列表=互动档案∪通讯录（「通讯录」徽标，备注优先）；清空数据代次护栏作废在途批次（409）；404/401 退避 1h/6h/24h。每次插件加载后首次心跳全量、同账号每 24h 一次；本地键 `wcai_contacts_sync_enabled` 默认开。真机验收见 [测试报告 §18.31](06-testing.md#1831-12-08-通讯录同步真机验收用户确认-pass) 和 [归档 §0.0-29](handover/history-2026-11-to-12.md#29-12-08-通讯录同步真机验收-pass用户确认-dist-刷新--合并-master)，离线交付见 [归档 §0.0-28](handover/history-2026-11-to-12.md#28-12-07-账号好友通讯录同步featcontact-sync-20261207离线交付真机验收已于-00-29-完成)。
 >
@@ -138,7 +140,7 @@ Get-FileHash dist\WeChatAI-App-1.8.1-debug.apk, dist\WeChatAI-Plugin-1.4.7.zip -
 
 准备更新时，先核对目标 Android 用户、App APK 和插件来源。App 一键部署使用 APK 内置副本。手动复制、脚本推送和从源码导出的 ZIP 使用仓库对应修订。现有手机的部署与数据保护约束见 [交接首页](../HANDOVER_NEXT.md) 和 [归档 §0.0-9](handover/history-2026-11-to-12.md#9-接续范围与保留现场)。
 
-12-12 核对的 App 为 **1.8.1**。机主 user 0 的插件 **1.4.3** 停用且自动回复暂停，分身 user 999 使用 **1.4.7 / `20261207c`**，自动回复启用、自动 ASR 关闭。分身插件部署与本次 App 覆盖安装分别见[归档 §0.0-29](handover/history-2026-11-to-12.md#29-12-08-通讯录同步真机验收-pass用户确认-dist-刷新--合并-master) 和[测试报告 §18.34](06-testing.md#1834-12-12-插件在线状态与真机覆盖安装)。
+12-13 核对的 App 为 **1.8.2**。机主 user 0 的插件 **1.4.3** 保持停用、自动回复暂停。分身 user 999 使用 **1.4.8 / 20261213a**，自动回复启用，自动 ASR 关闭。
 
 先确认微信插件目录：`/storage/emulated/0/Android/media/com.tencent.mm/WAuxiliary/Plugin`（首次启用 WAuxiliary 后才会创建）。
 
@@ -168,7 +170,7 @@ python tools/build_plugin.py
 
 > WAuxiliary 会缓存脚本。更新后重启对应 Android 用户的微信，并在 `plugin.log` 核对加载版本、构建标记及配置同步。分身历史验收曾在版本号保持 1.4.4 时，通过更新入口构建标记和源码、重启微信加载新版。
 
-正式发版时同步更新 `info.prop` 的版本和 `main.java` 的构建标记。当前交付插件为 **1.4.7 / `20261207c`**，源码、交付 ZIP 和 APK 内置副本的标记一致。更新现有分身时先备份，通过 §4.0.3 的步骤逐文件更新并保留 `config.prop`。
+正式发版时同步更新 `info.prop` 的版本和 `main.java` 的构建标记。当前交付插件为 **1.4.8 / `20261213a`**，源码、交付 ZIP 和 APK 内置副本的标记一致。更新现有分身时先备份，通过 §4.0.3 的步骤逐文件更新并保留 `config.prop`。
 
 1. 微信 → 我 → 设置 → **WAuxiliary** → **插件管理**；
 2. 找到「WeChatAI 微信智能体」并启用（如没有，重启微信或重新载入插件列表）；
@@ -198,7 +200,7 @@ python tools/build_plugin.py
 
 ```bash
 # 1) 装 App 到分身用户（同一包名可同时存在于多个 user）
-adb install -r --user 999 dist/WeChatAI-App-1.8.1-debug.apk
+adb install -r --user 999 dist/WeChatAI-App-1.8.2-debug.apk
 
 # 2) 按 §3 方式 B 把插件文件逐个复制到分身插件目录
 # /storage/emulated/999/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI/
@@ -219,7 +221,7 @@ adb install -r --user 999 dist/WeChatAI-App-1.8.1-debug.apk
 
 ### 4.0.5 验收判据
 
-- 使用分身令牌访问 `GET http://127.0.0.1:18766/v1/ping`，确认返回 `version=1.8.1`、`engine=ready`。未带令牌时的 401 只能确认桥接可达且鉴权生效。
+- 使用分身令牌访问 `GET http://127.0.0.1:18766/v1/ping`，确认返回 `version=1.8.2`、`engine=ready`。未带令牌时的 401 只能确认桥接可达且鉴权生效。
 - 分身 `plugin.log` 显示预期版本和构建标记，桥接地址为 `127.0.0.1:18766`；
 - 主/分身端口**同时** LISTEN（`ss -ltnp | grep 1876`）；
 - 验证心跳时，检查 `/v1/debug/state` 的 `state.plugin_last_seen` 是否更新。该字段为 0 时仍可能已收到消息，见[在线状态说明](#23-查看插件在线状态)。
@@ -237,7 +239,7 @@ bash tools/check_target.sh
 仅在已获批的普通安装目标上运行下列脚本。脚本调用未指定 `--user` 的 `adb install -r`，插件默认写入 `/sdcard/Android/media/com.tencent.mm/WAuxiliary/Plugin/WeChatAI`。它不负责选择 Android 用户。现有手机的分身更新走 [§4.0.3 分身部署](#403-部署步骤实测流程)，逐文件备份、覆盖并保留 `config.prop`。
 
 ```bash
-bash tools/install_on_target.sh   # 安装 App 1.8.1 并推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.8.1-debug.apk）
+bash tools/install_on_target.sh   # 安装 App 1.8.2 并推送插件（脚本默认 APK 已指向 dist/WeChatAI-App-1.8.2-debug.apk）
 # 默认使用 dist APK 与当前源码插件。可用 APK=... 指定已核验的 APK
 ```
 
