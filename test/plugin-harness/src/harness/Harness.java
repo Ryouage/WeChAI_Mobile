@@ -120,14 +120,26 @@ public class Harness {
 
         // 2. 私聊消息触发回复
         host.sent.clear();
+        if (!realMode) host.replyDelayMs = 220;
         deliver(msg("wxid_friend", "wxid_friend", false, false, "在吗？", false));
         boolean replied = waitUntil(() -> host.sent.size() >= 1, 8000);
+        host.replyDelayMs = 0;
         check("私聊消息触发自动回复", replied);
         if (replied) {
             check("回复内容来自桥接响应", host.sent.get(0).text.contains(realMode ? "小满" : "你好呀"));
             check("回复发往正确会话", "wxid_friend".equals(host.sent.get(0).talker));
             if (!realMode) {
                 JSONObject ev = new JSONObject(host.lastEventBody);
+                String id = ev.getString("request_id");
+                String prefix = "reply_timing request_id=" + id + " stage=";
+                check("队列、桥接和发送使用事件中的同一个随机请求 ID",
+                        id.matches("req-[a-f0-9-]{36}") && waitUntil(() -> host.logs.stream().anyMatch(
+                            line -> line.startsWith(prefix + "plugin_send_text duration_ms=")), 1000)
+                        && List.of("plugin_queue", "plugin_bridge_http").stream().allMatch(stage ->
+                            host.logs.stream().anyMatch(line -> line.startsWith(prefix + stage + " duration_ms="))));
+                long delay = host.logs.stream().filter(line -> line.startsWith(prefix + "plugin_send_wait duration_ms="))
+                        .mapToLong(line -> Long.parseLong(line.substring(line.lastIndexOf('=') + 1))).findFirst().orElse(-1);
+                check("实测发送等待计入已知的 220 毫秒", delay >= 215 && delay < 2000);
                 check("事件包含 talker", "wxid_friend".equals(ev.getJSONObject("message").optString("talker")));
                 check("事件包含历史消息", ev.optJSONArray("history") != null && ev.getJSONArray("history").length() >= 1);
             }

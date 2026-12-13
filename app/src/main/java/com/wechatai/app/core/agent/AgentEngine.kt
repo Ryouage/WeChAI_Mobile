@@ -2,6 +2,7 @@ package com.wechatai.app.core.agent
 
 import com.wechatai.app.core.bridge.EventGate
 import com.wechatai.app.core.config.AppSettings
+import com.wechatai.app.core.llm.ReplyTiming
 import com.wechatai.app.core.llm.AsrClient
 import com.wechatai.app.core.llm.LlmClient
 import com.wechatai.app.core.llm.LlmClientFactory
@@ -140,8 +141,18 @@ class AgentEngine(
     private var lastSeenEventPruneAt: Long = 0L
 
     fun handleEvent(event: ChatEvent, settings: AppSettings, canReply: () -> Boolean = { true }): AgentReply {
+        return handleEvent(event, settings, ReplyTiming(), canReply)
+    }
+
+    internal fun handleEvent(
+        event: ChatEvent,
+        settings: AppSettings,
+        timing: ReplyTiming,
+        canReply: () -> Boolean = { true },
+    ): AgentReply {
+        val preparation = timing.start()
         val now = clock.now()
-        val requestId = "req-" + now + "-" + UUID.randomUUID().toString().take(8)
+        val requestId = timing.requestId
         if (settings.paused || !settings.agent.autoReplyEnabled || !canReply()) {
             return AgentReply(requestId, "skip", reason = "paused", provider = settings.provider.name, model = settings.provider.model)
         }
@@ -177,24 +188,26 @@ class AgentEngine(
         val rowEventId = event.eventId.ifBlank { requestId }
         val eventTime = validMessageTimestamp(event.createTime, now).takeIf { it > 0 } ?: now
         // L0：写入当前入站消息
-        store.appendMessages(
-            listOf(
-                StoredMessage(
-                    msgId = event.msgId,
-                    talker = event.talker,
-                    sender = event.sender,
-                    senderName = event.senderName,
-                    isSelf = false,
-                    text = event.text,
-                    createTime = eventTime,
-                    eventId = rowEventId,
-                    // C4.2（DB v2）：媒体元信息落库，供 C4.4 历史媒体重识别（不含图片字节）
-                    msgType = event.msgType,
-                    mediaPath = mediaFile?.path,
-                    mediaMd5 = event.imageMd5,
+        timing.measure("app_persist_inbound") {
+            store.appendMessages(
+                listOf(
+                    StoredMessage(
+                        msgId = event.msgId,
+                        talker = event.talker,
+                        sender = event.sender,
+                        senderName = event.senderName,
+                        isSelf = false,
+                        text = event.text,
+                        createTime = eventTime,
+                        eventId = rowEventId,
+                        // C4.2（DB v2）：媒体元信息落库，供 C4.4 历史媒体重识别（不含图片字节）
+                        msgType = event.msgType,
+                        mediaPath = mediaFile?.path,
+                        mediaMd5 = event.imageMd5,
+                    )
                 )
             )
-        )
+        }
 
         val historyLimit = settings.agent.maxHistoryMessages.coerceIn(0, 120)
         val history = mergeHistory(store.recentMessages(event.talker, historyLimit + 1), event.history, historyLimit, event, rowEventId, now)
@@ -203,10 +216,12 @@ class AgentEngine(
         val toolDocs = toolRegistry.toolDocs(settings.tools, false)
         RequestBudget.checkCurrent()
         if (!canReply()) return AgentReply(requestId, "skip", reason = "paused")
-        val imageDescription = resolveImageDescription(
-            event.talker, event.msgType, settings, mediaFile, canReply = canReply,
-        )?.description
-        val voiceTranscript = if (canReply()) resolveVoiceTranscript(event, settings, mediaFile) else null
+        val imageDescription = timing.measure("app_vision") {
+            resolveImageDescription(event.talker, event.msgType, settings, mediaFile, canReply = canReply)?.description
+        }
+        val voiceTranscript = timing.measure("app_asr") {
+            if (canReply()) resolveVoiceTranscript(event, settings, mediaFile) else null
+        }
         val promptBudget = settings.agent.maxPromptChars.takeIf { it > 0 }
             ?.coerceIn(PromptBuilder.MIN_PROMPT_CHARS + PromptBuilder.CURRENT_MESSAGE_FLOOR, 120_000)
             ?: 12_000
@@ -255,11 +270,17 @@ class AgentEngine(
         messages.add(LlmMessage(LlmMessage.USER, currentLabel))
 
         val client = clientFor(settings)
-        fun chat(): LlmResponse = client.chat(LlmRequest(
-            PromptBuilder.boundMessages(messages, currentIndex, promptBudget - systemPrompt.length),
-            systemPrompt, settings.provider.temperature, settings.provider.maxTokens,
-            settings.provider.thinkingParam, settings.provider.reasoningEffort,
-        ))
+        timing.record("app_prepare", preparation)
+        fun chat(): LlmResponse {
+            val request = timing.measure("app_prompt_bound") {
+                LlmRequest(
+                    PromptBuilder.boundMessages(messages, currentIndex, promptBudget - systemPrompt.length),
+                    systemPrompt, settings.provider.temperature, settings.provider.maxTokens,
+                    settings.provider.thinkingParam, settings.provider.reasoningEffort,
+                )
+            }
+            return timing.model { client.chat(request) }
+        }
         val traces = ArrayList<ToolTrace>()
         var finalText = ""
         var pendingResend = false
@@ -319,7 +340,9 @@ class AgentEngine(
                             // P2-4：会话级记忆写入开关（全局 off 时 isAllowed 已为 false）
                             memoryWriteAllowed = memoryWritingAllowed(event.talker, toolSettings),
                         )
-                        val result = toolRegistry.execute(parsed.tool, parsed.args, toolSettings.tools, ctx)
+                        val result = timing.measure("app_tool") {
+                            toolRegistry.execute(parsed.tool, parsed.args, toolSettings.tools, ctx)
+                        }
                         traces.add(ToolTrace(toolRegistry.safeToolName(parsed.tool), result.ok, summary = "结果 ${result.output.length} 字"))
                         messages.add(LlmMessage(LlmMessage.ASSISTANT, resp.text))
                         messages.add(LlmMessage(LlmMessage.USER, "[tool_result:" + toolRegistry.safeToolName(parsed.tool) + "]\n" + result.output))
@@ -355,22 +378,24 @@ class AgentEngine(
                 provider = settings.provider.name, model = settings.provider.model, latencyMs = latency, toolCalls = traces
             )
         }
-        for ((idx, part) in parts.withIndex()) {
-            store.appendMessages(
-                listOf(
-                    StoredMessage(
-                        talker = event.talker,
-                        sender = event.loginWxid ?: "self",
-                        senderName = agentName,
-                        isSelf = true,
-                        text = part,
-                        createTime = now + idx * 800L,
-                        eventId = event.eventId,
+        timing.measure("app_persist_reply") {
+            for ((idx, part) in parts.withIndex()) {
+                store.appendMessages(
+                    listOf(
+                        StoredMessage(
+                            talker = event.talker,
+                            sender = event.loginWxid ?: "self",
+                            senderName = agentName,
+                            isSelf = true,
+                            text = part,
+                            createTime = now + idx * 800L,
+                            eventId = event.eventId,
+                        )
                     )
                 )
-            )
+            }
+            bumpReplyStats(now)
         }
-        bumpReplyStats(now)
         val delayMs = (260L + parts.joinToString("").length * 14L + Random().nextInt(400)).coerceAtMost(2600L)
         // Phase C3：优先模型标记；模型未输出标记但用户明确要求重发时，兜底附加最近媒体（保证「说了就发」）
         val resendRequested = lastMedia != null && wantsResendMedia(voiceTranscript ?: event.text, pendingResend)

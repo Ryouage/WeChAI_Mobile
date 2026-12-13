@@ -81,15 +81,17 @@ class UrlConnectionTransport : LlmTransport {
                         connection.doOutput = true
                         connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
                         connection.setFixedLengthStreamingMode(bytes.size)
-                        connection.outputStream.use { it.write(bytes) }
+                        ReplyTiming.http("model_http_send") { connection.outputStream.use { it.write(bytes) } }
                     }
-                    val status = connection.responseCode
+                    val status = ReplyTiming.http("model_http_headers") { connection.responseCode }
                     if (status !in 200..299) return@withHttpConnection HttpResponse(status, "")
                     if (connection.contentLengthLong > MAX_RESPONSE_BYTES) {
                         throw LlmException("llm_error", "响应超过大小上限", status)
                     }
-                    val bytes = connection.inputStream.use { it.readBounded(MAX_RESPONSE_BYTES, budget) }
-                        ?: throw LlmException("llm_error", "响应超过大小上限", status)
+                    val bytes = ReplyTiming.http("model_http_body") {
+                        connection.inputStream.use { it.readBounded(MAX_RESPONSE_BYTES, budget) }
+                            ?: throw LlmException("llm_error", "响应超过大小上限", status)
+                    }
                     HttpResponse(status, String(bytes, Charsets.UTF_8))
                 }
             }

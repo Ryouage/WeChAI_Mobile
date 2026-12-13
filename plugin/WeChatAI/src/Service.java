@@ -330,9 +330,10 @@ void wcaiOnHandleMsg(Object m) {
         job.put("msg_id", msgId);
         job.put("create_time", createTime);
         job.put("reply_state", replyState);
+        job.put("request_id", wcaiNewRequestId());
         job.put("queued_at", System.nanoTime());
         if (wcaiQueue == null || !wcaiQueue.offer(job)) {
-            wcaiTrace("事件队列已满或不可用");
+            wcaiLogReplyTiming(job.getString("request_id"), "plugin_queue", job.getLong("queued_at"), "queue_full");
             return;
         }
         if (wcaiTypingHint && isGroup) {
@@ -349,14 +350,18 @@ boolean wcaiSafeIsAtMe(Object m) {
 }
 
 void wcaiWorker(JSONObject job) {
+    String requestId = job.optString("request_id", "");
+    if (requestId.length() == 0) requestId = wcaiNewRequestId();
+    long workerStart = System.nanoTime();
     try {
         long replyState = job.optLong("reply_state", -1L);
         if (!wcaiCanSendReply(job.optString("talker", ""), replyState)) return;
         long queuedAt = job.optLong("queued_at", 0L);
         if (queuedAt != 0L && System.nanoTime() - queuedAt >= 60000000000L) {
-            wcaiTrace("事件排队超时");
+            wcaiLogReplyTiming(requestId, "plugin_queue", queuedAt, "queue_timeout");
             return;
         }
+        if (queuedAt != 0L) wcaiLogReplyTiming(requestId, "plugin_queue", queuedAt, "");
         String msgType = job.optString("msg_type", "text");
         // B1：插件只上报图片字符串字段（md5/url/key），由 App 下载 + 解密；
         // 仍不在消息链路下载图片（WA downloadImg 在 BeanShell 多线程下会阻塞/死锁）。
@@ -404,7 +409,9 @@ void wcaiWorker(JSONObject job) {
                 }
             }
         }
+        wcaiLogReplyTiming(requestId, "plugin_prepare", workerStart, "");
         wcaiDispatchToApp(
+            requestId,
             job.optString("talker", ""),
             job.optString("sender", ""),
             job.optString("sender_name", ""),
@@ -426,7 +433,7 @@ void wcaiWorker(JSONObject job) {
         );
         wcaiReplyCount++;
     } catch (Throwable t) {
-        log("WeChatAI worker 异常: " + t.getClass().getSimpleName());
+        wcaiLogReplyTiming(requestId, "plugin_worker", workerStart, t.getClass().getSimpleName());
     }
 }
 

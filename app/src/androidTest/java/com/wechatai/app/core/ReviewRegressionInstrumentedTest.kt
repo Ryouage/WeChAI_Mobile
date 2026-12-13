@@ -174,8 +174,15 @@ class ReviewRegressionInstrumentedTest {
 
     @Test
     fun coldTextEventEstablishesPresenceBeforeAnyHeartbeat() {
-        val event = """{"event_id":"cold","message":{"talker":"fixture","text":"hello"}}"""
-        assertEquals("reply", JSONObject(request("/v1/event", event).body).getString("action"))
+        val id = "req-12345678-aaaa-bbbb-cccc-1234567890ab"
+        val event = """{"request_id":"$id","event_id":"cold","message":{"talker":"fixture","text":"hello"}}"""
+        val response = JSONObject(request("/v1/event", event).body)
+        assertEquals("reply", response.getString("action"))
+        assertEquals(id, response.getString("request_id"))
+        val timing = container.logs().map { it.message }.filter { it.startsWith("reply_timing ") }
+        assertTrue(timing.any { it.contains("stage=app_total ") })
+        assertTrue(timing.any { it.contains("stage=model_total ") })
+        assertTrue(timing.all { it.contains("request_id=$id ") && !it.contains("hello") })
         val activity = container.pluginActivity.value
         assertEquals(PluginStatus.ONLINE, activity.presence(true, android.os.SystemClock.elapsedRealtime()).status)
         assertNull(activity.lastHeartbeatMs)

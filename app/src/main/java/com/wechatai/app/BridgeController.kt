@@ -13,6 +13,7 @@ import com.wechatai.app.core.config.BridgeConfig
 import com.wechatai.app.core.config.PluginTriggerConfig
 import com.wechatai.app.core.config.SettingsRedaction
 import com.wechatai.app.core.util.Json
+import com.wechatai.app.core.llm.ReplyTiming
 import com.wechatai.app.core.llm.RequestBudget
 import com.wechatai.app.core.model.ContactsBatch
 import com.wechatai.app.core.model.StoredContactsBatch
@@ -61,7 +62,7 @@ class BridgeController internal constructor(
             request.method == "GET" && request.path == "/v1/ping" -> json(200, ping())
             request.method == "GET" && request.path == "/v1/plugin/config" -> json(200, pluginConfig())
             BuildConfig.DEBUG && request.method == "GET" && request.path == "/v1/debug/logs" -> json(200, debugLogs(request.query))
-            request.method == "POST" && request.path == "/v1/event" -> handleEventBody(request.body)
+            request.method == "POST" && request.path == "/v1/event" -> handleEventBody(request)
             request.method == "POST" && request.path == "/v1/heartbeat" -> handleHeartbeat(request.body)
             request.method == "GET" && (request.path == "/" || request.path == "/health") -> {
                 HttpResponseData(200, statusPage(), "text/html; charset=utf-8")
@@ -126,21 +127,32 @@ class BridgeController internal constructor(
         return BridgeJson.pluginConfigResponse(merged)
     }
 
-    private fun handleEventBody(body: String): HttpResponseData {
-        val eventJson = Json.obj(body)
+    private fun handleEventBody(request: HttpRequest): HttpResponseData {
+        val eventJson = Json.obj(request.body)
             ?: return json(400, BridgeJson.errorResponse("bad_request", "invalid json"))
-        return json(200, handlePluginEvent(eventJson, fromBridge = true))
+        val timing = ReplyTiming(ReplyTiming.idFrom(eventJson.optString("request_id"))) { container.log("INFO", it) }
+        request.acceptedAtNanos?.let { timing.record("app_ingress", it) }
+        request.queuedAtNanos?.let { timing.record("app_executor_queue", it) }
+        val start = timing.start()
+        val result = handlePluginEvent(eventJson, fromBridge = true, timing)
+        val error = if (!result.optBoolean("ok")) result.optString("code", "unknown_error") else null
+        timing.record("app_total", start, error)
+        return json(200, result.put("request_id", timing.requestId))
     }
 
-    fun handlePluginEvent(eventJson: JSONObject): JSONObject = handlePluginEvent(eventJson, fromBridge = false)
+    fun handlePluginEvent(eventJson: JSONObject): JSONObject =
+        handlePluginEvent(eventJson, fromBridge = false, ReplyTiming())
 
-    private fun handlePluginEvent(eventJson: JSONObject, fromBridge: Boolean): JSONObject {
+    private fun handlePluginEvent(eventJson: JSONObject, fromBridge: Boolean, timing: ReplyTiming): JSONObject {
+        val contactStart = timing.start()
         return try {
             val event = BridgeJson.parseEvent(eventJson)
             // 鉴权和解析成功已能证明插件通信，暂停、静默或模型失败都不改变这一事实。
             if (fromBridge) container.markPluginCommunication()
             val talker = event.talker
+            val contactWait = timing.start()
             container.withContact(talker) {
+                timing.record("app_contact_lock", contactWait)
                 RequestBudget.checkCurrent()
                 val cfg = container.settings.current()
                 if (cfg.paused || !cfg.agent.autoReplyEnabled || !cfg.triggers.enabled) return@withContact skip("paused")
@@ -148,7 +160,7 @@ class BridgeController internal constructor(
                     return@withContact skip("group_disabled")
                 }
                 if (!cfg.provider.isConfigured()) {
-                    return@withContact BridgeJson.replyResponse(container.engine.handleEvent(event, cfg))
+                    return@withContact BridgeJson.replyResponse(container.engine.handleEvent(event, cfg, timing))
                 }
                 fun isActive(): Boolean {
                     val current = container.settings.current()
@@ -156,14 +168,16 @@ class BridgeController internal constructor(
                         (!event.isGroup || (current.agent.groupReplyEnabled && current.triggers.groupEnabled)) &&
                         current.provider == cfg.provider && container.db.meta("mute_" + talker) != "1"
                 }
-                val admission = EventGate.admit(
-                    event = event,
-                    muted = container.db.meta("mute_" + talker) == "1",
-                    isDuplicate = EventGate.isDuplicate(container.db, event),
-                    allowRate = { container.allowRate(talker, cfg.triggers.rateLimitPerMin) },
-                    resolveMedia = { container.resolveMedia(it, ::isActive) },
-                    resolveVoice = { if (isActive()) container.resolveVoice(it) else null },
-                )
+                val admission = timing.measure("app_admission") {
+                    EventGate.admit(
+                        event = event,
+                        muted = container.db.meta("mute_" + talker) == "1",
+                        isDuplicate = EventGate.isDuplicate(container.db, event),
+                        allowRate = { container.allowRate(talker, cfg.triggers.rateLimitPerMin) },
+                        resolveMedia = { container.resolveMedia(it, ::isActive) },
+                        resolveVoice = { if (isActive()) container.resolveVoice(it) else null },
+                    )
+                }
                 if (admission is EventGate.Admission.Skip) return@withContact skip(admission.reason)
                 val inbound = (admission as EventGate.Admission.Proceed).event
                 RequestBudget.checkCurrent()
@@ -172,26 +186,23 @@ class BridgeController internal constructor(
                 if (event.isGroup && (!latest.agent.groupReplyEnabled || !latest.triggers.groupEnabled)) {
                     return@withContact skip("group_disabled")
                 }
-                val start = System.currentTimeMillis()
-                container.log("INFO", "收到消息: type=${inbound.msgType} · ${inbound.text.length} 字")
                 if (!isActive()) return@withContact skip("paused")
-                val reply = container.engine.handleEvent(inbound, latest, ::isActive)
+                val start = timing.start()
+                val reply = container.engine.handleEvent(inbound, latest, timing, ::isActive)
+                val error = reply.code.takeIf { reply.action == "error" }
+                timing.record("app_engine", start, error)
                 if (reply.action == "reply" && !isActive()) return@withContact skip("paused")
-                val latency = System.currentTimeMillis() - start
+                val latency = (timing.start() - start) / 1_000_000
                 when (reply.action) {
                     "reply" -> {
                         container.updateState {
                             it.copy(lastEventAt = System.currentTimeMillis(), lastReplyAt = System.currentTimeMillis(), lastLatencyMs = latency)
                         }
-                        container.log("INFO", "回复完成: ${reply.parts.size} 段 · ${latency}ms")
                         container.scheduleConsolidation(talker, inbound.senderName)
                         BridgeJson.replyResponse(reply)
                     }
                     "skip" -> skip(reply.reason ?: "skipped")
-                    else -> {
-                        container.log("ERROR", "处理失败: ${reply.code ?: "unknown_error"}")
-                        BridgeJson.replyResponse(reply)
-                    }
+                    else -> BridgeJson.replyResponse(reply)
                 }
             }
         } catch (_: SocketTimeoutException) {
@@ -199,7 +210,7 @@ class BridgeController internal constructor(
         } catch (e: BridgeJson.BadRequest) {
             BridgeJson.errorResponse("bad_request", e.message ?: "bad request")
         } catch (e: Exception) {
-            container.log("ERROR", "桥接处理异常: ${e.javaClass.simpleName}")
+            timing.record("app_exception", contactStart, e.javaClass.simpleName)
             BridgeJson.errorResponse("internal_error", "处理事件失败")
         }
     }

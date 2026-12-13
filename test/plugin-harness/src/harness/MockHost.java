@@ -45,6 +45,7 @@ public class MockHost {
     public volatile boolean failVoiceAfterWrite = false;
     public volatile java.util.concurrent.CountDownLatch releaseEvent;
     public volatile java.util.function.Consumer<String> afterSendText;
+    public volatile int replyDelayMs = 0;
     public volatile String lastEventBody = "";
     public volatile String loginWxid = "wxid_self";
     public volatile String loginWxidAfterVoiceConversion;
@@ -221,7 +222,7 @@ public class MockHost {
             String text = "你好呀，这是测试回复";
             reply.put("text", text);
             reply.put("parts", new JSONArray().put(text));
-            reply.put("delay_ms", 0);
+            reply.put("delay_ms", replyDelayMs);
             resp.put("reply", reply);
             resp.put("engine", new JSONObject().put("provider", "mock").put("model", "mock").put("latency_ms", 1));
         }

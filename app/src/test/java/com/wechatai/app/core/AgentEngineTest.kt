@@ -21,6 +21,7 @@ import com.wechatai.app.core.media.VisionDescCache
 import com.wechatai.app.core.media.VisionDescResult
 import com.wechatai.app.core.media.VisionDescStore
 import com.wechatai.app.core.llm.HttpResponse
+import com.wechatai.app.core.llm.ReplyTiming
 import com.wechatai.app.core.memory.InMemoryAgentStore
 import com.wechatai.app.core.memory.KvRetention
 import com.wechatai.app.core.memory.MemoryPolicy
@@ -84,6 +85,27 @@ class AgentEngineTest {
         ),
         loginWxid = "wxid_me",
     )
+
+    @Test
+    fun tracedReplyPreservesIdAndMeasuresModelApartFromLocalWork() {
+        var now = 0L
+        val lines = mutableListOf<String>()
+        val timing = ReplyTiming(now = { now }, sink = lines::add)
+        val transport = ScriptedTransport()
+        transport.responder = ScriptedTransport.Responder { _, _ ->
+            now += 123_000_000
+            ScriptedTransport.openAiText("private-model-output")
+        }
+        val reply = AgentEngine(InMemoryAgentStore(), Clock { 1_700_000_100_000L }, transport)
+            .handleEvent(event("private-prompt"), settings(), timing)
+        assertEquals("reply", reply.action)
+        assertEquals(timing.requestId, reply.requestId)
+        assertTrue(lines.all { it.contains("request_id=${timing.requestId} ") && !it.contains("private-") })
+        assertTrue(lines.any { it.endsWith("stage=model_total duration_ms=123 round=1") })
+        for (stage in listOf("app_prepare", "app_prompt_bound", "app_persist_inbound", "app_persist_reply")) {
+            assertTrue(stage, lines.any { it.endsWith("stage=$stage duration_ms=0") })
+        }
+    }
 
     @Test
     fun committedReflectionCannotCarryContactAIntoContactB() {

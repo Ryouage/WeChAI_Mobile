@@ -23,6 +23,8 @@ data class HttpRequest(
     val headers: Map<String, String>,
     val body: String,
     val remoteAddress: String,
+    val acceptedAtNanos: Long? = null,
+    val queuedAtNanos: Long? = null,
 )
 
 data class HttpResponseData(
@@ -111,7 +113,7 @@ class LocalHttpServer(
                 finishResponse(active, socket, rejected)
                 return
             }
-            val request = head.copy(body = reader.readBody(length))
+            val request = head.copy(body = reader.readBody(length), acceptedAtNanos = acceptedAt)
             if (socket.isClosed) return
             val pool = when {
                 request.method == "POST" && request.path == "/v1/event" ->
@@ -124,13 +126,14 @@ class LocalHttpServer(
                 respond(active, socket, request)
                 return
             }
+            val queued = request.copy(queuedAtNanos = System.nanoTime())
             try {
                 pool.execute {
                     try {
                         if (!socket.isClosed) {
                             try {
                                 RequestBudget.limit(EVENT_TIMEOUT_MS, startedAt = acceptedAt) {
-                                    respond(active, socket, request)
+                                    respond(active, socket, queued)
                                 }
                             } catch (_: SocketTimeoutException) {
                                 respondError(socket, 408, "request_timeout")
