@@ -109,7 +109,14 @@ public class Harness {
         check("onLoad 自动同步配置", synced);
         boolean heartbeat = waitUntil(() -> host.logs.stream().anyMatch(l -> l.contains("心跳") || host.config.containsKey("wcai_last_sync_at")), 8000);
         check("onLoad 上报心跳/同步时间", heartbeat);
-        if (!realMode) checkContactSync(defaultFriends);
+        if (realMode) {
+            // The config timestamp precedes the heartbeat and directory upload on the same worker.
+            // Verify those requests separately before starting the first message latency check.
+            check("真实桥接首次心跳及通讯录同步成功",
+                    waitUntil(() -> host.getLong("wcai_contacts_synced_at", 0) > 0, 16000));
+        } else {
+            checkContactSync(defaultFriends);
+        }
 
         // 2. 私聊消息触发回复
         host.sent.clear();

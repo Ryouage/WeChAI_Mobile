@@ -173,7 +173,7 @@ private fun MemoryRow(m: MemoryItem, onDelete: () -> Unit) {
 }
 
 @Composable
-private fun ContactRow(contact: ContactListEntry, onClick: () -> Unit) {
+internal fun ContactRow(contact: ContactListEntry, onClick: () -> Unit) {
     SectionCard {
         Row(Modifier.fillMaxWidth().clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {

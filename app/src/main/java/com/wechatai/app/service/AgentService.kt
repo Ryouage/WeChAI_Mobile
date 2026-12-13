@@ -31,6 +31,10 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
+internal fun pluginNotificationText(status: PluginStatus, port: Int, repliesToday: () -> Int): String =
+    if (status == PluginStatus.STOPPED) status.label
+    else "桥接 :$port · 插件${status.label} · 今日回复 ${repliesToday()}"
+
 /** 前台服务：常驻后台保持引擎与桥接可用 */
 class AgentService : Service() {
 
@@ -136,10 +140,9 @@ class AgentService : Service() {
         handler.removeCallbacks(statusDeadline)
         val text = when {
             container.settings.current().paused -> "已暂停自动回复 · 点按打开控制台"
-            presence.status == PluginStatus.STOPPED -> presence.status.label
             else -> {
                 presence.nextChangeInMs?.let { handler.postDelayed(statusDeadline, it) }
-                "桥接 :${state.port} · 插件${presence.status.label} · 今日回复 " + container.db.repliesToday()
+                pluginNotificationText(presence.status, state.port, container.db::repliesToday)
             }
         }
         if (text == lastNotifyText) return

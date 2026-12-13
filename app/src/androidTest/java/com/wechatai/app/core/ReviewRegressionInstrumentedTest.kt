@@ -4,6 +4,13 @@ import android.content.ComponentName
 import android.content.ContextWrapper
 import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.runtime.key
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.wechatai.app.AppContainer
@@ -11,7 +18,10 @@ import com.wechatai.app.BridgeController
 import com.wechatai.app.core.agent.Consolidator
 import com.wechatai.app.core.bridge.HttpRequest
 import com.wechatai.app.core.bridge.HttpResponseData
+import com.wechatai.app.core.bridge.LocalHttpServer
 import com.wechatai.app.core.bridge.PluginStatus
+import com.wechatai.app.data.DbSchema
+import com.wechatai.app.data.WeChatAiDb
 import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.config.BridgeConfig
 import com.wechatai.app.core.config.PluginTriggerConfig
@@ -22,6 +32,11 @@ import com.wechatai.app.core.llm.HttpResponse
 import com.wechatai.app.core.llm.LlmTransport
 import com.wechatai.app.core.media.VisionDescResult
 import com.wechatai.app.core.memory.KvRetention
+import com.wechatai.app.core.memory.MemoryPolicy
+import com.wechatai.app.core.model.mergeContacts
+import com.wechatai.app.core.model.sortContacts
+import com.wechatai.app.ui.ContactRow
+import com.wechatai.app.ui.MainActivity
 import com.wechatai.app.core.model.DirectoryContact
 import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.core.model.StoredMessage
@@ -234,6 +249,126 @@ class ReviewRegressionInstrumentedTest {
     }
 
     @Test
+    fun sqliteHelperUpgradesBothLegacyVersionsWithoutLosingRows() {
+        for (version in 1..2) {
+            val isolated = FixtureContext(InstrumentationRegistry.getInstrumentation().targetContext)
+            try {
+                isolated.openOrCreateDatabase("wechatai.db", 0, null).use { db ->
+                    for (sql in DbSchema.CREATE_ALL) {
+                        if (sql == DbSchema.CONTACTS) continue
+                        db.execSQL(if (version == 1 && sql == DbSchema.MESSAGES_V2) DbSchema.MESSAGES_V1 else sql)
+                    }
+                    db.execSQL("INSERT INTO messages(talker,text) VALUES ('fixture','kept')")
+                    if (version == 2) db.execSQL("UPDATE messages SET msg_type='image', media_path='fixture.jpg'")
+                    db.execSQL("INSERT INTO kv(key,value) VALUES ('sentinel','kept')")
+                    db.version = version
+                }
+                WeChatAiDb(isolated).use { helper ->
+                    val db = helper.writableDatabase
+                    assertEquals(3, db.version)
+                    assertEquals("kept", helper.meta("sentinel"))
+                    assertTrue(helper.listContacts().isEmpty())
+                    db.rawQuery("SELECT text,msg_type,media_path FROM messages", null).use { row ->
+                        assertTrue(row.moveToFirst())
+                        assertEquals("kept", row.getString(0))
+                        assertEquals(if (version == 1) "text" else "image", row.getString(1))
+                        assertEquals(if (version == 1) null else "fixture.jpg", row.getString(2))
+                    }
+                }
+            } finally {
+                isolated.cleanUp()
+            }
+        }
+    }
+
+    @Test
+    fun heartbeatAndEmptySnapshotThroughRealServerRejectStaleFirstBatch() {
+        val server = LocalHttpServer(controller)
+        assertTrue(server.start(0))
+        try {
+            fun post(path: String, data: JSONObject, expected: Int, auth: String = token): JSONObject {
+                val url = java.net.URL("http://127.0.0.1:${server.boundPort}/v1/$path")
+                val conn = url.openConnection(java.net.Proxy.NO_PROXY) as java.net.HttpURLConnection
+                try {
+                    conn.connectTimeout = 5000
+                    conn.readTimeout = 10000
+                    conn.doOutput = true
+                    conn.requestMethod = "POST"
+                    conn.setRequestProperty("X-WCAI-Token", auth)
+                    conn.outputStream.use { it.write(data.toString().toByteArray()) }
+                    assertEquals(expected, conn.responseCode)
+                    val stream = if (expected == 200) conn.inputStream else conn.errorStream
+                    return JSONObject(stream.bufferedReader().use { it.readText() })
+                } finally {
+                    conn.disconnect()
+                }
+            }
+            val beat = JSONObject().put("login_wxid", "owner")
+            val initial = post("heartbeat", beat, 200).getLong("contacts_generation")
+            val batch = JSONObject().put("protocol", 1).put("login_wxid", "owner")
+                .put("offset", 0).put("complete", true).put("total", 1)
+                .put("contacts", JSONArray().put(JSONObject().put("wxid", "friend")))
+                .put("sync_generation", initial)
+            post("contacts", batch, 401, "bad-token")
+            assertTrue(container.db.listContacts().isEmpty())
+            container.resetAllData()
+            assertEquals("stale_generation", post("contacts", batch, 409).getString("error"))
+            assertTrue(container.db.listContacts().isEmpty())
+            batch.put("sync_generation", post("heartbeat", beat, 200).getLong("contacts_generation"))
+            val written = post("contacts", batch, 200)
+            assertEquals(1, written.getInt("total_stored"))
+            batch.put("sync_generation", written.getLong("generation")).put("contacts", JSONArray()).put("total", 0)
+            assertEquals(0, post("contacts", batch, 200).getInt("total_stored"))
+            assertTrue(container.db.listContacts().isEmpty())
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun compareFirstDrawForTwoThousandContacts() {
+        val friends = List(2000) { DirectoryContact("id$it", "好友 $it") }
+        container.setMemoryState("id0", MemoryPolicy.STATE_OFF)
+        val disabled = container.db.memoryDisabledContacts()
+        val rows = sortContacts(mergeContacts(emptyList(), friends, disabled))
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            // Warm up composition, then compare identical data and layout. No device-specific time threshold.
+            for ((round, legacy) in listOf(false, true, false).withIndex()) {
+                val drawn = CountDownLatch(1)
+                val lookups = AtomicInteger()
+                var start = 0L
+                var elapsed = 0L
+                scenario.onActivity { host ->
+                    start = System.nanoTime()
+                    host.setContent {
+                        key(round) {
+                            LazyColumn(Modifier.drawWithContent {
+                                drawContent()
+                                if (drawn.count != 0L) {
+                                    elapsed = System.nanoTime() - start
+                                    drawn.countDown()
+                                }
+                            }) {
+                                items(rows, key = { it.contactId }) { row ->
+                                    val item = if (legacy) {
+                                        lookups.incrementAndGet()
+                                        val raw = container.db.meta(MemoryPolicy.keyFor(row.contactId))
+                                        row.copy(memoryDisabled = MemoryPolicy.stateOf(raw) == MemoryPolicy.STATE_OFF)
+                                    } else row
+                                    ContactRow(item) {}
+                                }
+                            }
+                        }
+                    }
+                }
+                assertTrue(drawn.await(60, TimeUnit.SECONDS))
+                if (legacy) assertTrue(lookups.get() > 0) else assertEquals(0, lookups.get())
+                android.util.Log.i("DirectoryDraw", "round=$round legacy=$legacy queries=${lookups.get()} ns=$elapsed")
+            }
+        }
+    }
+
+    @Test
     fun directoryBatchesDoNotInvalidateFullEngineState() {
         val friends = directoryFixture()
         val initial = container.state.value
@@ -381,6 +516,11 @@ class ReviewRegressionInstrumentedTest {
 
     @Test
     fun parallelDuplicateOnlyCallsModelAndWritesOneIncomingMessage() {
+        // Only TCG runs opt in to a longer precondition. Keep the default and all
+        // concurrency deadlines unchanged, including the blocked model's deadline.
+        val software = InstrumentationRegistry.getArguments().getString("wcaiSoftwareEmulator") == "true"
+        val startupSeconds = if (software) 30L else 5L
+        val duplicateStarted = CountDownLatch(1)
         val started = CountDownLatch(1)
         val release = CountDownLatch(1)
         responder = {
@@ -390,10 +530,21 @@ class ReviewRegressionInstrumentedTest {
         }
         val work = Executors.newFixedThreadPool(2)
         try {
+            val begin = System.nanoTime()
             val first = work.submit<JSONObject> { controller.handlePluginEvent(imageEvent("  wxid_same ", "same")) }
-            assertTrue(started.await(5, TimeUnit.SECONDS))
-            val duplicate = work.submit<JSONObject> { controller.handlePluginEvent(imageEvent("wxid_same", "same")) }
+            if (!started.await(startupSeconds, TimeUnit.SECONDS)) {
+                error(if (first.isDone) "Unexpected first response: ${first.get()}" else "First request did not reach model")
+            }
+            val ready = System.nanoTime() - begin
+            val duplicate = work.submit<JSONObject> {
+                val event = imageEvent("wxid_same", "same")
+                duplicateStarted.countDown()
+                controller.handlePluginEvent(event)
+            }
+            assertTrue(duplicateStarted.await(5, TimeUnit.SECONDS))
+            assertFalse(first.isDone)
             release.countDown()
+            android.util.Log.i("DuplicateFixture", "software=$software first_model_ns=$ready")
             assertEquals("reply", first.get(5, TimeUnit.SECONDS).getString("action"))
             assertEquals("duplicate", duplicate.get(5, TimeUnit.SECONDS).getString("reason"))
             assertEquals(1, calls.get())

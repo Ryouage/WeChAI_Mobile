@@ -21,12 +21,22 @@ import kotlinx.coroutines.flow.flow
 @Composable
 internal fun PluginStatusRows(vm: MainViewModel, bridgeRunning: Boolean, label: String) {
     val activity by vm.container.pluginActivity.collectAsStateWithLifecycle()
+    PluginStatusRows(activity, bridgeRunning, label)
+}
+
+@Composable
+internal fun PluginStatusRows(
+    activity: PluginActivity,
+    bridgeRunning: Boolean,
+    label: String,
+    clock: () -> Long = SystemClock::elapsedRealtime,
+) {
     // 冷流只在页面可见时计时，每次回到前台立即重新计算。
-    val updates = remember(activity, bridgeRunning) {
-        activity.presenceUpdates(bridgeRunning, SystemClock::elapsedRealtime)
+    val updates = remember(activity, bridgeRunning, clock) {
+        activity.presenceUpdates(bridgeRunning, clock)
     }
     val presence by updates.collectAsStateWithLifecycle(
-        initialValue = activity.presence(bridgeRunning, SystemClock.elapsedRealtime()),
+        initialValue = activity.presence(bridgeRunning, clock()),
     )
     val color = when (presence.status) {
         PluginStatus.ONLINE -> WcaiGreen

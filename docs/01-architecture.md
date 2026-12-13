@@ -141,7 +141,7 @@ App Kotlin 源码入口以 `app/src/main/java/com/wechatai/app/` 为根。用户
 
 - `messages` 保存 L0 消息。v1→v2 增加 `msg_type`、`media_path` 和 `media_md5`，媒体字节仍在私有缓存。
 - `memories`、`summaries`、`persona`、`attitudes` 和 `evolutions` 分别保存长期记忆、摘要、人格、联系人态度及演化记录。
-- v2→v3 新增 `contacts` 保存好友通讯录。联系人界面合并通讯录与互动档案。
+- v2→v3 新增 `contacts` 保存好友通讯录。联系人界面合并通讯录与互动档案。`AppContainer.directorySync` 独立于引擎状态，每批提交后只刷新联系人列表和联系人计数。记忆关闭标记通过一次 `kv` 前缀查询批量读取，列表行直接显示标记。搜索时连续空白统一为单个空格，显示和排序保留原文。
 - `tool_audit` 保留工具审计。会话设置和缓存指针等用 `kv` 保存，生命周期见 [记忆与人格 §6](04-memory-persona.md#6-数据管理)。
 
 ## 7. 安全与隐私
