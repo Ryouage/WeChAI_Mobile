@@ -74,6 +74,7 @@ object MemoryRetrieval {
 
     fun dedupe(existing: List<MemoryItem>, incoming: MemoryItem): MemoryItem? {
         for (e in existing) {
+            if (e.contactId != incoming.contactId) continue
             if (similarity(e.text, incoming.text) >= 0.62) {
                 return e.copy(
                     importance = maxOf(e.importance, incoming.importance),

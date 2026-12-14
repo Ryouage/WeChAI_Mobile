@@ -160,7 +160,7 @@ class ConsolidatorTest {
         assertTrue(store.allMemories(10).any { it.text.contains("火锅") })
         val attitude = store.getAttitude("wxid_friend")
         assertNotNull(attitude)
-        assertTrue(attitude!!.affinity > 0.5)
+        assertEquals(0.20, attitude!!.affinity, 1e-9)
         assertTrue(attitude.narrative.isNotBlank())
     }
 
@@ -468,6 +468,28 @@ class ConsolidatorTest {
         assertTrue("L1 输入包含真实文本", body.contains("你看这张"))
         assertTrue("L1 输入不得包含媒体占位", !body.contains("[图片]"))
     }
+
+
+    @Test
+    fun specialRelationshipSurvivesConsolidationWithoutOverwritingOrdinaryScores() {
+        val store = InMemoryAgentStore()
+        val transport = smartTransport()
+        val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, transport)
+        val rules = settings().relationships.copy(owner = "me", contact = "friend", binding = "v1")
+        val cfg = settings().copy(relationships = rules)
+        val event = ChatEvent("event", talker = "friend", sender = "friend", loginWxid = "me",
+            text = "最近有点忙", createTime = 1_700_000_000_000L)
+        engine.handleEvent(event, cfg)
+        assertTrue(transport.requests.first().contains("特别重视的人"))
+        val report = engine.consolidator.consolidate("friend", "好友", cfg)
+        assertTrue(report.attitudeUpdated)
+        val base = requireNotNull(store.getAttitude("friend"))
+        assertEquals(0.15, base.affinity, 1e-9)
+        val active = rules.effective(base, "me")
+        assertEquals(1.0, active.affinity, 1e-9)
+        assertEquals(0.85, active.familiarity, 1e-9)
+        assertEquals(0.98, active.loyalty, 1e-9)
+        assertEquals(0.95, rules.copy(binding = "new").effective(base, "me").affinity, 1e-9)
+        assertFalse(engine.buildDebugPrompt(event.copy(loginWxid = "other"), cfg).contains("特别重视的人"))
+    }
 }
-
-

@@ -45,7 +45,7 @@ class SettingsRepository internal constructor(private val prefs: SharedPreferenc
     fun save(value: AppSettings) {
         val withToken = ensureToken(value)
         val previous = _settings.value
-        if (previous.paused != withToken.paused || previous.provider != withToken.provider ||
+        if (previous.relationships != withToken.relationships || previous.paused != withToken.paused || previous.provider != withToken.provider ||
             previous.tools.modeOf("memory_save") != withToken.tools.modeOf("memory_save") ||
             previous.agent.evolutionEnabled != withToken.agent.evolutionEnabled
         ) memoryWorkRevision++

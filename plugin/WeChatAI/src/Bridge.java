@@ -211,17 +211,51 @@ void wcaiContactsFailed(long now, String failure) {
     wcaiContactsBackoffStep = Math.min(wcaiContactsBackoffStep + 1, delays.length - 1);
 }
 
+// 沿用 worker 空闲检查，不唤醒 App，不启动新线程。
+void wcaiPollManualContacts() {
+    if (wcaiWorkerStop || !"127.0.0.1".equals(wcaiBridgeHost)) return;
+    String login = wcaiSafeLoginWxid();
+    if (login == null || login.trim().length() == 0) return;
+    JSONObject poll = new JSONObject();
+    poll.put("login_wxid", login);
+    poll.put("enabled", wcaiContactsSyncEnabled && wcaiRepliesEnabled());
+    String result = wcaiHttpRequest("POST", "/v1/contacts/request", poll.toString(), 1000);
+    if (result == null) return;
+    JSONObject reply = new JSONObject(result);
+    String id = reply.optString("manual_id", "");
+    Object generation = reply.opt("contacts_generation");
+    if (!reply.optBoolean("ok", false) || id.length() == 0 || !(generation instanceof Integer || generation instanceof Long)) return;
+    try {
+        if (!login.equals(wcaiSafeLoginWxid())) return;
+        wcaiUploadContacts(System.currentTimeMillis(), generation, id, login);
+    } finally {
+        // 最后一批提交已完成时 App 会忽略同一请求的失败通知。
+        if (!id.equals(wcaiCompletedManualId)) {
+            poll.put("failed_id", id);
+            wcaiHttpRequest("POST", "/v1/contacts/request", poll.toString(), 1000);
+        }
+    }
+}
+
+String wcaiCompletedManualId = "";
+
 void wcaiSyncContactsAt(long now, Object initialGeneration) {
+    wcaiUploadContacts(now, initialGeneration, "", "");
+}
+
+void wcaiUploadContacts(long now, Object initialGeneration, String manualId, String expectedOwner) {
+    boolean manual = manualId.length() > 0;
     if (!wcaiContactsSyncEnabled || !wcaiRepliesEnabled() || !"127.0.0.1".equals(wcaiBridgeHost)) return;
     String owner = wcaiSafeLoginWxid();
     if (owner == null || owner.trim().length() == 0) return;
+    if (manual && !owner.equals(expectedOwner)) return;
     if (!owner.equals(wcaiContactsAttemptOwner)) {
         wcaiResetContactsBackoff();
         wcaiContactsAttemptOwner = owner;
         wcaiContactsSyncedOwner = "";
     }
-    if (now < wcaiContactsBackoffUntil) return;
-    if (owner.equals(wcaiContactsSyncedOwner) && now >= wcaiContactsSyncedAt
+    if (!manual && now < wcaiContactsBackoffUntil) return;
+    if (!manual && owner.equals(wcaiContactsSyncedOwner) && now >= wcaiContactsSyncedAt
         && now - wcaiContactsSyncedAt < 86400000L) return;
 
     long start = System.nanoTime();
@@ -274,6 +308,7 @@ void wcaiSyncContactsAt(long now, Object initialGeneration) {
             body.put("offset", offset);
             body.put("total", total);
             body.put("contacts", rows);
+            if (manual) body.put("manual_id", manualId);
             if (generation != null) body.put("sync_generation", generation);
             if (!owner.equals(wcaiSafeLoginWxid())) {
                 failure = "account_changed";
@@ -307,6 +342,7 @@ void wcaiSyncContactsAt(long now, Object initialGeneration) {
             }
             succeeded++;
         }
+        if (manual) wcaiCompletedManualId = manualId;
         putLong("wcai_contacts_synced_at", now);
         wcaiContactsSyncedAt = now;
         wcaiContactsSyncedOwner = owner;

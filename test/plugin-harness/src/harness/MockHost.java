@@ -229,6 +229,8 @@ public class MockHost {
         respond(ex, 200, resp);
     }
 
+    volatile String manualId = "";
+
     private void handleHeartbeat(HttpExchange ex) throws IOException {
         readBody(ex);
         respond(ex, 200, new JSONObject().put("ok", true).put("contacts_generation", 3_000_000_000L).put("server_time", System.currentTimeMillis()));
@@ -236,6 +238,11 @@ public class MockHost {
 
     private void handleContacts(HttpExchange ex) throws IOException {
         JSONObject body = new JSONObject(readBody(ex));
+        if (ex.getRequestURI().getPath().equals("/v1/contacts/request")) {
+            respond(ex, 200, new JSONObject().put("ok", true).put("manual_id", manualId)
+                    .put("contacts_generation", 3_000_000_000L));
+            return;
+        }
         contactsPosts.add(body);
         if (loginWxidAfterContactsPost != null) loginWxid = loginWxidAfterContactsPost;
         int offset = body.getInt("offset");

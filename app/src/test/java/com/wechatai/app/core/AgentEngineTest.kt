@@ -321,7 +321,7 @@ class AgentEngineTest {
         assertTrue(request.contains(resultMarker))
         val result = request.substringAfter(resultMarker)
         assertTrue(result.contains("group fact"))
-        assertTrue(result.contains("shared fact"))
+        assertFalse(result.contains("shared fact"))
         assertFalse(result.contains("sender private fact"))
         assertFalse(result.contains("other private fact"))
         assertFalse(result.contains("legacy unowned note"))

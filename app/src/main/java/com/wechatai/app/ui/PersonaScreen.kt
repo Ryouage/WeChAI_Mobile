@@ -208,6 +208,9 @@ fun PersonaScreen(vm: MainViewModel) {
             }
         }
         item {
+            RelationshipCard(vm, settings.relationships)
+        }
+        item {
             SectionCard("演化设置") {
                 SwitchRow(
                     title = "允许人格与关系自主演化",

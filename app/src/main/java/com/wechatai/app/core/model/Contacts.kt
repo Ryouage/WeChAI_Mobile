@@ -7,6 +7,7 @@ data class DirectoryContact(
     val wxid: String,
     val nickname: String = "",
     val remark: String = "",
+    val ownerWxid: String = "",
 ) {
     val displayName: String get() = remark.ifBlank { nickname }.ifBlank { wxid }
 }
@@ -17,11 +18,17 @@ data class ContactsBatch(
     val offset: Int,
     val contacts: List<DirectoryContact>,
     val syncGeneration: Long? = null,
+    val manualId: String? = null,
+    val total: Int = offset + contacts.size,
 ) {
     val startsSnapshot: Boolean get() = complete && offset == 0
 }
 
 internal data class StoredContactsBatch(val totalStored: Int, val generation: Long)
+
+enum class ContactKind(val title: String) {
+    FRIEND("微信好友"), NON_FRIEND("非好友"), GROUP("群聊")
+}
 
 data class ContactListEntry(
     val contactId: String,
@@ -31,6 +38,17 @@ data class ContactListEntry(
     val memoryDisabled: Boolean = false,
 ) {
     val fromDirectory: Boolean get() = attitude == null
+    val kind: ContactKind get() = when {
+        contactId.endsWith("@chatroom") -> ContactKind.GROUP
+        directory != null -> ContactKind.FRIEND
+        else -> ContactKind.NON_FRIEND
+    }
+
+    // 清除联系人后，私聊可先于下一轮通讯录同步重建档案。
+    fun canBindRelationship(login: String): Boolean {
+        if (login.isBlank() || contactId.isBlank() || contactId == login || contactId.endsWith("@chatroom")) return false
+        return (directory?.ownerWxid ?: attitude?.lastPrivateOwner) == login
+    }
 }
 
 fun contactDisplayName(wxid: String, attitude: ContactAttitude?, directory: DirectoryContact?): String =

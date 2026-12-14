@@ -63,6 +63,12 @@ class BridgeController internal constructor(
             request.method == "GET" && request.path == "/v1/plugin/config" -> json(200, pluginConfig())
             BuildConfig.DEBUG && request.method == "GET" && request.path == "/v1/debug/logs" -> json(200, debugLogs(request.query))
             request.method == "POST" && request.path == "/v1/event" -> handleEventBody(request)
+            request.method == "POST" && request.path == "/v1/contacts/request" -> {
+                val body = Json.obj(request.body)
+                    ?: return json(400, BridgeJson.errorResponse("bad_request", "invalid sync request"))
+                json(200, container.pollContactSync(body.optString("login_wxid"), body.optBoolean("enabled"),
+                    body.optString("failed_id")))
+            }
             request.method == "POST" && request.path == "/v1/heartbeat" -> handleHeartbeat(request.body)
             request.method == "GET" && (request.path == "/" || request.path == "/health") -> {
                 HttpResponseData(200, statusPage(), "text/html; charset=utf-8")
@@ -198,7 +204,7 @@ class BridgeController internal constructor(
                         container.updateState {
                             it.copy(lastEventAt = System.currentTimeMillis(), lastReplyAt = System.currentTimeMillis(), lastLatencyMs = latency)
                         }
-                        container.scheduleConsolidation(talker, inbound.senderName)
+                        container.scheduleConsolidation(talker, if (inbound.isGroup) inbound.groupName.orEmpty() else inbound.senderName)
                         BridgeJson.replyResponse(reply)
                     }
                     "skip" -> skip(reply.reason ?: "skipped")
@@ -264,9 +270,12 @@ class BridgeController internal constructor(
         val settingsState = debugSettings.state()
         val persona = container.db.getPersona()
         val attitudes = org.json.JSONArray()
-        container.db.listAttitudes().forEach { a ->
+        val rules = container.settings.current().relationships
+        val owner = container.db.meta("plugin_login_wxid")
+        container.db.listAttitudes().forEach { base ->
+            val a = rules.effective(base, owner)
             attitudes.put(JSONObject().put("contact_id", a.contactId).put("display_name", a.displayName)
-                .put("affinity", a.affinity).put("trust", a.trust)
+                .put("loyalty", a.loyalty).put("affinity", a.affinity).put("trust", a.trust)
                 .put("familiarity", a.familiarity).put("patience", a.patience)
                 .put("stance", a.stance).put("narrative", a.narrative)
                 .put("interaction_count", a.interactionCount))

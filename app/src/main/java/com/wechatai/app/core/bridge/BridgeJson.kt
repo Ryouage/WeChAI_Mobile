@@ -100,7 +100,7 @@ object BridgeJson {
             talker = talker,
             sender = message.optString("sender", talker),
             senderName = message.optString("sender_name", ""),
-            isGroup = message.optBoolean("is_group", talker.endsWith("@chatroom")),
+            isGroup = talker.endsWith("@chatroom") || message.optBoolean("is_group", false),
             isAtMe = message.optBoolean("is_at_me", false),
             text = text,
             createTime = normalizeTimestampMs(message.optLong("create_time", 0L)),

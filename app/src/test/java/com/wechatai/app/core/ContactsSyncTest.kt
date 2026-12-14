@@ -389,6 +389,57 @@ class ContactsSyncTest {
         assertTrue(store.listContacts().isEmpty())
     }
 
+    @Test
+    fun manualRefreshClaimsOnceAndCommitsOnlyTheLastBatch() {
+        startSnapshot("old")
+        val id = requireNotNull(contactsSync.request("owner"))
+        assertEquals(null, contactsSync.request("owner"))
+        val claim = contactsSync.poll("owner", true)
+        assertEquals(id, claim.getString("manual_id"))
+        assertFalse(contactsSync.poll("owner", true).has("manual_id"))
+        fun part(offset: Int, name: String) = body(JSONObject().put("wxid", name))
+            .put("manual_id", id).put("offset", offset).put("total", 2)
+            .put("sync_generation", claim.getLong("contacts_generation"))
+        assertEquals(200, route.handle(request(part(0, "a").toString())).code)
+        assertEquals(listOf("old"), store.listContacts().map { it.wxid })
+        assertTrue(contactsSync.manualStatus.value.busy)
+        assertEquals(409, route.handle(request(part(1, "b").put("login_wxid", "other").toString())).code)
+        assertEquals(200, route.handle(request(part(1, "b").toString())).code)
+        assertEquals(listOf("a", "b"), store.listContacts().map { it.wxid })
+        assertFalse(contactsSync.manualStatus.value.busy)
+        assertEquals(409, route.handle(request(part(0, "a").toString())).code)
+    }
+
+    @Test
+    fun manualFailureOrClearRejectsDelayedWrites() {
+        startSnapshot("old")
+        val id = requireNotNull(contactsSync.request("owner"))
+        contactsSync.poll("owner", true)
+        val first = batch(DirectoryContact("a"), complete = true).copy(
+            manualId = id, syncGeneration = contactsSync.generation, total = 2)
+        assertTrue(contactsSync.storeBatch(first) != null)
+        contactsSync.fail(id, "timeout")
+        assertEquals(null, contactsSync.storeBatch(first.copy(offset = 1)))
+        assertEquals(listOf("old"), store.listContacts().map { it.wxid })
+        val next = requireNotNull(contactsSync.request("owner"))
+        contactsSync.poll("owner", true)
+        contactsSync.fail(id, "stale")
+        assertTrue(contactsSync.manualStatus.value.busy)
+        contactsSync.clearContactData("old")
+        assertEquals(null, contactsSync.storeBatch(first.copy(manualId = next, total = 1)))
+        assertTrue(store.listContacts().isEmpty())
+    }
+
+    @Test
+    fun manualRefreshRejectsAccountSwitchAndDisabledPlugin() {
+        assertEquals(null, contactsSync.request(""))
+        for ((login, enabled) in listOf("other" to true, "owner" to false)) {
+            requireNotNull(contactsSync.request("owner"))
+            assertFalse(contactsSync.poll(login, enabled).has("manual_id"))
+            assertFalse(contactsSync.manualStatus.value.busy)
+        }
+    }
+
     private fun startSnapshot(vararg ids: String): Long {
         val rows = ids.map { JSONObject().put("wxid", it) }.toTypedArray()
         val reply = bridge.handle(request(body(*rows).put("total", ids.size + 1).toString()))

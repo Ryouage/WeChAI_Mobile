@@ -1,5 +1,6 @@
 package com.wechatai.app.core.persona
 
+import com.wechatai.app.core.config.RelationScores
 import com.wechatai.app.core.model.AttitudeDelta
 import com.wechatai.app.core.model.ContactAttitude
 import com.wechatai.app.core.model.PersonaEvolution
@@ -49,14 +50,15 @@ object PersonaEngine {
         if (evidence < MIN_ATTITUDE_EVIDENCE) return current
         val m = MAX_ATTITUDE_DELTA * rate.coerceIn(0.0, 2.0)
         val interactions = current.interactionCount + 1
-        val famTarget = familiarityTarget(interactions)
+        val famTarget = maxOf(current.familiarity, familiarityTarget(interactions))
         val familiarity = (current.familiarity + (famTarget - current.familiarity) * 0.35)
-            .coerceIn(0.02, 0.98)
+            .coerceIn(0.0, 1.0)
         return current.copy(
-            affinity = (current.affinity + delta.affinity.coerceIn(-m, m)).coerceIn(0.02, 0.98),
-            trust = (current.trust + delta.trust.coerceIn(-m, m)).coerceIn(0.02, 0.98),
+            loyalty = (current.loyalty + delta.loyalty.coerceIn(-m, m)).coerceIn(0.0, 1.0),
+            affinity = (current.affinity + delta.affinity.coerceIn(-m, m)).coerceIn(0.0, 1.0),
+            trust = (current.trust + delta.trust.coerceIn(-m, m)).coerceIn(0.0, 1.0),
             familiarity = familiarity,
-            patience = (current.patience + delta.patience.coerceIn(-m, m)).coerceIn(0.02, 0.98),
+            patience = (current.patience + delta.patience.coerceIn(-m, m)).coerceIn(0.0, 1.0),
             stance = delta.stance.trim().take(60).ifBlank { current.stance },
             narrative = delta.narrative.trim().take(800).ifBlank { current.narrative },
             interactionCount = interactions,
@@ -66,8 +68,8 @@ object PersonaEngine {
 
     fun familiarityTarget(interactions: Int): Double = (0.2 + 0.03 * interactions.coerceAtMost(25)).coerceIn(0.2, 0.95)
 
-    fun initialAttitude(contactId: String, displayName: String, now: Long): ContactAttitude =
-        ContactAttitude(contactId = contactId, displayName = displayName, updatedAt = now)
+    fun initialAttitude(contactId: String, displayName: String, now: Long, scores: RelationScores = RelationScores()): ContactAttitude =
+        scores.applyTo(ContactAttitude(contactId = contactId, displayName = displayName, updatedAt = now))
 
     /** 把模型返回的 JSON 解析为有界增量对象；无法解析时返回 null */
     fun parseEvolution(obj: org.json.JSONObject): PersonaEvolution? {
@@ -84,6 +86,7 @@ object PersonaEngine {
     fun parseAttitudeDelta(obj: org.json.JSONObject): AttitudeDelta? {
         return try {
             AttitudeDelta(
+                loyalty = Json.clampDouble(obj.optDouble("loyalty_delta", 0.0), -1.0, 1.0),
                 affinity = Json.clampDouble(obj.optDouble("affinity_delta", 0.0), -1.0, 1.0),
                 trust = Json.clampDouble(obj.optDouble("trust_delta", 0.0), -1.0, 1.0),
                 patience = Json.clampDouble(obj.optDouble("patience_delta", 0.0), -1.0, 1.0),

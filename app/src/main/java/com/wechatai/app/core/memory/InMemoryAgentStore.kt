@@ -72,7 +72,7 @@ class InMemoryAgentStore : AgentStore {
 
     override fun memoriesFor(contactId: String?, limit: Int): List<MemoryItem> = synchronized(memories) {
         memories.filter {
-            contactId == null || it.contactId == contactId || (it.contactId == null && it.source != "note")
+            contactId == null || it.contactId == contactId
         }
             .sortedByDescending { it.createdAt }
             .take(limit)

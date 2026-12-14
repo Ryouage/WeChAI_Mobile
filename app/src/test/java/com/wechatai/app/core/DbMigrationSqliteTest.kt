@@ -139,7 +139,7 @@ class DbMigrationSqliteTest {
     }
 
     @Test
-    fun sharedAndContactMemoryQueriesExcludeLegacyNotesButKeepOtherSharedRows() {
+    fun sharedAndContactMemoryQueriesAreDisjoint() {
         openMemoryDb().use { conn ->
             exec(conn, "CREATE TABLE memories (_id INTEGER PRIMARY KEY, contact_id TEXT, source TEXT, text TEXT, created_at INTEGER)")
             exec(conn, "INSERT INTO memories VALUES (1,'wxid_a','note','a-note',50)," +
@@ -151,11 +151,11 @@ class DbMigrationSqliteTest {
                     assertEquals(listOf("shared-fact", "null-source"), buildList { while (r.next()) add(r.getString(1)) })
                 }
             }
-            // 与 WeChatAiDb.memoriesFor(contactId) 同口径：本会话 + 非 note 的共享行；legacy note 不返回
-            conn.prepareStatement("SELECT text FROM memories WHERE contact_id=? OR (contact_id IS NULL AND source IS NOT 'note') ORDER BY created_at DESC").use {
+            // 与 WeChatAiDb.memoriesFor(contactId) 同口径：只返回本会话的记忆
+            conn.prepareStatement("SELECT text FROM memories WHERE contact_id=? ORDER BY created_at DESC").use {
                 it.setString(1, "wxid_a")
                 it.executeQuery().use { r ->
-                    assertEquals(listOf("a-note", "shared-fact", "null-source"), buildList { while (r.next()) add(r.getString(1)) })
+                    assertEquals(listOf("a-note"), buildList { while (r.next()) add(r.getString(1)) })
                 }
             }
         }
@@ -273,7 +273,7 @@ class DbMigrationSqliteTest {
     }
 
     @Test
-    fun freshV3DatabaseMatchesMigratedSchema() {
+    fun freshV4DatabaseMatchesMigratedSchema() {
         // 新建库与迁移库使用同一份通讯录建表 SQL。
         val fresh = openMemoryDb()
         val migrated = openMemoryDb()
@@ -281,8 +281,18 @@ class DbMigrationSqliteTest {
             for (sql in DbSchema.CREATE_ALL) exec(fresh, sql)
             exec(fresh, "PRAGMA user_version = " + DbMigrations.VERSION)
             createV1Database(migrated)
-            for (sql in DbMigrations.sqlFor(1, 3)) exec(migrated, sql)
-            exec(migrated, "PRAGMA user_version = 3")
+            exec(migrated, DbSchema.ATTITUDES_V3)
+            exec(migrated, "INSERT INTO attitudes(contact_id,affinity) VALUES ('old',0.73)")
+            for (sql in DbMigrations.sqlFor(1, 4)) exec(migrated, sql)
+            exec(migrated, "PRAGMA user_version = 4")
+            assertEquals(tableColumns(fresh, "attitudes"), tableColumns(migrated, "attitudes"))
+            assertTrue(DbMigrations.sqlFor(3, 4, tableColumns(migrated, "attitudes").toSet()).isEmpty())
+            migrated.createStatement().executeQuery("SELECT affinity, loyalty, special_state FROM attitudes").use { rows ->
+                assertTrue(rows.next())
+                assertEquals(0.73, rows.getDouble(1), 0.001)
+                assertEquals(0.0, rows.getDouble(2), 0.001)
+                assertEquals("", rows.getString(3))
+            }
 
             assertEquals("messages 列完全一致", tableColumns(fresh, "messages"), tableColumns(migrated, "messages"))
             assertEquals("kv 列一致", tableColumns(fresh, "kv"), tableColumns(migrated, "kv"))

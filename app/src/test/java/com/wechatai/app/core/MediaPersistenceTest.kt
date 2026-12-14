@@ -165,7 +165,7 @@ class MediaPersistenceTest {
 
     @Test
     fun migrationSqlContractIsAdditiveOnly() {
-        assertEquals(3, DbMigrations.VERSION)
+        assertEquals(4, DbMigrations.VERSION)
         val sql = DbMigrations.sqlFor(1, 2)
         assertEquals("v1->v2 需要 3 条 ALTER", 3, sql.size)
         assertTrue(sql.all { it.startsWith("ALTER TABLE messages ADD COLUMN") })

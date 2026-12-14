@@ -39,7 +39,9 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         // v1 → v2 仅用 ALTER TABLE ADD COLUMN 增加 messages 媒体列，旧数据的 msg_type 默认为 'text'，media_* 为 NULL。
         // v2 → v3 仅用 CREATE TABLE 新增 contacts 表。两步均不重建表、不丢旧数据，SQL 清单在 DbMigrations 中。
-        for (sql in DbMigrations.sqlFor(oldVersion, newVersion)) {
+        // 降级到 v3 后再升级时，v4 的列可能仍然存在。
+        val columns = db.rawQuery("SELECT * FROM attitudes LIMIT 0", null).use { it.columnNames.toSet() }
+        for (sql in DbMigrations.sqlFor(oldVersion, newVersion, columns)) {
             db.execSQL(sql)
         }
     }
@@ -195,7 +197,7 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
             sql = "SELECT * FROM memories ORDER BY created_at DESC LIMIT ?"
             args = arrayOf(limit.toString())
         } else {
-            sql = "SELECT * FROM memories WHERE contact_id=? OR (contact_id IS NULL AND source IS NOT 'note') ORDER BY created_at DESC LIMIT ?"
+            sql = "SELECT * FROM memories WHERE contact_id=? ORDER BY created_at DESC LIMIT ?"
             args = arrayOf(contactId, limit.toString())
         }
         readableDatabase.rawQuery(sql, args).use { c -> while (c.moveToNext()) out.add(readMemory(c)) }
@@ -438,6 +440,8 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
 
     // ---------- L3 态度 ----------
 
+    override fun <T> withAttitudes(block: () -> T): T = inTransaction { block() }
+
     override fun getAttitude(contactId: String): ContactAttitude? {
         readableDatabase.rawQuery("SELECT * FROM attitudes WHERE contact_id=?", arrayOf(contactId)).use { c ->
             if (!c.moveToFirst()) return null
@@ -448,6 +452,9 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
                 trust = c.getDouble(c.getColumnIndexOrThrow("trust")),
                 familiarity = c.getDouble(c.getColumnIndexOrThrow("familiarity")),
                 patience = c.getDouble(c.getColumnIndexOrThrow("patience")),
+                loyalty = c.getDouble(c.getColumnIndexOrThrow("loyalty")),
+                specialState = c.getString(c.getColumnIndexOrThrow("special_state")),
+                lastPrivateOwner = c.getString(c.getColumnIndexOrThrow("last_private_owner")),
                 stance = c.getString(c.getColumnIndexOrThrow("stance")) ?: "",
                 narrative = c.getString(c.getColumnIndexOrThrow("narrative")) ?: "",
                 interactionCount = c.getInt(c.getColumnIndexOrThrow("interaction_count")),
@@ -464,6 +471,9 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
             put("trust", a.trust)
             put("familiarity", a.familiarity)
             put("patience", a.patience)
+            put("loyalty", a.loyalty)
+            put("special_state", a.specialState)
+            put("last_private_owner", a.lastPrivateOwner)
             put("stance", a.stance)
             put("narrative", a.narrative)
             put("interaction_count", a.interactionCount)
@@ -486,6 +496,9 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
                         trust = c.getDouble(c.getColumnIndexOrThrow("trust")),
                         familiarity = c.getDouble(c.getColumnIndexOrThrow("familiarity")),
                         patience = c.getDouble(c.getColumnIndexOrThrow("patience")),
+                        loyalty = c.getDouble(c.getColumnIndexOrThrow("loyalty")),
+                        specialState = c.getString(c.getColumnIndexOrThrow("special_state")),
+                        lastPrivateOwner = c.getString(c.getColumnIndexOrThrow("last_private_owner")),
                         stance = c.getString(c.getColumnIndexOrThrow("stance")) ?: "",
                         narrative = c.getString(c.getColumnIndexOrThrow("narrative")) ?: "",
                         interactionCount = c.getInt(c.getColumnIndexOrThrow("interaction_count")),
@@ -497,9 +510,11 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
         return out
     }
 
-    override fun listContacts(): List<DirectoryContact> =
-        readableDatabase.rawQuery("SELECT wxid, nickname, remark FROM contacts ORDER BY wxid", null).use { c ->
-            buildList { while (c.moveToNext()) add(DirectoryContact(c.getString(0), c.getString(1), c.getString(2))) }
+    override fun listContacts(): List<DirectoryContact> = readContacts(includeOwner = false)
+
+    fun readContacts(includeOwner: Boolean): List<DirectoryContact> =
+        readableDatabase.rawQuery("SELECT wxid, nickname, remark, owner_wxid FROM contacts ORDER BY wxid", null).use { c ->
+            buildList { while (c.moveToNext()) add(DirectoryContact(c.getString(0), c.getString(1), c.getString(2), if (includeOwner) c.getString(3) else "")) }
         }
 
     override fun upsertContacts(batch: ContactsBatch, syncedAt: Long): Int = inTransaction { db ->

@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wechatai.app.core.memory.MemoryPolicy
+import com.wechatai.app.core.model.ContactKind
 import com.wechatai.app.core.model.ContactListEntry
 import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.core.model.contactDisplayName
@@ -58,6 +59,7 @@ fun MemoryScreen(vm: MainViewModel, onOpenContact: (String) -> Unit) {
     var view by rememberSaveable { mutableStateOf("memories") }
     var filter by remember { mutableStateOf("all") }
     var query by remember { mutableStateOf("") }
+    var category by rememberSaveable { mutableStateOf<ContactKind?>(null) }
     var contactQuery by rememberSaveable { mutableStateOf("") }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -129,6 +131,22 @@ fun MemoryScreen(vm: MainViewModel, onOpenContact: (String) -> Unit) {
                 }
             }
             "contacts" -> {
+                val sync by vm.container.manualSyncStatus.collectAsStateWithLifecycle()
+                val engine by vm.engineState.collectAsStateWithLifecycle()
+                val lastOwner by vm.directoryOwner.collectAsStateWithLifecycle()
+                val login = engine.pluginLoginWxid.ifBlank { lastOwner }
+                val hint = when {
+                    !engine.bridgeRunning -> "请先启动后台服务"
+                    login.isBlank() -> "等待微信插件上报登录账号"
+                    engine.pluginVer.matches(Regex("""1\.([0-3]\.\d+|4\.[0-8])""")) -> "请先更新微信插件至 1.4.9 或更高版本"
+                    else -> null
+                }
+                SecondaryButton(if (sync.busy) "同步中…" else "从当前通讯录同步", {
+                    vm.container.requestContactSync(login)
+                }, Modifier.fillMaxWidth().padding(horizontal = 16.dp), enabled = !sync.busy && hint == null)
+                val status = hint ?: sync.message
+                if (status.isNotEmpty()) Text(status, Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = WcaiMuted)
                 AppTextField(
                     label = "搜索联系人",
                     value = contactQuery,
@@ -136,8 +154,19 @@ fun MemoryScreen(vm: MainViewModel, onOpenContact: (String) -> Unit) {
                     modifier = Modifier.padding(horizontal = 16.dp),
                     placeholder = "输入备注或昵称",
                 )
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    (listOf(null) + ContactKind.values()).forEach { kind ->
+                        FilterChip(selected = category == kind, onClick = { category = kind },
+                            label = { Text(kind?.title ?: "全部") },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = WcaiAccent,
+                                selectedLabelColor = WcaiOnAccent))
+                    }
+                }
                 val sorted = remember(contacts) { sortContacts(contacts) }
-                val matches = remember(sorted, contactQuery) { filterContacts(sorted, contactQuery) }
+                val matches = remember(sorted, contactQuery, category) {
+                    filterContacts(sorted.filter { category == null || it.kind == category }, contactQuery)
+                }
                 when {
                     contacts.isEmpty() -> EmptyHint("暂无联系人。同步通讯录或生成联系人档案后会显示在这里。")
                     matches.isEmpty() -> EmptyHint("没有匹配的联系人")
@@ -178,12 +207,10 @@ internal fun ContactRow(contact: ContactListEntry, onClick: () -> Unit) {
         Row(Modifier.fillMaxWidth().clickable(onClick = onClick), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(contact.displayName, style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
-                if (contact.fromDirectory) {
-                    Text("通讯录", style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = WcaiMuted)
-                }
-                contact.attitude?.let { a ->
+                Text(contact.kind.title, style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = WcaiMuted)
+                contact.attitude?.takeUnless { contact.kind == ContactKind.GROUP }?.let { a ->
                     Text(
-                        "亲近 " + pct(a.affinity) + " · 信任 " + pct(a.trust) + " · 熟悉 " + pct(a.familiarity),
+                        "亲近 " + pct(a.affinity) + " · 信任 " + pct(a.trust) + " · 熟悉 " + pct(a.familiarity) + " · 忠诚 " + pct(a.loyalty),
                         style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                         color = WcaiMuted,
                     )
@@ -206,6 +233,7 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
     androidx.compose.runtime.LaunchedEffect(talker) { vm.loadContactDetail(talker) }
     val detail by vm.contactDetail.collectAsStateWithLifecycle()
     val contacts by vm.contacts.collectAsStateWithLifecycle()
+    val isGroup = talker.endsWith("@chatroom")
     val d = detail
     if (d == null || d.talker != talker) {
         EmptyHint("加载中…")
@@ -213,13 +241,18 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
     }
     LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
-            SectionCard("关系状态") {
+            SectionCard(if (isGroup) "群聊信息" else "个人关系") {
                 val displayName = contacts.firstOrNull { it.contactId == talker }?.displayName
                     ?: contactDisplayName(talker, d.attitude, null)
-                KeyValueRow("联系人", displayName)
+                KeyValueRow(if (isGroup) "群聊" else "联系人", displayName)
                 KeyValueRow("wxid", talker)
                 val a = d.attitude
-                if (a != null) {
+                if (isGroup) {
+                    Text("本群单独保存聊天和记忆。个人关系请在成员档案中查看。", color = WcaiMuted)
+                } else if (a != null) {
+                    Text("关系分数跨群聊和私聊共享，下方记忆和对话仅限私聊。", color = WcaiMuted)
+                    if (a.specialLabel.isNotBlank()) KeyValueRow("特殊关系", a.specialLabel, WcaiGreen)
+                    KeyValueRow("忠诚度", pct(a.loyalty), WcaiGreen)
                     KeyValueRow("亲近度", pct(a.affinity), WcaiGreen)
                     KeyValueRow("信任度", pct(a.trust), WcaiGreen)
                     KeyValueRow("熟悉度", pct(a.familiarity), WcaiGreen)
@@ -238,7 +271,7 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
         item {
             // P2-4：按会话单独控制记忆写入（关闭后 memory_save 与自动巩固都跳过，对话照常）
             val state = d.memoryState
-            SectionCard("记忆权限") {
+            SectionCard(if (isGroup) "本群记忆权限" else "私聊记忆权限") {
                 Text(
                     MemoryPolicy.describe(state),
                     style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
@@ -286,7 +319,7 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
                 }
             }
         }
-        item {
+        if (!isGroup) item {
             SectionCard("态度演化记录") {
                 if (d.evolutions.isEmpty()) {
                     Text("暂无记录", style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = WcaiMuted)
@@ -327,12 +360,13 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
             }
         }
         item {
-            SecondaryButton("清空此联系人数据", { confirmClear = true }, Modifier.fillMaxWidth())
+            SecondaryButton(if (isGroup) "清空本群数据" else "清空此联系人数据", { confirmClear = true }, Modifier.fillMaxWidth())
             if (confirmClear) {
                 androidx.compose.material3.AlertDialog(
                     onDismissRequest = { confirmClear = false },
                     title = { Text("确认清空？") },
-                    text = { Text("将删除该联系人的消息、记忆、摘要、态度、演化记录及通讯录条目（若来自通讯录，下次同步会重新出现）。") },
+                    text = { Text(if (isGroup) "将删除本群的消息、记忆和摘要，保留成员的个人关系和其他会话。"
+                        else "将删除此人的共享关系分数、演化记录、私聊数据及本地通讯录条目。群聊记录不受影响。") },
                     confirmButton = { TextButton(onClick = { confirmClear = false; vm.clearContact(talker) }) { Text("清空", color = WcaiRed) } },
                     dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } },
                 )
@@ -341,7 +375,7 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
     }
 }
 
-private fun pct(v: Double): String = (v * 100).toInt().toString() + "%"
+private fun pct(v: Double): String = Math.round(v * 100).toString() + "%"
 
 private fun kindLabel(kind: String): String = when (kind) {
     "fact" -> "事实"

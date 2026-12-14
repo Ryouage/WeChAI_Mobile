@@ -75,6 +75,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val memories: StateFlow<List<MemoryItem>> = _memories.asStateFlow()
     private val _summaries = MutableStateFlow<List<ContactSummary>>(emptyList())
     val summaries: StateFlow<List<ContactSummary>> = _summaries.asStateFlow()
+    private val _directoryOwner = MutableStateFlow("")
+    val directoryOwner = _directoryOwner.asStateFlow()
     private val _contacts = MutableStateFlow<List<ContactListEntry>>(emptyList())
     val contacts: StateFlow<List<ContactListEntry>> = _contacts.asStateFlow()
     private val contactsRefreshLock = Mutex()
@@ -108,10 +110,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun refreshContacts(full: Boolean = false) = contactsRefreshLock.withLock {
         val db = container.db
-        val directory = db.listContacts()
-        // 保留旧插件下的档案列表上限，通讯录可用时展示完整并集。
-        val attitudes = if (directory.isEmpty()) db.listAttitudes() else db.listAttitudes(limit = -1)
-        _contacts.value = mergeContacts(attitudes, directory, db.memoryDisabledContacts())
+        val directory = db.readContacts(includeOwner = true)
+        val attitudes = db.listAttitudes(limit = -1)
+        val rules = settings.value.relationships
+        val owner = db.meta("plugin_login_wxid")
+        _directoryOwner.value = owner.orEmpty()
+        _contacts.value = mergeContacts(attitudes, directory, db.memoryDisabledContacts()).map { entry ->
+            if (!rules.matches(owner, entry.contactId)) return@map entry
+            val base = entry.attitude ?: ContactAttitude(entry.contactId, entry.displayName)
+            entry.copy(attitude = rules.effective(base, owner))
+        }
         _stats.value = if (full) db.stats() else _stats.value.copy(contacts = db.contactCount())
     }
 
@@ -443,7 +451,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             _contactDetail.value = ContactDetailData(
                 talker = talker,
-                attitude = container.db.getAttitude(talker),
+                attitude = container.db.getAttitude(talker)?.let {
+                    settings.value.relationships.effective(it, container.db.meta("plugin_login_wxid"))
+                } ?: contacts.value.firstOrNull { it.contactId == talker }?.attitude?.takeIf { it.specialLabel.isNotBlank() },
                 summary = container.db.getSummary(talker),
                 memories = container.db.memoriesFor(talker, 100),
                 evolutions = container.db.listEvolutions("attitude:" + talker, 30),

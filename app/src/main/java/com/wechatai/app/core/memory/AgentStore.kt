@@ -36,7 +36,7 @@ interface AgentStore {
     // L1 情景记忆
     fun insertMemory(m: MemoryItem): Long
     fun updateMemory(m: MemoryItem)
-    /** For a contact, returns its own and shared L1 memories, excluding legacy notes with no owner. */
+    /** 非空会话只返回该会话的记忆；null 仅供本机管理界面查询。 */
     fun memoriesFor(contactId: String?, limit: Int): List<MemoryItem>
     /** 本会话的笔记，按创建时间倒序。 */
     fun notesFor(contactId: String, limit: Int): List<MemoryItem> = emptyList()
@@ -58,6 +58,8 @@ interface AgentStore {
     fun addEvolution(r: EvolutionRecord)
 
     // L3 态度
+    /** 跨群与私聊更新同一人的分数时，读取和写入必须原子化。 */
+    fun <T> withAttitudes(block: () -> T): T = synchronized(this, block)
     fun getAttitude(contactId: String): ContactAttitude?
     fun saveAttitude(a: ContactAttitude)
     fun listAttitudes(): List<ContactAttitude>

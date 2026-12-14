@@ -150,6 +150,9 @@ class AgentEngine(
         timing: ReplyTiming,
         canReply: () -> Boolean = { true },
     ): AgentReply {
+        if (event.isGroup != event.talker.endsWith("@chatroom")) {
+            return AgentReply(timing.requestId, "skip", reason = "invalid_conversation")
+        }
         val preparation = timing.start()
         val now = clock.now()
         val requestId = timing.requestId
@@ -174,14 +177,7 @@ class AgentEngine(
         val displayName = resolveDisplayName(event)
         val persona = store.getPersona()
         val agentName = settings.agent.agentName.ifBlank { persona.name }
-        var attitude = store.getAttitude(contactId)
-        if (attitude == null) {
-            attitude = PersonaEngine.initialAttitude(contactId, displayName, now)
-            store.saveAttitude(attitude)
-        } else if (displayName.isNotBlank() && attitude.displayName != displayName) {
-            attitude = attitude.copy(displayName = displayName)
-            store.saveAttitude(attitude)
-        }
+        val attitude = relationshipFor(event, settings, now, persist = true)
         val summary = store.getSummary(contactId)
 
         val mediaFile = mediaCache?.readableFile(event.mediaPath)
@@ -506,7 +502,7 @@ class AgentEngine(
 
     fun buildDebugPrompt(event: ChatEvent, settings: AppSettings): String {
         val persona = store.getPersona()
-        val attitude = store.getAttitude(event.talker)
+        val attitude = relationshipFor(event, settings, clock.now(), persist = false)
         val summary = store.getSummary(event.talker)
         val memories = MemoryRetrieval.retrieve(store, event.talker, event.text, settings.agent.memoryTopK, clock.now())
         return PromptBuilder.buildSystem(
@@ -737,9 +733,35 @@ class AgentEngine(
         return client
     }
 
+    private fun relationshipFor(event: ChatEvent, settings: AppSettings, now: Long, persist: Boolean): ContactAttitude? {
+        val rules = settings.relationships
+        fun read(): ContactAttitude? {
+            val login = event.loginWxid.orEmpty()
+            if (persist && event.isGroup) {
+                // 兼容 v4：群行只用于群列表、群名及本轮登录账号，不再评估整个群的分数。
+                val group = store.getAttitude(event.talker)
+                val next = (group ?: ContactAttitude(event.talker, updatedAt = now)).copy(
+                    displayName = event.groupName?.takeIf { it.isNotBlank() } ?: event.talker,
+                    lastPrivateOwner = login,
+                )
+                if (group != next) store.saveAttitude(next)
+            }
+            val id = event.personId ?: return null
+            val previous = store.getAttitude(id)
+            val initial = previous ?: PersonaEngine.initialAttitude(id, event.senderName.ifBlank { id }, now, rules.ordinary)
+            // 群昵称不能覆盖私聊名，群互动也不能授予私聊绑定资格。
+            val base = if (event.isGroup) initial else initial.copy(
+                displayName = event.senderName.ifBlank { initial.displayName }, lastPrivateOwner = login)
+            if (persist && previous != base) store.saveAttitude(base)
+            val active = rules.effective(base, login)
+            return if (event.isGroup) active.forGroup() else active
+        }
+        return if (persist) store.withAttitudes { read() } else read()
+    }
+
     private fun resolveDisplayName(event: ChatEvent): String {
         if (event.senderName.isNotBlank()) return event.senderName
-        return if (event.isGroup) event.groupName ?: event.sender else event.sender.ifBlank { event.talker }
+        return if (event.isGroup) event.sender.ifBlank { "群成员" } else event.talker
     }
 
     private fun mergeHistory(

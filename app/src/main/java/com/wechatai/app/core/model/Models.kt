@@ -71,10 +71,21 @@ data class ChatEvent(
     /** 参与对话的对象（私聊=对方，群聊=群） */
     val conversationId: String get() = talker
     val isPrivate: Boolean get() = !isGroup
+
+    /** 会话键只用于聊天内容。个人分数只认本条消息实际发言者。 */
+    val personId: String? get() = when {
+        !isGroup && !talker.endsWith("@chatroom") -> talker
+        !talker.endsWith("@chatroom") -> null
+        else -> sender.takeIf { validMember(it, loginWxid) }
+    }
     /** 是否为非文本消息（图片/表情包等只看得到占位标记） */
     val isMediaMessage: Boolean get() = msgType != MSG_TYPE_TEXT
 
     companion object {
+        fun validMember(id: String, login: String?): Boolean =
+            id.isNotBlank() && id == id.trim() && id != "null" && id != login &&
+                !id.endsWith("@chatroom") && id.length <= 128
+
         const val MSG_TYPE_TEXT = "text"
         const val MSG_TYPE_IMAGE = "image"
         const val MSG_TYPE_EMOJI = "emoji"
@@ -223,10 +234,21 @@ data class ContactAttitude(
     val stance: String = "",
     val narrative: String = "",
     val interactionCount: Int = 0,
+    val loyalty: Double = 0.0,
+    val specialState: String = "",
+    val specialLabel: String = "",
+    val lastPrivateOwner: String = "",
     val updatedAt: Long = 0L,
-)
+) {
+    /** 群聊只共享个人数值和特殊身份，剥离私聊的自由文本及绑定快照。 */
+    fun forGroup(): ContactAttitude = copy(
+        displayName = "", stance = "", narrative = "", specialState = "", lastPrivateOwner = "",
+        specialLabel = if (specialLabel.isBlank()) "" else "重要的人",
+    )
+}
 
 data class AttitudeDelta(
+    val loyalty: Double = 0.0,
     val affinity: Double = 0.0,
     val trust: Double = 0.0,
     val familiarity: Double = 0.0,

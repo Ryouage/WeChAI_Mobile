@@ -33,6 +33,7 @@ object DbSchema {
     /** v1（C4.2 之前）messages 建表语句：只有 9 列，用于模拟旧库 */
     const val MESSAGES_V1 = "CREATE TABLE messages (_id INTEGER PRIMARY KEY AUTOINCREMENT, msg_id INTEGER, talker TEXT NOT NULL, sender TEXT, sender_name TEXT, is_self INTEGER, text TEXT, create_time INTEGER, event_id TEXT)"
 
+    const val ATTITUDES_V3 = "CREATE TABLE attitudes (contact_id TEXT PRIMARY KEY, display_name TEXT, affinity REAL, trust REAL, familiarity REAL, patience REAL, stance TEXT, narrative TEXT, interaction_count INTEGER, updated_at INTEGER)"
     const val CONTACTS = "CREATE TABLE IF NOT EXISTS contacts (wxid TEXT PRIMARY KEY, nickname TEXT NOT NULL DEFAULT '', remark TEXT NOT NULL DEFAULT '', synced_at INTEGER NOT NULL, owner_wxid TEXT NOT NULL DEFAULT '')"
     const val DELETE_STALE_CONTACTS = "DELETE FROM contacts WHERE owner_wxid <> ? OR ? = 1"
     const val DELETE_DIRECTORY_CONTACT = "DELETE FROM contacts WHERE wxid = ?"
@@ -63,7 +64,7 @@ object DbSchema {
         "CREATE TABLE persona (id INTEGER PRIMARY KEY CHECK(id=1), name TEXT, self_narrative TEXT, traits TEXT, style TEXT, values_json TEXT, boundaries_json TEXT, version INTEGER, updated_at INTEGER)",
         "CREATE TABLE evolutions (_id INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT, version INTEGER, before_text TEXT, after_text TEXT, reason TEXT, created_at INTEGER)",
         "CREATE INDEX idx_evolutions_target ON evolutions(target, created_at)",
-        "CREATE TABLE attitudes (contact_id TEXT PRIMARY KEY, display_name TEXT, affinity REAL, trust REAL, familiarity REAL, patience REAL, stance TEXT, narrative TEXT, interaction_count INTEGER, updated_at INTEGER)",
+        "CREATE TABLE attitudes (contact_id TEXT PRIMARY KEY, display_name TEXT, affinity REAL, trust REAL, familiarity REAL, patience REAL, stance TEXT, narrative TEXT, interaction_count INTEGER, updated_at INTEGER, loyalty REAL NOT NULL DEFAULT 0, special_state TEXT NOT NULL DEFAULT '', last_private_owner TEXT NOT NULL DEFAULT '')",
         CONTACTS,
         "CREATE TABLE tool_audit (_id INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT, tool TEXT, args TEXT, result_summary TEXT, ok INTEGER, duration_ms INTEGER, created_at INTEGER)",
         "CREATE TABLE kv (key TEXT PRIMARY KEY, value TEXT)",

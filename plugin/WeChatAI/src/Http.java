@@ -21,7 +21,7 @@ String wcaiHttpRequest(String method, String path, String body, int timeoutMs) {
     String result = null;
     String error = "";
     String bridgeHost = wcaiBridgeHost;
-    if ("/v1/contacts".equals(path) && !"127.0.0.1".equals(bridgeHost)) {
+    if (path.startsWith("/v1/contacts") && !"127.0.0.1".equals(bridgeHost)) {
         wcaiHttpLastError = "loopback_required";
         return null;
     }

@@ -248,6 +248,24 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
         synchronized(contactLocks[Math.floorMod(talker.hashCode(), contactLocks.size)], work)
     }
 
+    internal val manualSyncStatus get() = contactsSync.manualStatus
+
+    internal fun requestContactSync(login: String) {
+        scope.launch {
+            val id = contactsSync.request(login) ?: return@launch
+            kotlinx.coroutines.delay(150_000L)
+            contactsSync.fail(id, "同步超时，请检查微信插件是否已启用并升级至 1.4.9 或更高版本")
+        }
+    }
+
+    internal fun pollContactSync(login: String, enabled: Boolean, failedId: String): JSONObject {
+        if (failedId.isNotBlank()) {
+            contactsSync.fail(failedId, "同步失败，原通讯录已保留，请稍后重试")
+            return JSONObject().put("ok", true)
+        }
+        return contactsSync.poll(login, enabled)
+    }
+
     internal val contactsGeneration: Long get() = contactsSync.generation
 
     internal fun storeContactsBatch(batch: ContactsBatch): StoredContactsBatch? = dataLock.read {

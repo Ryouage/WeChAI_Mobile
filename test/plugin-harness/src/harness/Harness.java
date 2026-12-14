@@ -978,7 +978,7 @@ public class Harness {
         }
         check("通讯录 v1 请求含账号、版本及完整快照分批元数据", posts.size() == 2
                 && posts.stream().allMatch(p -> p.getInt("protocol") == 1 && p.getBoolean("complete")
-                    && owner.equals(p.getString("login_wxid")) && "1.4.8".equals(p.getString("plugin_version"))
+                    && owner.equals(p.getString("login_wxid")) && "1.4.9".equals(p.getString("plugin_version"))
                     && p.getInt("total") == 204)
                 && posts.get(0).getInt("offset") == 0 && posts.get(0).getJSONArray("contacts").length() == 200
                 && posts.get(1).getInt("offset") == 200 && posts.get(1).getJSONArray("contacts").length() == 4);
@@ -1061,6 +1061,19 @@ public class Harness {
                     && host.getLong(syncedKey, 0) == retry);
 
             checkContactsFailureBranches(retry + day, retry, syncedKey, enabledKey);
+            host.loginWxid = owner;
+            host.friends.clear();
+            host.friends.add(new MockFriend("manual_friend", "测试"));
+            interp.eval("wcaiContactsSyncedOwner = wcaiSafeLoginWxid(); wcaiContactsSyncedAt = System.currentTimeMillis();");
+            int beforeManual = host.contactsPosts.size();
+            interp.eval("wcaiPollManualContacts();");
+            check("无请求时不重复上传", host.contactsPosts.size() == beforeManual);
+            host.manualId = "request-test";
+            interp.eval("wcaiPollManualContacts();");
+            check("手动同步绕过每日间隔，上传请求标识与代次", host.contactsPosts.size() == beforeManual + 1
+                    && host.contactsPosts.get(beforeManual).optString("manual_id").equals("request-test")
+                    && host.contactsPosts.get(beforeManual).optLong("sync_generation") == 3_000_000_000L);
+            host.manualId = "";
         } finally {
             host.loginWxidAfterFriendList = null;
             host.loginWxidAfterContactsPost = null;

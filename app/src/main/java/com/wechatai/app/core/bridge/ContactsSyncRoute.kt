@@ -57,7 +57,10 @@ internal class ContactsSyncRoute(
             val id = wxid.clip(128)
             contacts[id] = DirectoryContact(id, nickname.clip(256), remark.clip(256))
         }
-        return ContactsBatch(owner.clip(128), complete, offset, contacts.values.toList(), generation)
+        val manualId = body.opt("manual_id")
+        if (manualId != null && (manualId !is String || manualId.length !in 1..64)) return null
+        return ContactsBatch(owner.clip(128), complete, offset, contacts.values.toList(), generation,
+            manualId as? String, total)
     }
 
     private fun optionalName(contact: JSONObject, key: String): String? =

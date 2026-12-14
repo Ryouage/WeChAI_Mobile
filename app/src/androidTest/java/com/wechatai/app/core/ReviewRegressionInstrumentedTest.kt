@@ -256,23 +256,27 @@ class ReviewRegressionInstrumentedTest {
     }
 
     @Test
-    fun sqliteHelperUpgradesBothLegacyVersionsWithoutLosingRows() {
-        for (version in 1..2) {
+    fun sqliteHelperUpgradesLegacyVersionsWithoutLosingRows() {
+        for (version in 1..3) {
             val isolated = FixtureContext(InstrumentationRegistry.getInstrumentation().targetContext)
             try {
                 isolated.openOrCreateDatabase("wechatai.db", 0, null).use { db ->
                     for (sql in DbSchema.CREATE_ALL) {
-                        if (sql == DbSchema.CONTACTS) continue
+                        if (version < 3 && sql == DbSchema.CONTACTS) continue
+                        if (sql.startsWith("CREATE TABLE attitudes")) {
+                            db.execSQL(DbSchema.ATTITUDES_V3)
+                            continue
+                        }
                         db.execSQL(if (version == 1 && sql == DbSchema.MESSAGES_V2) DbSchema.MESSAGES_V1 else sql)
                     }
                     db.execSQL("INSERT INTO messages(talker,text) VALUES ('fixture','kept')")
-                    if (version == 2) db.execSQL("UPDATE messages SET msg_type='image', media_path='fixture.jpg'")
+                    if (version >= 2) db.execSQL("UPDATE messages SET msg_type='image', media_path='fixture.jpg'")
                     db.execSQL("INSERT INTO kv(key,value) VALUES ('sentinel','kept')")
                     db.version = version
                 }
                 WeChatAiDb(isolated).use { helper ->
                     val db = helper.writableDatabase
-                    assertEquals(3, db.version)
+                    assertEquals(4, db.version)
                     assertEquals("kept", helper.meta("sentinel"))
                     assertTrue(helper.listContacts().isEmpty())
                     db.rawQuery("SELECT text,msg_type,media_path FROM messages", null).use { row ->
@@ -747,7 +751,8 @@ class ReviewRegressionInstrumentedTest {
             assertEquals(before, container.db.getPersona())
             assertTrue(container.db.listEvolutions("persona", 10).isEmpty())
             assertEquals("3", container.db.meta(Consolidator.KEY_TURNS))
-            assertEquals(listOf("shared-reflection-fixture"), container.db.memoriesFor(talker, 10).map { it.text })
+            assertTrue(container.db.memoriesFor(talker, 10).isEmpty())
+            assertEquals(listOf("shared-reflection-fixture"), container.db.sharedMemories(10).map { it.text })
         } finally {
             release.countDown()
             work.shutdownNow()

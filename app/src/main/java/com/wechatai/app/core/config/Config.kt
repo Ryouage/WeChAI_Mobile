@@ -276,12 +276,14 @@ data class AppSettings(
     val paused: Boolean = false,
     val setupCompleted: Boolean = false,
     val autoStart: Boolean = true,
+    val relationships: Relationships = Relationships(),
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("provider", provider.toJson()); put("vision", vision.toJson()); put("asr", asr.toJson())
         put("agent", agent.toJson()); put("tools", tools.toJson())
         put("search", search.toJson()); put("bridge", bridge.toJson()); put("triggers", triggers.toJson())
         put("modelProfiles", JSONArray().apply { modelProfiles.forEach { put(it.toJson()) } })
+        put("relationships", relationships.toJson())
         put("paused", paused); put("setupCompleted", setupCompleted); put("autoStart", autoStart)
     }
 
@@ -300,6 +302,7 @@ data class AppSettings(
             } ?: emptyList(),
             paused = o.optBoolean("paused", false),
             setupCompleted = o.optBoolean("setupCompleted", false),
+            relationships = Relationships.fromJson(o.optJSONObject("relationships") ?: JSONObject()),
             autoStart = o.optBoolean("autoStart", true),
         )
 

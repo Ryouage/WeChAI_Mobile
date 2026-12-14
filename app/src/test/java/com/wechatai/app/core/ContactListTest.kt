@@ -11,6 +11,27 @@ import org.junit.Test
 
 class ContactListTest {
     @Test
+    fun privateChatRecreatedAfterClearIsSelectableBeforeDirectorySync() {
+        val profile = PersonaEngine.initialAttitude("friend", "好友", 1).copy(lastPrivateOwner = "me")
+        val restored = mergeContacts(listOf(profile), emptyList()).single()
+        assertTrue(restored.canBindRelationship("me"))
+        assertEquals(false, restored.canBindRelationship("other"))
+        assertEquals(false, restored.canBindRelationship(""))
+        val synced = mergeContacts(listOf(profile), listOf(DirectoryContact("friend", ownerWxid = "me")))
+        assertEquals(1, synced.count { it.canBindRelationship("me") })
+    }
+
+    @Test
+    fun relationshipCandidatesExcludeUnknownOwnerSelfGroupAndConflictingDirectory() {
+        val profiles = listOf("unknown", "me", "group@chatroom", "conflict").map {
+            PersonaEngine.initialAttitude(it, it, 1).copy(lastPrivateOwner = if (it == "unknown") "" else "me")
+        }
+        val directory = listOf(DirectoryContact("conflict", ownerWxid = "other"), DirectoryContact("friend", ownerWxid = "me"))
+        assertEquals(listOf("friend"), mergeContacts(profiles, directory)
+            .filter { it.canBindRelationship("me") }.map { it.contactId })
+    }
+
+    @Test
     fun unicodeSpacesAreEquivalentAcrossDisplayNameNicknameAndRemark() {
         val contacts = mergeContacts(emptyList(), listOf(
             DirectoryContact("a", "李　明"),
