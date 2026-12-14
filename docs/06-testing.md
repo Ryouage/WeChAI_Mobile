@@ -1850,3 +1850,15 @@ JVM 427、插件仿真 209、主机测试 22 项通过，App 和测试 APK 已�
 本机证据位于 `.gradle/persona-1214/`。安装包为 `WeChatAI-1.8.2-persona.apk`，回退包为 `rollback.apk`。UI 控件核对见 `modelresult.json`、`drag.json`、`scroll0.json`、`scroll1.json`、`locked.json`、`dialog.json`、`unlocked.json`，重置结果见 `reset-check.json`。本轮未覆盖 dist。
 
 17:36:03.987 分身插件恢复自然通信，桥接返回引擎 ready，见同目录 `heartbeat.log`。
+
+### 18.41 12-14 跨群个人关系、非好友转好友继承与私聊闭环真机验收
+
+在 PJZ110（`8d70e509`）分身 user 999（App 1.8.2、DB v4、插件 1.4.9）完成全链路真机验收，未卸载、未清空数据、未重启微信，全程保持机主 user 0 后台服务停止/暂停、分身自动回复与群聊回复启用、自动 ASR 关闭、全局 `memory_save` 关闭与原有特殊绑定不变。
+
+1. **群 A（`7316` 与 `8427`）**：绑定主账号（`7316`）在群 A 触发回复 1 条，群 A 独立建档，主账号沿用原个人档案且分数未变；另一位非好友（`8427`）在群 A 触发回复 1 条，独立新建普通个人档案（亲近 15% / 信任 20% / 熟悉 0% / 耐心 50% / 忠诚 0%，`interaction_count = 0`，`updated_at = 1797254415250`，`special_state` 与 `last_private_owner` 均为空），不在通讯录（`contacts` 共 3 人）。
+2. **跨群共享个人关系（`9538`）**：同一非好友在另一测试群 B 触发回复 1 条（关联同一 `event_id`）。核对发言者与 `8427` 一致、群 B 与群 A 不同；群档案从 1 份增至 2 份，个人档案总数保持 3 份不变；该成员仍仅 1 份个人档案，五维分数、`interaction_count`、`updated_at`、`special_state` 与事前基线逐字段一致（因全局 `memory_save` 关闭未触发演化，连续性由唯一行与 `updated_at` 未重建确认）。
+3. **非好友转好友继承关系（通讯录同步）**：用户互加好友并在分身 App 执行「记忆 → 联系人 → 从当前通讯录同步」（插件日志记录 `n=4 batches=1 ok=1 cost=52`）。核对同一 ID 写入 `contacts`（`contacts` 总数 3 → 4），`attitudes` 中仍为 1 份记录（总计 5 份：个人 3 份、群 2 份），五维分数、`interaction_count`、`updated_at`、`special_state` 与同步前逐字段一致，仅通讯录归属变化、关系未重置。
+4. **私聊闭环与三方隔离（`1649`）**：经用户明确授权，通过 `/v1/debug/settings` 临时将该好友加入分身 `whitelist_users`（1 → 2）并同步至插件后，好友发送私聊并收到 1 条回复（关联同一 `event_id`）。核对 `talker == sender` 且与 `8427`/`9538` 同人；个人档案仍为同一份（总计 5 份：个人 3 份、群 2 份），五维分数、`interaction_count = 0`、`updated_at = 1797254415250`、`special_state` 均未重置，`last_private_owner` 由空更新为非空，证实私聊命中既有个人档案。四组标记（`7316`、`8427`、`9538`、`1649`）在非所属会话的消息、记忆、摘要中全部为 `0/0/0`，主账号绑定分数全程未变。
+5. **白名单恢复与复核**：测后立即通过 `/v1/debug/settings` 将分身 App `whitelist_users` 恢复为仅主账号 1 人，复核落盘 `settings_json` SHA-256 与放行前完全一致；用户执行 `/ai sync` 后，分身插件 `plugin.log` 记录 `23:59:15 WeChatAI 已从 App 同步配置`，`config.prop` 中 `wcai_whitelist_users` 恢复为 1 人（`wcai_last_sync_at = 1797263955130`）。机主保持暂停、分身服务 PID 未变。
+
+去标识化验收证据与分阶段基线保存在本机 `.gradle/live-group-check/`（`result.txt`、`post8427_base.json`、`post9538_base.json`、`post_sync_base.json`、`pre1649_settings_hash.txt`）。验收通过后已将真机同款原签名 APK（SHA-256 `40a73f92116584d3a42592fe0435782569a4bda08c8873fd5fca53d33a3dd910`）与插件 1.4.9 ZIP（SHA-256 `7d05ffad6f22b8ac9417dc18220675dbd7ce79272c3137a8202398cd98767895`）同步至 `dist/`，9 个内置插件文件与 ZIP 及源码逐字节一致。
