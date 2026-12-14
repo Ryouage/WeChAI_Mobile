@@ -30,6 +30,7 @@ import com.wechatai.app.ui.components.OptionButton
 import com.wechatai.app.ui.components.PrimaryButton
 import com.wechatai.app.ui.components.SecondaryButton
 import com.wechatai.app.ui.components.SectionCard
+import com.wechatai.app.ui.theme.WcaiAccent
 import com.wechatai.app.ui.theme.WcaiGreen
 import com.wechatai.app.ui.theme.WcaiMuted
 import com.wechatai.app.ui.theme.WcaiRed
@@ -83,7 +84,7 @@ fun VisionEditScreen(vm: MainViewModel, onBack: () -> Unit) {
         return true
     }
 
-    LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             SectionCard("接口与密钥") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -138,7 +139,7 @@ fun VisionEditScreen(vm: MainViewModel, onBack: () -> Unit) {
                         Checkbox(
                             checked = checked,
                             onCheckedChange = { on -> selectedModel = if (on) id else null },
-                            colors = CheckboxDefaults.colors(checkedColor = WcaiGreen),
+                            colors = CheckboxDefaults.colors(checkedColor = WcaiAccent),
                         )
                         Column(Modifier.weight(1f)) {
                             Text(id, style = MaterialTheme.typography.bodyMedium)

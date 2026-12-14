@@ -1,6 +1,7 @@
 package com.wechatai.app.ui
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,12 +13,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -28,8 +27,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wechatai.app.core.memory.MemoryPolicy
@@ -44,9 +41,12 @@ import com.wechatai.app.ui.components.KeyValueRow
 import com.wechatai.app.ui.components.OptionButton
 import com.wechatai.app.ui.components.SecondaryButton
 import com.wechatai.app.ui.components.SectionCard
+import com.wechatai.app.ui.theme.WcaiAccent
 import com.wechatai.app.ui.theme.WcaiAmber
+import com.wechatai.app.ui.theme.WcaiDivider
 import com.wechatai.app.ui.theme.WcaiGreen
 import com.wechatai.app.ui.theme.WcaiMuted
+import com.wechatai.app.ui.theme.WcaiOnAccent
 import com.wechatai.app.ui.theme.WcaiRed
 import com.wechatai.app.ui.theme.WcaiText
 
@@ -60,13 +60,13 @@ fun MemoryScreen(vm: MainViewModel, onOpenContact: (String) -> Unit) {
     var query by remember { mutableStateOf("") }
     var contactQuery by rememberSaveable { mutableStateOf("") }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("memories" to "情景记忆", "summaries" to "关系摘要", "contacts" to "联系人").forEach { (id, label) ->
                 FilterChip(
                     selected = view == id,
                     onClick = { view = id },
                     label = { Text(label) },
-                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = WcaiGreen, selectedLabelColor = Color(0xFF06240F)),
+                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = WcaiAccent, selectedLabelColor = WcaiOnAccent),
                 )
             }
         }
@@ -76,10 +76,10 @@ fun MemoryScreen(vm: MainViewModel, onOpenContact: (String) -> Unit) {
                     label = "搜索记忆",
                     value = query,
                     onValueChange = { query = it },
-                    modifier = Modifier.padding(horizontal = 12.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp),
                     placeholder = "输入关键词",
                 )
-                Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
                         "all" to "全部", "fact" to "事实", "preference" to "偏好", "event" to "事件",
                         "promise" to "约定", "relation" to "关系", "other" to "其他",
@@ -87,8 +87,8 @@ fun MemoryScreen(vm: MainViewModel, onOpenContact: (String) -> Unit) {
                         FilterChip(
                             selected = filter == id,
                             onClick = { filter = id },
-                            label = { Text(label, style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = WcaiMuted) },
-                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = WcaiGreen, selectedLabelColor = Color(0xFF06240F)),
+                            label = { Text(label, style = androidx.compose.material3.MaterialTheme.typography.labelSmall) },
+                            colors = FilterChipDefaults.filterChipColors(selectedContainerColor = WcaiAccent, selectedLabelColor = WcaiOnAccent),
                         )
                     }
                 }
@@ -99,7 +99,7 @@ fun MemoryScreen(vm: MainViewModel, onOpenContact: (String) -> Unit) {
                 if (filtered.isEmpty()) {
                     EmptyHint("暂无记忆。和微信好友聊几句，或触发一次记忆巩固。")
                 } else {
-                    LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(filtered) { m -> MemoryRow(m) { vm.deleteMemory(m.id) } }
                     }
                 }
@@ -108,7 +108,7 @@ fun MemoryScreen(vm: MainViewModel, onOpenContact: (String) -> Unit) {
                 if (summaries.isEmpty()) {
                     EmptyHint("暂无关系摘要")
                 } else {
-                    LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(summaries) { s ->
                             SectionCard {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -133,7 +133,7 @@ fun MemoryScreen(vm: MainViewModel, onOpenContact: (String) -> Unit) {
                     label = "搜索联系人",
                     value = contactQuery,
                     onValueChange = { contactQuery = it },
-                    modifier = Modifier.padding(horizontal = 12.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp),
                     placeholder = "输入备注或昵称",
                 )
                 val sorted = remember(contacts) { sortContacts(contacts) }
@@ -141,7 +141,7 @@ fun MemoryScreen(vm: MainViewModel, onOpenContact: (String) -> Unit) {
                 when {
                     contacts.isEmpty() -> EmptyHint("暂无联系人。同步通讯录或生成联系人档案后会显示在这里。")
                     matches.isEmpty() -> EmptyHint("没有匹配的联系人")
-                    else -> LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    else -> LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(matches, key = { it.contactId }) { contact ->
                             ContactRow(contact) { onOpenContact(contact.contactId) }
                         }
@@ -159,7 +159,7 @@ private fun MemoryRow(m: MemoryItem, onDelete: () -> Unit) {
             Text(
                 kindLabel(m.kind),
                 style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                color = WcaiGreen,
+                color = WcaiAccent,
             )
             Spacer(Modifier.weight(1f))
             Text("重要度 " + m.importance + "/10 · " + android.text.format.DateFormat.format("MM-dd", m.createdAt), style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = WcaiMuted)
@@ -211,7 +211,7 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
         EmptyHint("加载中…")
         return
     }
-    LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             SectionCard("关系状态") {
                 val displayName = contacts.firstOrNull { it.contactId == talker }?.displayName
@@ -296,7 +296,7 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
                             Text(vm.formatTime(e.createdAt) + " · " + e.reason, style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = WcaiMuted)
                             Text(e.afterText, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = WcaiMuted)
                         }
-                        HorizontalDivider(color = Color(0xFF223047))
+                        HorizontalDivider(color = WcaiDivider)
                     }
                 }
             }

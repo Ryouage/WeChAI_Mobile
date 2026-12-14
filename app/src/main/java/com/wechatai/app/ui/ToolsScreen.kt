@@ -9,19 +9,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.wechatai.app.core.config.ToolPermissions
 import com.wechatai.app.ui.components.SectionCard
 import com.wechatai.app.ui.components.SwitchRow
+import com.wechatai.app.ui.theme.WcaiDivider
 import com.wechatai.app.ui.theme.WcaiGreen
 import com.wechatai.app.ui.theme.WcaiMuted
 import com.wechatai.app.ui.theme.WcaiRed
@@ -44,7 +42,7 @@ fun ToolsScreen(vm: MainViewModel) {
     val audit by vm.audit.collectAsStateWithLifecycle()
     val perms = settings.tools
     val searchConfigured = settings.search.isConfigured()
-    LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             SectionCard("工具权限") {
                 Text(
@@ -65,7 +63,7 @@ fun ToolsScreen(vm: MainViewModel) {
                         checked = perms.isAllowed(t.id),
                         onCheckedChange = { on -> vm.toggleTool(t.id, on) },
                     )
-                    HorizontalDivider(color = Color(0xFF223047))
+                    HorizontalDivider(color = WcaiDivider)
                 }
             }
         }
@@ -83,7 +81,7 @@ fun ToolsScreen(vm: MainViewModel) {
                             if (a.args.isNotBlank()) Text("参数: " + a.args.take(160), style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
                             if (a.resultSummary.isNotBlank()) Text("结果: " + a.resultSummary.take(160), style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
                         }
-                        HorizontalDivider(color = Color(0xFF223047))
+                        HorizontalDivider(color = WcaiDivider)
                     }
                 }
             }

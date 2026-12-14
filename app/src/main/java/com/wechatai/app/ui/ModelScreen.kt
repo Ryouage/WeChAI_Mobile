@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -20,7 +21,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -28,14 +28,14 @@ import com.wechatai.app.core.config.ModelProfileEntry
 import com.wechatai.app.core.config.ModelProviderProfile
 import com.wechatai.app.core.config.ProviderConfig
 import com.wechatai.app.ui.components.AppTextField
+import com.wechatai.app.ui.components.EmptyHint
 import com.wechatai.app.ui.components.LabeledSlider
 import com.wechatai.app.ui.components.LoadingRow
 import com.wechatai.app.ui.components.OptionButton
 import com.wechatai.app.ui.components.PrimaryButton
 import com.wechatai.app.ui.components.SecondaryButton
-import com.wechatai.app.ui.components.SwitchRow
 import com.wechatai.app.ui.components.SectionCard
-import com.wechatai.app.ui.components.EmptyHint
+import com.wechatai.app.ui.components.SwitchRow
 import com.wechatai.app.ui.theme.WcaiGreen
 import com.wechatai.app.ui.theme.WcaiMuted
 import com.wechatai.app.ui.theme.WcaiRed
@@ -119,7 +119,7 @@ fun ModelScreen(vm: MainViewModel, onOpenEdit: (String) -> Unit, onOpenVisionEdi
         vm.showToast("已复用语言模型配置；深色 chat 模型不支持图片，请在编辑页确认模型名")
         vm.refresh()
     }
-    LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             SectionCard("语言模型") {
                 if (settings.modelProfiles.isEmpty()) {

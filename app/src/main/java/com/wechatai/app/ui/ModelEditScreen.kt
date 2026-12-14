@@ -17,7 +17,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -27,19 +26,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.wechatai.app.core.config.ModelProfileEntry
 import com.wechatai.app.core.config.ModelPresets
+import com.wechatai.app.core.config.ModelProfileEntry
 import com.wechatai.app.core.config.ModelProviderProfile
 import com.wechatai.app.core.config.ProviderConfig
+import com.wechatai.app.core.config.ThinkingParams
 import com.wechatai.app.ui.components.AppTextField
-import com.wechatai.app.ui.components.PrimaryButton
 import com.wechatai.app.ui.components.LoadingRow
 import com.wechatai.app.ui.components.OptionButton
+import com.wechatai.app.ui.components.PrimaryButton
 import com.wechatai.app.ui.components.SecondaryButton
-import com.wechatai.app.core.config.ThinkingParams
 import com.wechatai.app.ui.components.SectionCard
 import com.wechatai.app.ui.components.SwitchRow
-import com.wechatai.app.ui.theme.WcaiGreen
+import com.wechatai.app.ui.theme.WcaiAccent
 import com.wechatai.app.ui.theme.WcaiMuted
 import com.wechatai.app.ui.theme.WcaiRed
 import com.wechatai.app.ui.theme.WcaiText
@@ -119,7 +118,7 @@ fun ModelEditScreen(vm: MainViewModel, profileId: String, onBack: () -> Unit) {
         onBack()
     }
 
-    LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             SectionCard("接口与密钥") {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -180,7 +179,7 @@ fun ModelEditScreen(vm: MainViewModel, profileId: String, onBack: () -> Unit) {
                                     selected - id
                                 }
                             },
-                            colors = CheckboxDefaults.colors(checkedColor = WcaiGreen),
+                            colors = CheckboxDefaults.colors(checkedColor = WcaiAccent),
                         )
                         Column(Modifier.weight(1f)) {
                             Text(id, style = MaterialTheme.typography.bodyMedium)

@@ -34,7 +34,6 @@ import com.wechatai.app.ui.components.PrimaryButton
 import com.wechatai.app.ui.components.SecondaryButton
 import com.wechatai.app.ui.components.SectionCard
 import com.wechatai.app.ui.components.SwitchRow
-import com.wechatai.app.ui.theme.WcaiAmber
 import com.wechatai.app.ui.theme.WcaiMuted
 import com.wechatai.app.ui.theme.WcaiRed
 
@@ -63,48 +62,7 @@ fun SettingsScreen(
         replyPrefix = settings.triggers.replyPrefix
         rate = settings.triggers.rateLimitPerMin.toString()
     }
-    LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item {
-            SectionCard("桥接服务（连接微信插件）") {
-                Text(
-                    "插件通过本机回环地址连接 App。端口与令牌需和插件设置一致。",
-                    style = MaterialTheme.typography.bodySmall, color = WcaiMuted,
-                )
-                Spacer(Modifier.height(8.dp))
-                AppTextField("端口", port, { port = it.filter { c -> c.isDigit() } }, keyboardType = KeyboardType.Number)
-                Spacer(Modifier.height(6.dp))
-                AppTextField("访问令牌", settings.bridge.token, { }, isPassword = false)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SecondaryButton("复制令牌", {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("wechatai_token", settings.bridge.token))
-                        vm.showToast("令牌已复制")
-                    }, Modifier.weight(1f))
-                    SecondaryButton("重新生成", {
-                        vm.container.settings.regenerateToken()
-                        vm.showToast("令牌已重新生成，请同步更新插件配置")
-                    }, Modifier.weight(1f))
-                }
-                SwitchRow(
-                    "要求令牌鉴权",
-                    settings.bridge.authEnabled,
-                    { on -> vm.updateSettings { it.copy(bridge = it.bridge.copy(authEnabled = on)) } },
-                    subtitle = "关闭后本机应用可调用常规桥接接口。调试接口始终需要令牌",
-                )
-                Spacer(Modifier.height(6.dp))
-                PrimaryButton("保存并重启桥接", {
-                    val p = port.toIntOrNull()?.coerceIn(1024, 65535) ?: 18765
-                    vm.updateSettings { it.copy(bridge = it.bridge.copy(port = p)) }
-                    vm.container.restartBridge()
-                    vm.showToast("桥接已使用端口 " + p + " 重启")
-                }, Modifier.fillMaxWidth())
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "当前地址: http://127.0.0.1:" + state.port + "/v1/event",
-                    style = MaterialTheme.typography.bodySmall, color = WcaiMuted,
-                )
-            }
-        }
+    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             SectionCard("触发规则") {
                 DropdownSetting(
@@ -155,6 +113,47 @@ fun SettingsScreen(
                     }
                     vm.showToast("触发规则已保存")
                 }, Modifier.fillMaxWidth())
+            }
+        }
+        item {
+            SectionCard("桥接服务（连接微信插件）") {
+                Text(
+                    "插件通过本机回环地址连接 App。端口与令牌需和插件设置一致。",
+                    style = MaterialTheme.typography.bodySmall, color = WcaiMuted,
+                )
+                Spacer(Modifier.height(8.dp))
+                AppTextField("端口", port, { port = it.filter { c -> c.isDigit() } }, keyboardType = KeyboardType.Number)
+                Spacer(Modifier.height(6.dp))
+                AppTextField("访问令牌", settings.bridge.token, { }, isPassword = false)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SecondaryButton("复制令牌", {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("wechatai_token", settings.bridge.token))
+                        vm.showToast("令牌已复制")
+                    }, Modifier.weight(1f))
+                    SecondaryButton("重新生成", {
+                        vm.container.settings.regenerateToken()
+                        vm.showToast("令牌已重新生成，请同步更新插件配置")
+                    }, Modifier.weight(1f))
+                }
+                SwitchRow(
+                    "要求令牌鉴权",
+                    settings.bridge.authEnabled,
+                    { on -> vm.updateSettings { it.copy(bridge = it.bridge.copy(authEnabled = on)) } },
+                    subtitle = "关闭后本机应用可调用常规桥接接口。调试接口始终需要令牌",
+                )
+                Spacer(Modifier.height(6.dp))
+                PrimaryButton("保存并重启桥接", {
+                    val p = port.toIntOrNull()?.coerceIn(1024, 65535) ?: 18765
+                    vm.updateSettings { it.copy(bridge = it.bridge.copy(port = p)) }
+                    vm.container.restartBridge()
+                    vm.showToast("桥接已使用端口 " + p + " 重启")
+                }, Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "当前地址: http://127.0.0.1:" + state.port + "/v1/event",
+                    style = MaterialTheme.typography.bodySmall, color = WcaiMuted,
+                )
             }
         }
         item {

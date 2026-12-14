@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wechatai.app.core.bridge.PluginActivity
+import com.wechatai.app.core.bridge.PluginPresence
 import com.wechatai.app.core.bridge.PluginStatus
 import com.wechatai.app.ui.components.KeyValueRow
 import com.wechatai.app.ui.theme.WcaiAmber
@@ -31,6 +32,17 @@ internal fun PluginStatusRows(
     label: String,
     clock: () -> Long = SystemClock::elapsedRealtime,
 ) {
+    val presence = currentPluginPresence(activity, bridgeRunning, clock)
+    KeyValueRow(label, presence.status.label, presence.status.displayColor)
+    PluginTimingRows(presence)
+}
+
+@Composable
+internal fun currentPluginPresence(
+    activity: PluginActivity,
+    bridgeRunning: Boolean,
+    clock: () -> Long = SystemClock::elapsedRealtime,
+): PluginPresence {
     // 冷流只在页面可见时计时，每次回到前台立即重新计算。
     val updates = remember(activity, bridgeRunning, clock) {
         activity.presenceUpdates(bridgeRunning, clock)
@@ -38,14 +50,20 @@ internal fun PluginStatusRows(
     val presence by updates.collectAsStateWithLifecycle(
         initialValue = activity.presence(bridgeRunning, clock()),
     )
-    val color = when (presence.status) {
+    return presence
+}
+
+internal val PluginStatus.displayColor
+    get() = when (this) {
         PluginStatus.ONLINE -> WcaiGreen
         PluginStatus.RECENT -> WcaiAmber
         PluginStatus.STALE -> WcaiOrange
         PluginStatus.WAITING -> WcaiMuted
         PluginStatus.STOPPED -> WcaiRed
     }
-    KeyValueRow(label, presence.status.label, color)
+
+@Composable
+internal fun PluginTimingRows(presence: PluginPresence) {
     KeyValueRow("最近通信", pluginAgeText(presence.communicationAgeMs))
     KeyValueRow("最近心跳", pluginAgeText(presence.heartbeatAgeMs))
     val hint = when (presence.status) {

@@ -20,8 +20,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
@@ -39,8 +39,10 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.wechatai.app.ui.theme.WcaiGreen
+import com.wechatai.app.ui.theme.WcaiAccent
 import com.wechatai.app.ui.theme.WcaiMuted
+import com.wechatai.app.ui.theme.WcaiOnAccent
+import com.wechatai.app.ui.theme.WcaiOutline
 import com.wechatai.app.ui.theme.WcaiSurface
 import com.wechatai.app.ui.theme.WcaiSurfaceVariant
 import com.wechatai.app.ui.theme.WcaiText
@@ -53,13 +55,13 @@ fun SectionCard(
 ) {
     Card(
         modifier = modifier.fillMaxWidth().padding(vertical = 6.dp),
-        shape = RoundedCornerShape(16.dp),
+        shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = WcaiSurface),
     ) {
-        Column(Modifier.padding(16.dp)) {
+        Column(Modifier.fillMaxWidth().padding(18.dp)) {
             if (title != null) {
                 Text(title, style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(14.dp))
             }
             content()
         }
@@ -69,12 +71,14 @@ fun SectionCard(
 @Composable
 fun KeyValueRow(label: String, value: String, valueColor: Color = WcaiText) {
     Row(
-        Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        Modifier.fillMaxWidth().padding(vertical = 5.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(label, style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
-        Text(value, style = MaterialTheme.typography.bodyMedium, color = valueColor)
+        Spacer(Modifier.width(12.dp))
+        Text(value, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = valueColor,
+            textAlign = androidx.compose.ui.text.style.TextAlign.End)
     }
 }
 
@@ -82,10 +86,11 @@ fun KeyValueRow(label: String, value: String, valueColor: Color = WcaiText) {
 fun StatTile(label: String, value: String, modifier: Modifier = Modifier) {
     Column(
         modifier
-            .background(WcaiSurfaceVariant, RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .background(WcaiSurfaceVariant, MaterialTheme.shapes.medium)
+            .padding(horizontal = 4.dp, vertical = 12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(value, style = MaterialTheme.typography.titleLarge, color = WcaiGreen)
+        Text(value, style = MaterialTheme.typography.titleLarge, color = WcaiAccent)
         Text(label, style = MaterialTheme.typography.labelSmall, color = WcaiMuted)
     }
 }
@@ -106,6 +111,7 @@ fun AppTextField(
         value = value,
         onValueChange = onValueChange,
         modifier = modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.small,
         label = { Text(label) },
         placeholder = { Text(placeholder, color = WcaiMuted) },
         singleLine = singleLine,
@@ -113,10 +119,10 @@ fun AppTextField(
         keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
         visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
         colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = WcaiGreen,
-            unfocusedBorderColor = Color(0xFF334155),
-            focusedLabelColor = WcaiGreen,
-            cursorColor = WcaiGreen,
+            focusedBorderColor = WcaiAccent,
+            unfocusedBorderColor = WcaiOutline,
+            focusedLabelColor = WcaiAccent,
+            cursorColor = WcaiAccent,
         ),
     )
 }
@@ -143,8 +149,8 @@ fun SwitchRow(
             onCheckedChange = onCheckedChange,
             enabled = enabled,
             colors = SwitchDefaults.colors(
-                checkedThumbColor = Color(0xFF06240F),
-                checkedTrackColor = WcaiGreen,
+                checkedThumbColor = WcaiOnAccent,
+                checkedTrackColor = WcaiAccent,
                 uncheckedTrackColor = WcaiSurfaceVariant,
             ),
         )
@@ -157,19 +163,23 @@ fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifi
         onClick = onClick,
         modifier = modifier,
         enabled = enabled,
-        colors = ButtonDefaults.buttonColors(containerColor = WcaiGreen, contentColor = Color(0xFF06240F)),
+        colors = ButtonDefaults.buttonColors(containerColor = WcaiAccent, contentColor = WcaiOnAccent),
     ) { Text(text, fontWeight = FontWeight.SemiBold) }
 }
 
 @Composable
 fun SecondaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
-    OutlinedButton(onClick = onClick, modifier = modifier, enabled = enabled) {
-        Text(text, color = WcaiText)
+    FilledTonalButton(
+        onClick = onClick, modifier = modifier, enabled = enabled,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        colors = ButtonDefaults.filledTonalButtonColors(contentColor = WcaiAccent),
+    ) {
+        Text(text)
     }
 }
 
 /**
- * 选项按钮（2026-11-29 排版修复）：选中态用颜色表达（绿底深字），不再用「● 」文字前缀——
+ * 选项按钮（2026-11-29 排版修复）：选中态用颜色表达（紫底深字），不再用「● 」文字前缀——
  * 前缀会让文字变长，在 weight 均分的窄按钮里放不下而换行甩字。
  * 标签恒定不变 → 宽度稳定不换行；单行省略（maxLines=1 + ellipsis）兜底超长标签。
  * 选中态用填充样式（非边框加粗），三态对比清晰且视觉高度不变。
@@ -182,9 +192,9 @@ fun OptionButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    val container = if (selected) WcaiGreen else Color.Transparent
-    val content = if (selected) Color(0xFF06240F) else WcaiText
-    val border = if (selected) null else BorderStroke(1.dp, Color(0xFF334155))
+    val container = if (selected) WcaiAccent else Color.Transparent
+    val content = if (selected) WcaiOnAccent else WcaiText
+    val border = if (selected) null else BorderStroke(1.dp, WcaiOutline)
     Button(
         onClick = onClick,
         modifier = modifier,
@@ -204,21 +214,21 @@ fun OptionButton(
 }
 
 @Composable
-fun SmallChip(text: String, color: Color = WcaiGreen) {
+fun SmallChip(text: String, color: Color = WcaiAccent) {
     Text(
         text,
         fontSize = 11.sp,
         color = color,
         modifier = Modifier
-            .background(color.copy(alpha = 0.12f), RoundedCornerShape(8.dp))
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+            .background(color.copy(alpha = 0.12f), RoundedCornerShape(50))
+            .padding(horizontal = 8.dp, vertical = 5.dp),
     )
 }
 
 @Composable
 fun LoadingRow(text: String = "加载中…") {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        CircularProgressIndicator(Modifier.size(18.dp), color = WcaiGreen, strokeWidth = 2.dp)
+        CircularProgressIndicator(Modifier.size(18.dp), color = WcaiAccent, strokeWidth = 2.dp)
         Spacer(Modifier.width(10.dp))
         Text(text, style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
     }
@@ -251,8 +261,8 @@ fun LabeledSlider(
             valueRange = valueRange,
             steps = steps,
             colors = androidx.compose.material3.SliderDefaults.colors(
-                thumbColor = WcaiGreen,
-                activeTrackColor = WcaiGreen,
+                thumbColor = WcaiAccent,
+                activeTrackColor = WcaiAccent,
             ),
         )
     }

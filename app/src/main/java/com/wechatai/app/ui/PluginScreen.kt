@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -51,7 +50,7 @@ fun PluginScreen(vm: MainViewModel) {
         installed = PluginDeployer.installedVersion(context)
         hasStorage = !PluginDeployer.needsStoragePermission(context)
     }
-    LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
             SectionCard("环境检测") {
                 KeyValueRow("微信", wechatVer ?: "未安装", if (wechatVer != null) WcaiGreen else WcaiRed)

@@ -6,10 +6,8 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,18 +23,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.wechatai.app.ui.components.AppTextField
 import com.wechatai.app.ui.components.EmptyHint
 import com.wechatai.app.ui.components.PrimaryButton
 import com.wechatai.app.ui.components.SecondaryButton
-import com.wechatai.app.ui.components.SectionCard
-import com.wechatai.app.ui.theme.WcaiGreen
+import com.wechatai.app.ui.theme.WcaiAccent
+import com.wechatai.app.ui.theme.WcaiAmber
 import com.wechatai.app.ui.theme.WcaiMuted
 import com.wechatai.app.ui.theme.WcaiRed
+import com.wechatai.app.ui.theme.WcaiSurface
 import com.wechatai.app.ui.theme.WcaiSurfaceVariant
 import com.wechatai.app.ui.theme.WcaiText
 
@@ -95,8 +92,8 @@ private fun MessageBubble(m: SimMessage) {
     val isUser = m.role == "user"
     val isSystem = m.role == "system"
     val bg = when {
-        isSystem -> Color(0xFF1B2433)
-        isUser -> WcaiGreen.copy(alpha = 0.18f)
+        isSystem -> WcaiSurface
+        isUser -> WcaiAccent.copy(alpha = 0.18f)
         else -> WcaiSurfaceVariant
     }
     val fg = when {
@@ -135,7 +132,7 @@ fun LogsScreen(vm: MainViewModel) {
                 items(logs) { line ->
                     val color = when {
                         line.contains("[ERROR]") -> WcaiRed
-                        line.contains("[WARN]") -> Color(0xFFFBBF24)
+                        line.contains("[WARN]") -> WcaiAmber
                         else -> WcaiMuted
                     }
                     Text(line, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = color, modifier = Modifier.padding(vertical = 2.dp))

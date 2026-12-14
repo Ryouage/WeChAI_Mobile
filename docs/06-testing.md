@@ -1809,3 +1809,19 @@ OnePlus PJZ110，Android 17，分身 user 999。以下为北京时间。
 每条样本的插件、App、模型 HTTP 日志使用同一请求 ID。验收样本的模型 HTTP 发送、等待响应头、读取响应体分别为 179、132、330 ms。插件桥接包含 App 耗时，App 总耗时包含模型耗时。两条样本都小于本次观察阈值 10 秒，原有 15 秒长延迟未重现。
 
 JVM 427、插件仿真 209、主机测试 22 项通过，App 和测试 APK 已构建。HTTP 夹具注入的 110 ms 响应头等待、180 ms 正文等待分别测得 110、180 ms。证据目录为 `.gradle/review-user/reply-timing-20261213/`，含 `live-samples.jsonl`、计时安装包和回退文件。诊断构建未写入 `dist/`。实时观察已结束，ADB 转发已清理。后续出现长延迟时，应尽快按请求 ID 取 App 日志和插件日志。App 日志只保留本进程最近的记录。计时字段见[桥接协议 §3](02-bridge-protocol.md#3-post-v1event-核心)。
+
+### 18.38 12-14 暮光深色界面重构
+
+沿用固定深色模式，背景为 `#05050A`，卡片为 `#151422`。底部顺序为首页、模型、记忆、人格、设置。首页「触发规则」打开设置首项，「模拟聊天」移至快捷入口。首页和插件页共用插件在线状态与时间计算。未改桥接、计时、存储或插件逻辑。
+
+本地离线执行 `:app:testDebugUnitTest :app:assembleDebug :app:assembleDebugAndroidTest` 成功。JVM 429 项通过，0 失败、0 跳过，包含两项新增的主题对比度测试。构建日志在 `.gradle/twilight/build.log`，测试报告在 `app/build/reports/tests/testDebugUnitTest/index.html`。本次调试包证书 SHA-256 为 `eab9612dad18d536b214293824978964bd4127205f8d93655f60c900ca10b3a7`，与 §18.36 真机证书不同。未更新 dist 或真机，部署前需使用原签名重新打包并校验。
+
+构建时未提供 /dev/kvm，未运行模拟器测试。待隔离模拟器复核首页状态与开关、底栏和系统栏、横向筛选、长文本及大字体下的按钮和弹窗。
+
+### 18.39 12-14 暮光真机覆盖安装
+
+对 §18.38 的 App APK 用原调试签名重签，证书与 §18.36 一致。PJZ110 上原 APK 与 §18.37 计时版哈希一致，已备份。执行保留数据覆盖安装，设备 APK SHA-256 与暮光包相同，均为 `da6b78aa68fa25fbfe022bca03509c17ba66f35819e40e0b50e6acbeb1560474`。App 沿用 1.8.2（32），未重启微信、未更新插件或 dist。
+
+机主和分身设置摘要、数据库 inode 和大小、分身插件 config.prop 摘要均未变。两个前台服务运行，机主保持暂停且未配置模型，分身引擎 ready，自动 ASR 关闭。用户操作分身 App，实测 1080×2376、420 dpi 下首页渐变、四格状态、统计、底部导航和记忆页筛选及卡片，未见文字重叠。安装后首次截图为「等待连接」。14:55:00.281 分身插件自然心跳到达，复查前台首页显示「在线」，引擎保持 ready。证据见 `heartbeat.log`、`online.png` 和 `final.json`。本轮未发真实消息。
+
+本机证据在 `.gradle/twilight/`，包括 `WeChatAI-1.8.2-twilight.apk`、`rollback.apk`、`before.json`、`after.json`、`home.png` 和 `memory.png`。截图仅供本机复核。

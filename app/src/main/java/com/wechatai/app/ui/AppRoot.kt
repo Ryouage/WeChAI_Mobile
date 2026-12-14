@@ -1,14 +1,17 @@
 package com.wechatai.app.ui
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.List
-import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -31,16 +34,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.wechatai.app.ui.theme.WcaiAccent
 import com.wechatai.app.ui.theme.WcaiBg
-import com.wechatai.app.ui.theme.WcaiGreen
+import com.wechatai.app.ui.theme.WcaiMuted
 import com.wechatai.app.ui.theme.WcaiSurface
 import com.wechatai.app.ui.theme.WcaiText
+import com.wechatai.app.ui.theme.WcaiTint
 
 private data class TabItem(val id: String, val title: String, val icon: ImageVector)
 
@@ -61,9 +66,9 @@ fun AppRoot(viewModel: MainViewModel = viewModel()) {
     }
     val tabs = listOf(
         TabItem("home", "首页", Icons.Filled.Home),
-        TabItem("memory", "记忆", Icons.Filled.List),
+        TabItem("model", "模型", Icons.Filled.Star),
+        TabItem("memory", "记忆", Icons.AutoMirrored.Filled.List),
         TabItem("persona", "人格", Icons.Filled.Person),
-        TabItem("model", "模型", Icons.Filled.AccountCircle),
         TabItem("settings", "设置", Icons.Filled.Settings),
     )
     val title = when {
@@ -102,7 +107,7 @@ fun AppRoot(viewModel: MainViewModel = viewModel()) {
         },
         topBar = {
             TopAppBar(
-                title = { Text(title, fontWeight = FontWeight.SemiBold) },
+                title = { Text(title, style = MaterialTheme.typography.headlineSmall) },
                 navigationIcon = {
                     if (sub != null) {
                         androidx.compose.material3.IconButton(onClick = {
@@ -110,7 +115,7 @@ fun AppRoot(viewModel: MainViewModel = viewModel()) {
                             subArg = null
                         }) {
                             Icon(
-                                Icons.Filled.KeyboardArrowLeft,
+                                Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                                 contentDescription = "返回",
                                 tint = WcaiText,
                             )
@@ -122,19 +127,26 @@ fun AppRoot(viewModel: MainViewModel = viewModel()) {
         },
         bottomBar = {
             if (sub == null) {
-                NavigationBar(containerColor = WcaiSurface) {
+                NavigationBar(
+                    modifier = Modifier.navigationBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                        .clip(RoundedCornerShape(32.dp)),
+                    containerColor = WcaiSurface,
+                    tonalElevation = 0.dp,
+                    windowInsets = WindowInsets(0, 0, 0, 0),
+                ) {
                     tabs.forEach { item ->
                         NavigationBarItem(
                             selected = tab == item.id,
                             onClick = { tab = item.id },
-                            icon = { Icon(item.icon, contentDescription = item.title) },
+                            icon = { Icon(item.icon, contentDescription = null) },
                             label = { Text(item.title) },
                             colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = Color(0xFF06240F),
-                                selectedTextColor = WcaiGreen,
-                                indicatorColor = WcaiGreen,
-                                unselectedIconColor = Color(0xFF8B949E),
-                                unselectedTextColor = Color(0xFF8B949E),
+                                selectedIconColor = WcaiAccent,
+                                selectedTextColor = WcaiAccent,
+                                indicatorColor = WcaiTint,
+                                unselectedIconColor = WcaiMuted,
+                                unselectedTextColor = WcaiMuted,
                             ),
                         )
                     }
@@ -155,6 +167,7 @@ fun AppRoot(viewModel: MainViewModel = viewModel()) {
                 else -> when (tab) {
                     "home" -> HomeScreen(
                         viewModel,
+                        onOpenRules = { tab = "settings" },
                         onOpenSimulator = { sub = "simulator" },
                         onOpenPlugin = { sub = "plugin" },
                         onOpenTools = { sub = "tools" },
