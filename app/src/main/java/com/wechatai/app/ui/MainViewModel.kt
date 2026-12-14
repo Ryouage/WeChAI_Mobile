@@ -69,8 +69,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _stats = MutableStateFlow<StoreStats>(StoreStats())
     val stats: StateFlow<StoreStats> = _stats.asStateFlow()
-    private val _persona = MutableStateFlow(PersonaState())
-    val persona: StateFlow<PersonaState> = _persona.asStateFlow()
+    private val _persona = MutableStateFlow<PersonaState?>(null)
+    val persona: StateFlow<PersonaState?> = _persona.asStateFlow()
     private val _memories = MutableStateFlow<List<MemoryItem>>(emptyList())
     val memories: StateFlow<List<MemoryItem>> = _memories.asStateFlow()
     private val _summaries = MutableStateFlow<List<ContactSummary>>(emptyList())
@@ -398,6 +398,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 else -> "本次巩固未产生更新"
             }
             showToast(message)
+        }
+    }
+
+    suspend fun extractTraits(prompt: String) = withContext(Dispatchers.IO) {
+        container.engine.consolidator.extractTraits(settings.value.provider, prompt)
+    }
+
+    fun changePersona(prompt: String, scores: com.wechatai.app.core.model.TraitVector?) {
+        viewModelScope.launch {
+            try {
+                _persona.value = withContext(Dispatchers.IO) { container.changePersona(prompt, scores) }
+                if (scores == null) _evolutions.value = emptyList()
+                showToast(if (scores == null) "已重置人格，可以重新编辑" else "已保存并锁定初始人格")
+            } catch (e: Exception) {
+                showToast("人格更新失败，请刷新后重试")
+            }
+            refresh()
         }
     }
 

@@ -70,9 +70,10 @@ object PromptBuilder {
         persona.boundaries.forEach { sb.append("- ").append(it).append('\n') }
         sb.append('\n')
 
-        if (config.basePersona.isNotBlank()) {
+        val initialPrompt = persona.activePrompt(config.basePersona)
+        if (initialPrompt.isNotBlank()) {
             sb.append("## 用户为你设定的初始人设（优先级高于上面的性格倾向）\n")
-            sb.append(config.basePersona.take(3000)).append("\n\n")
+            sb.append(initialPrompt.take(3000)).append("\n\n")
         }
 
         sb.append("## 当前对话对象\n")

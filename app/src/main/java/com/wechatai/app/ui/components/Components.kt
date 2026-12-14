@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
@@ -20,6 +21,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -32,6 +34,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -241,6 +245,37 @@ fun EmptyHint(text: String) {
     }
 }
 
+/** 保留 Material 的触控区域、步长和无障碍操作，只绘制滑块和两段轨道。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AppSlider(
+    label: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    steps: Int = 0,
+    enabled: Boolean = true,
+) {
+    val active = if (enabled) WcaiAccent else WcaiMuted
+    val inactive = if (enabled) WcaiOutline else WcaiSurfaceVariant
+    Slider(
+        modifier = modifier.semantics { contentDescription = label },
+        value = value,
+        valueRange = valueRange,
+        onValueChange = onValueChange,
+        steps = steps,
+        enabled = enabled,
+        thumb = { Spacer(Modifier.size(14.dp).background(active, CircleShape)) },
+        track = { state ->
+            val fraction = (state.value - valueRange.start) / (valueRange.endInclusive - valueRange.start)
+            Box(Modifier.fillMaxWidth().height(4.dp).background(inactive, CircleShape)) {
+                Spacer(Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).height(4.dp).background(active, CircleShape))
+            }
+        },
+    )
+}
+
 @Composable
 fun LabeledSlider(
     label: String,
@@ -255,15 +290,12 @@ fun LabeledSlider(
             Text(label, style = MaterialTheme.typography.bodyMedium)
             Text(valueText, style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
         }
-        Slider(
+        AppSlider(
+            label = label,
             value = value,
             onValueChange = onValueChange,
             valueRange = valueRange,
             steps = steps,
-            colors = androidx.compose.material3.SliderDefaults.colors(
-                thumbColor = WcaiAccent,
-                activeTrackColor = WcaiAccent,
-            ),
         )
     }
 }

@@ -330,15 +330,19 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
     // ---------- L3 人格 ----------
 
     override fun getPersona(): PersonaState {
-        readableDatabase.rawQuery("SELECT * FROM persona WHERE id=1", null).use { c ->
+        readableDatabase.rawQuery("""SELECT persona.*,
+            (SELECT value FROM kv WHERE key='persona_prompt') AS prompt,
+            (SELECT value FROM kv WHERE key='persona_editing') AS editing
+            FROM persona WHERE id=1""", null).use { c ->
             if (!c.moveToFirst()) {
-                val p = PersonaState(updatedAt = System.currentTimeMillis())
-                savePersona(p)
-                return p
+                // 未初始化时只读，避免并发首次读取覆盖已保存的人格。
+                return PersonaState()
             }
             return PersonaState(
                 name = c.getString(c.getColumnIndexOrThrow("name")) ?: "小满",
                 selfNarrative = c.getString(c.getColumnIndexOrThrow("self_narrative")) ?: "",
+                initialPrompt = c.getString(c.getColumnIndexOrThrow("prompt")),
+                editing = c.getString(c.getColumnIndexOrThrow("editing")) == "1",
                 traits = parseTraits(c.getString(c.getColumnIndexOrThrow("traits"))),
                 style = c.getString(c.getColumnIndexOrThrow("style")) ?: "",
                 values = parseStringList(c.getString(c.getColumnIndexOrThrow("values_json"))),
@@ -361,7 +365,23 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
             put("version", p.version)
             put("updated_at", p.updatedAt)
         }
-        writableDatabase.insertWithOnConflict("persona", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        check(writableDatabase.insertWithOnConflict("persona", null, cv, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
+    }
+
+    fun changePersona(legacy: String, prompt: String, scores: TraitVector?) = inTransaction { db ->
+        val current = getPersona()
+        val now = System.currentTimeMillis()
+        val next = if (scores == null) {
+            check(current.locked(legacy))
+            db.delete("evolutions", "target=?", arrayOf("persona"))
+            current.reset(legacy, now)
+        } else current.initialize(legacy, prompt, scores, now)
+        savePersona(next)
+        setMeta("persona_prompt", requireNotNull(next.initialPrompt))
+        setMeta("persona_editing", if (next.editing) "1" else "0")
+        setMeta(com.wechatai.app.core.agent.Consolidator.KEY_TURNS, "0")
+        deleteMeta(com.wechatai.app.core.agent.Consolidator.KEY_LAST_REFLECTION)
+        next
     }
 
     private fun parseTraits(s: String?): TraitVector = try {
@@ -555,7 +575,7 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
             put("key", key)
             put("value", value)
         }
-        writableDatabase.insertWithOnConflict("kv", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        check(writableDatabase.insertWithOnConflict("kv", null, cv, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
     }
 
     override fun deleteMeta(key: String) {

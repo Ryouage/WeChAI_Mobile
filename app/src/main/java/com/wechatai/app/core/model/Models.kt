@@ -181,7 +181,26 @@ data class PersonaState(
     val boundaries: List<String> = DEFAULT_BOUNDARIES,
     val version: Int = 1,
     val updatedAt: Long = 0L,
+    // null 表示旧版数据，提示词仍从设置读取。
+    val initialPrompt: String? = null,
+    val editing: Boolean = false,
 ) {
+    fun locked(legacy: String): Boolean =
+        !editing && (initialPrompt != null || version > 1 || legacy.isNotBlank() || traits != TraitVector.DEFAULT)
+
+    fun activePrompt(legacy: String) = if (editing) "" else initialPrompt ?: legacy
+
+    fun initialize(legacy: String, prompt: String, scores: TraitVector, now: Long): PersonaState {
+        check(!locked(legacy))
+        require(scores.values.keys == TraitVector.TRAIT_LABELS.keys && scores.values.values.all { it in 0.0..1.0 })
+        return copy(initialPrompt = prompt.trim(), editing = false, traits = scores, updatedAt = now)
+    }
+
+    fun reset(legacy: String, now: Long): PersonaState = copy(
+        initialPrompt = initialPrompt ?: legacy, editing = true, traits = TraitVector.DEFAULT,
+        version = 1, updatedAt = now, selfNarrative = "", style = "",
+    )
+
     companion object {
         val DEFAULT_VALUES = listOf("真诚", "尊重他人", "不伤害他人", "保护隐私", "承认不确定")
         val DEFAULT_BOUNDARIES = listOf(

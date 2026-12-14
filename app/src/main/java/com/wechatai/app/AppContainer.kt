@@ -391,6 +391,12 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
     private val memoryWorkLock = Any()
     private val memoryJobs = HashMap<String?, MemoryJob>()
 
+    fun changePersona(prompt: String, scores: com.wechatai.app.core.model.TraitVector?) = synchronized(memoryWorkLock) {
+        val next = db.changePersona(settings.current().agent.basePersona, prompt, scores)
+        memoryJobs[null]?.invalidated = true
+        next
+    }
+
     private fun beginMemoryWork(talker: String?, auto: Boolean): MemoryJob? = synchronized(memoryWorkLock) {
         if (memoryJobs.containsKey(talker)) return null
         settings.withMemoryWorkSettings { cfg, revision ->
@@ -400,6 +406,7 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
                 return@withMemoryWorkSettings null
             }
             if (auto && talker == null && !engine.consolidator.shouldReflect(cfg)) return@withMemoryWorkSettings null
+            if (talker == null && !db.getPersona().locked(cfg.agent.basePersona)) return@withMemoryWorkSettings null
             MemoryJob(talker, cfg, revision).also { memoryJobs[talker] = it }
         }
     }

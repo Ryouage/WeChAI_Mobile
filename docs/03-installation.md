@@ -50,8 +50,8 @@ adb install -r dist/WeChatAI-App-1.8.2-debug.apk
 
 | 交付物 | sha256 | 说明 |
 |---|---|---|
-| `dist/WeChatAI-App-1.8.2-debug.apk` | `da6b78aa68fa25fbfe022bca03509c17ba66f35819e40e0b50e6acbeb1560474` | 暮光深色 UI、分段计时，原签名，DB v3 |
-| `dist/WeChatAI-Plugin-1.4.8.zip` | `346bc161065b7a5d9bf45329dd11729daa4aa47b6cf6ec592ca34f4608805f49` | 含分段计时，构建 20261213a，与暮光 APK 内置文件一致 |
+| `dist/WeChatAI-App-1.8.2-debug.apk` | `9276928ab0ebf2694124f55f16f3b152a73df61f73353149f74839708adff9f9` | 真机细滑条版，含初始人格设置、暮光深色 UI 和分段计时，原签名，DB v3 |
+| `dist/WeChatAI-Plugin-1.4.8.zip` | `346bc161065b7a5d9bf45329dd11729daa4aa47b6cf6ec592ca34f4608805f49` | 含分段计时，构建 20261213a，与细滑条版 APK 内置文件一致 |
 | `dist/WeChatAI-App-1.8.1-debug.apk` | `0530802e6f08f2a288dc806c63e01eac35d1116bebaaf969d65ca564acfe18fb` | **历史交付（12-12 原签名）**，内置插件 1.4.7/20261207c，DB v3，含插件在线状态优化 |
 | `dist/WeChatAI-Plugin-1.4.7.zip` | `12232e7f5be7b1a2488f10a5481bce54c2449830075bea9f11911644733da134` | **历史插件（12-08）**，与 12-12 APK 内置副本逐字节一致 |
 | `dist/WeChatAI-Plugin-1.4.6.zip` | `e5192aee93c16bf15040c96cd862f78cb6928e16a82cefc4f221b8f5bbb5276e` | 12-07 历史交付插件（P2-B/P2-E） |

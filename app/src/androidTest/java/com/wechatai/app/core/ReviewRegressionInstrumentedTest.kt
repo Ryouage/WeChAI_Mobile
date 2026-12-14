@@ -695,7 +695,33 @@ class ReviewRegressionInstrumentedTest {
     }
 
     @Test
+    fun personaResetKeepsRelationshipsAndDiscardsPendingReflection() {
+        val db = container.db
+        val traits = com.wechatai.app.core.model.TraitVector.DEFAULT
+        container.changePersona("原提示词", traits)
+        db.addEvolution(com.wechatai.app.core.model.EvolutionRecord(target = "persona"))
+        db.addEvolution(com.wechatai.app.core.model.EvolutionRecord(target = "attitude:friend"))
+        db.setMeta(Consolidator.KEY_TURNS, "3")
+        db.setMeta(Consolidator.KEY_LAST_REFLECTION, "123")
+        responder = {
+            container.changePersona("", null)
+            """{"traits_delta":{"warmth":0.04}}"""
+        }
+        assertFalse(container.reflectNow())
+        assertFalse(container.reflectNow())
+        assertTrue(db.getPersona().editing)
+        assertEquals("原提示词", db.getPersona().initialPrompt)
+        assertEquals("0", db.meta(Consolidator.KEY_TURNS))
+        assertNull(db.meta(Consolidator.KEY_LAST_REFLECTION))
+        assertTrue(db.listEvolutions("persona", 10).isEmpty())
+        assertEquals(1, db.listEvolutions("attitude:friend", 10).size)
+        container.changePersona("", traits)
+        assertTrue(db.getPersona().locked(""))
+    }
+
+    @Test
     fun clearingContactDuringReflectionDiscardsItsResult() {
+        container.changePersona("测试", com.wechatai.app.core.model.TraitVector.DEFAULT)
         val talker = "wxid_clear_reflection"
         val marker = "private-reflection-fixture"
         container.db.insertMemory(MemoryItem(contactId = talker, text = marker))

@@ -399,6 +399,7 @@ def main():
         if token != TOKEN or latest != old or initial_revision != revision:
             raise RuntimeError("测试准备期间桥接配置已变化")
         settings = base_settings(TOKEN)
+        settings["agent"]["basePersona"] = "隔离测试人格"  # 模拟已有初始人设，允许反思
         save_settings(settings, revision, require_empty=True)
         if args.keep_data:
             recovery = "保留(--keep-data)"
