@@ -307,6 +307,7 @@ class BridgeController internal constructor(
                 .put("contacts", stats.contacts).put("replies_today", stats.repliesToday)
                 .put("persona_version", stats.personaVersion))
             .put("attitudes", attitudes)
+            .put("contact_bios", JSONObject(container.db.contactBios()))
             .put("summaries", summaries)
             .put("memories", memories)
             .put("tool_audit", audits)

@@ -13,6 +13,7 @@ import com.wechatai.app.core.llm.LlmRequest
 import com.wechatai.app.core.llm.ModelListClient
 import com.wechatai.app.core.llm.ModelMetaResolver
 import com.wechatai.app.core.media.LlmVisionDescriber
+import com.wechatai.app.core.memory.ContactBio
 import com.wechatai.app.core.memory.MemoryPolicy
 import com.wechatai.app.core.memory.StoreStats
 import com.wechatai.app.core.model.ChatEvent
@@ -58,6 +59,7 @@ data class ContactDetailData(
     val messages: List<com.wechatai.app.core.model.StoredMessage>,
     /** P2-4：该会话的记忆写入状态（inherit/on/off） */
     val memoryState: String = MemoryPolicy.STATE_INHERIT,
+    val userBio: String = "",
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -115,7 +117,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val rules = settings.value.relationships
         val owner = db.meta("plugin_login_wxid")
         _directoryOwner.value = owner.orEmpty()
-        _contacts.value = mergeContacts(attitudes, directory, db.memoryDisabledContacts()).map { entry ->
+        _contacts.value = mergeContacts(attitudes, directory, db.memoryDisabledContacts(), db.contactBios()).map { entry ->
             if (!rules.matches(owner, entry.contactId)) return@map entry
             val base = entry.attitude ?: ContactAttitude(entry.contactId, entry.displayName)
             entry.copy(attitude = rules.effective(base, owner))
@@ -459,6 +461,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 evolutions = container.db.listEvolutions("attitude:" + talker, 30),
                 messages = container.db.recentMessages(talker, 40),
                 memoryState = memoryStateOf(talker),
+                userBio = ContactBio.read(container.db, talker),
             )
         }
     }
@@ -484,12 +487,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveContactBio(talker: String, rawBio: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val saved = container.saveContactBio(talker, rawBio)
+                refreshContacts()
+                loadContactDetail(talker)
+                showToast(if (saved.isEmpty()) "简介已清空" else "简介已保存")
+            } catch (e: Exception) {
+                showToast("保存失败: " + e.message)
+            }
+        }
+    }
+
     fun clearContact(talker: String) {
         viewModelScope.launch(Dispatchers.IO) {
             container.clearContactData(talker)
+            val hasBio = ContactBio.read(container.db, talker).isNotBlank()
+            val isGroup = talker.endsWith("@chatroom")
             refresh()
             loadContactDetail(talker)
-            showToast("该联系人的数据已清空")
+            showToast(
+                when {
+                    isGroup && hasBio -> "本群数据已清空（已保留群简介）"
+                    isGroup -> "本群数据已清空"
+                    hasBio -> "该联系人的数据已清空（已保留手写简介）"
+                    else -> "该联系人的数据已清空"
+                }
+            )
         }
     }
 

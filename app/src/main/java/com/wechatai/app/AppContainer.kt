@@ -25,6 +25,7 @@ import com.wechatai.app.core.media.MediaCache
 import com.wechatai.app.core.media.VisionDescCache
 import com.wechatai.app.core.media.VisionDescStore
 import com.wechatai.app.core.memory.AgentStore
+import com.wechatai.app.core.memory.ContactBio
 import com.wechatai.app.core.memory.KvRetention
 import com.wechatai.app.core.memory.MemoryPolicy
 import com.wechatai.app.core.model.ChatEvent
@@ -536,6 +537,10 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
         if (value == null) db.deleteMeta(key) else db.setMeta(key, value)
         memoryJobs[talker]?.invalidated = true
         memoryJobs[null]?.invalidated = true
+    }
+
+    fun saveContactBio(talker: String, bio: String): String = withContact(talker) {
+        ContactBio.save(db, talker, bio)
     }
 
     fun clearContactData(talker: String) = withContact(talker) {

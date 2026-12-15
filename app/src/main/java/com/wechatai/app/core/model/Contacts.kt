@@ -1,5 +1,6 @@
 package com.wechatai.app.core.model
 
+import com.wechatai.app.core.memory.ContactBio
 import java.text.Collator
 import java.util.Locale
 
@@ -36,6 +37,7 @@ data class ContactListEntry(
     val attitude: ContactAttitude?,
     val directory: DirectoryContact? = null,
     val memoryDisabled: Boolean = false,
+    val userBio: String = "",
 ) {
     val fromDirectory: Boolean get() = attitude == null
     val kind: ContactKind get() = when {
@@ -58,16 +60,27 @@ fun mergeContacts(
     attitudes: List<ContactAttitude>,
     directory: List<DirectoryContact>,
     disabled: Set<String> = emptySet(),
+    bios: Map<String, String> = emptyMap(),
 ): List<ContactListEntry> {
     val remaining = directory.associateByTo(LinkedHashMap()) { it.wxid }
+    val remainingBios = LinkedHashMap<String, String>()
+    for ((id, raw) in bios) {
+        val bio = ContactBio.normalize(raw)
+        if (id.isNotBlank() && bio.isNotEmpty()) remainingBios[id] = bio
+    }
     return buildList {
         for (attitude in attitudes) {
             val id = attitude.contactId
             val contact = remaining.remove(id)
-            add(ContactListEntry(id, contactDisplayName(id, attitude, contact), attitude, contact, id in disabled))
+            val bio = remainingBios.remove(id).orEmpty()
+            add(ContactListEntry(id, contactDisplayName(id, attitude, contact), attitude, contact, id in disabled, bio))
         }
         for (contact in remaining.values) {
-            add(ContactListEntry(contact.wxid, contact.displayName, null, contact, contact.wxid in disabled))
+            val bio = remainingBios.remove(contact.wxid).orEmpty()
+            add(ContactListEntry(contact.wxid, contact.displayName, null, contact, contact.wxid in disabled, bio))
+        }
+        for ((id, bio) in remainingBios) {
+            add(ContactListEntry(id, id, null, null, id in disabled, bio))
         }
     }
 }

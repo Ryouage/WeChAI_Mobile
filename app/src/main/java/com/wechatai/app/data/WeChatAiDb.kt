@@ -6,6 +6,7 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.wechatai.app.core.memory.AgentStore
+import com.wechatai.app.core.memory.ContactBio
 import com.wechatai.app.core.memory.KvRetention
 import com.wechatai.app.core.memory.MemoryPolicy
 import com.wechatai.app.core.memory.StoreStats
@@ -568,6 +569,17 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
                     if (MemoryPolicy.stateOf(rows.getString(1)) == MemoryPolicy.STATE_OFF) {
                         add(rows.getString(0).removePrefix(MemoryPolicy.KEY_PREFIX))
                     }
+                }
+            }
+        }
+
+    fun contactBios(): Map<String, String> =
+        readableDatabase.rawQuery(DbSchema.CONTACT_BIOS, null).use { rows ->
+            buildMap {
+                while (rows.moveToNext()) {
+                    val id = rows.getString(0).removePrefix(ContactBio.KEY_PREFIX)
+                    val bio = ContactBio.normalize(rows.getString(1))
+                    if (id.isNotBlank() && bio.isNotEmpty()) put(id, bio)
                 }
             }
         }

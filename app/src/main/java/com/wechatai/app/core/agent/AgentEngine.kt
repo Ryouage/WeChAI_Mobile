@@ -22,6 +22,7 @@ import com.wechatai.app.core.media.VisionDescCache
 import com.wechatai.app.core.media.VisionDescResult
 import com.wechatai.app.core.media.VisionAttempt
 import com.wechatai.app.core.memory.AgentStore
+import com.wechatai.app.core.memory.ContactBio
 import com.wechatai.app.core.memory.KvRetention
 import com.wechatai.app.core.memory.MemoryPolicy
 import com.wechatai.app.core.memory.MemoryRetrieval
@@ -179,6 +180,7 @@ class AgentEngine(
         val agentName = settings.agent.agentName.ifBlank { persona.name }
         val attitude = relationshipFor(event, settings, now, persist = true)
         val summary = store.getSummary(contactId)
+        val (contactBio, groupBio) = resolveBios(event)
 
         val mediaFile = mediaCache?.readableFile(event.mediaPath)
         val rowEventId = event.eventId.ifBlank { requestId }
@@ -245,6 +247,8 @@ class AgentEngine(
                 imageDescription = imageDescription,
                 hasVoiceTranscript = !voiceTranscript.isNullOrBlank(),
                 hasCachedMedia = lastMedia != null,
+                contactBio = contactBio,
+                groupBio = groupBio,
             ),
             maxToolRounds = settings.agent.maxToolRounds,
         )
@@ -504,6 +508,7 @@ class AgentEngine(
         val persona = store.getPersona()
         val attitude = relationshipFor(event, settings, clock.now(), persist = false)
         val summary = store.getSummary(event.talker)
+        val (contactBio, groupBio) = resolveBios(event)
         val memories = MemoryRetrieval.retrieve(store, event.talker, event.text, settings.agent.memoryTopK, clock.now())
         return PromptBuilder.buildSystem(
             settings.agent,
@@ -518,6 +523,8 @@ class AgentEngine(
                 event.senderName, event.isGroup, event.groupName, event.memberCount, event.loginWxid,
                 event.msgType, event.mediaPath,
                 hasCachedMedia = lastMediaProvider?.invoke(event.talker) != null,
+                contactBio = contactBio,
+                groupBio = groupBio,
             ),
             settings.agent.maxToolRounds,
         )
@@ -757,6 +764,12 @@ class AgentEngine(
             return if (event.isGroup) active.forGroup() else active
         }
         return if (persist) store.withAttitudes { read() } else read()
+    }
+
+    private fun resolveBios(event: ChatEvent): Pair<String, String> {
+        val contactBio = event.personId?.let { ContactBio.read(store, it) }.orEmpty()
+        val groupBio = if (event.isGroup) ContactBio.read(store, event.talker) else ""
+        return contactBio to groupBio
     }
 
     private fun resolveDisplayName(event: ChatEvent): String {

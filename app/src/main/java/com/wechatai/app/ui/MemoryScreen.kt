@@ -14,9 +14,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,8 +29,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.wechatai.app.core.memory.ContactBio
 import com.wechatai.app.core.memory.MemoryPolicy
 import com.wechatai.app.core.model.ContactKind
 import com.wechatai.app.core.model.ContactListEntry
@@ -40,6 +44,7 @@ import com.wechatai.app.ui.components.AppTextField
 import com.wechatai.app.ui.components.EmptyHint
 import com.wechatai.app.ui.components.KeyValueRow
 import com.wechatai.app.ui.components.OptionButton
+import com.wechatai.app.ui.components.PrimaryButton
 import com.wechatai.app.ui.components.SecondaryButton
 import com.wechatai.app.ui.components.SectionCard
 import com.wechatai.app.ui.theme.WcaiAccent
@@ -208,6 +213,15 @@ internal fun ContactRow(contact: ContactListEntry, onClick: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text(contact.displayName, style = androidx.compose.material3.MaterialTheme.typography.titleMedium)
                 Text(contact.kind.title, style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = WcaiMuted)
+                if (contact.userBio.isNotBlank()) {
+                    Text(
+                        "简介：" + contact.userBio.replace('\n', ' '),
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = WcaiText,
+                    )
+                }
                 contact.attitude?.takeUnless { contact.kind == ContactKind.GROUP }?.let { a ->
                     Text(
                         "亲近 " + pct(a.affinity) + " · 信任 " + pct(a.trust) + " · 熟悉 " + pct(a.familiarity) + " · 忠诚 " + pct(a.loyalty),
@@ -261,12 +275,21 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
                     if (a.stance.isNotBlank()) KeyValueRow("关系立场", a.stance, WcaiAmber)
                     if (a.narrative.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
+                        Text("AI 印象（随聊天自动演化）", style = MaterialTheme.typography.labelSmall, color = WcaiMuted)
                         Text(a.narrative, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium)
                     }
                 } else {
                     Text("暂无关系档案", style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = WcaiMuted)
                 }
             }
+        }
+        item {
+            ContactBioCard(
+                talker = talker,
+                isGroup = isGroup,
+                savedBio = d.userBio,
+                onSave = { vm.saveContactBio(talker, it) },
+            )
         }
         item {
             // P2-4：按会话单独控制记忆写入（关闭后 memory_save 与自动巩固都跳过，对话照常）
@@ -365,10 +388,108 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
                 androidx.compose.material3.AlertDialog(
                     onDismissRequest = { confirmClear = false },
                     title = { Text("确认清空？") },
-                    text = { Text(if (isGroup) "将删除本群的消息、记忆和摘要，保留成员的个人关系和其他会话。"
-                        else "将删除此人的共享关系分数、演化记录、私聊数据及本地通讯录条目。群聊记录不受影响。") },
+                    text = { Text(if (isGroup) "将删除本群的消息、记忆和摘要，保留你手动编辑的群简介，以及成员的个人关系和其他会话。"
+                        else "将删除此人的共享关系分数、演化记录、私聊数据及本地通讯录条目。你手动编辑的联系人简介和群聊记录不受影响。") },
                     confirmButton = { TextButton(onClick = { confirmClear = false; vm.clearContact(talker) }) { Text("清空", color = WcaiRed) } },
                     dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("取消") } },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContactBioCard(
+    talker: String,
+    isGroup: Boolean,
+    savedBio: String,
+    onSave: (String) -> Unit,
+) {
+    var editing by rememberSaveable(talker) { mutableStateOf(false) }
+    var draft by rememberSaveable(talker) { mutableStateOf(savedBio) }
+    var confirmClearBio by remember { mutableStateOf(false) }
+    if (!editing) {
+        SectionCard {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(if (isGroup) "群简介" else "联系人简介", style = MaterialTheme.typography.titleMedium)
+                TextButton(onClick = { draft = savedBio; editing = true }) {
+                    Text(if (savedBio.isBlank()) "添加简介" else "编辑", color = WcaiAccent)
+                }
+            }
+            if (savedBio.isBlank()) {
+                Text(
+                    if (isGroup) "暂未设置群简介。可填写群定位、群规或发言风格，与 AI 自行形成的群摘要并行生效。"
+                    else "暂未设置简介。可填写对方身份、性格、偏好或相处方式，与 AI 自行形成的印象并行生效。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = WcaiMuted,
+                )
+            } else {
+                Text(savedBio, style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (isGroup) "由你手动维护，不会被 AI 自动改写；仅在本群生效，清空本群数据时保留。"
+                    else "由你手动维护，不会被 AI 自动改写；跨私聊和群聊生效，清空此联系人数据时保留。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = WcaiMuted,
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    TextButton(onClick = { confirmClearBio = true }) { Text("清空简介", color = WcaiRed) }
+                }
+            }
+        }
+        if (confirmClearBio) {
+            AlertDialog(
+                onDismissRequest = { confirmClearBio = false },
+                title = { Text("清空简介？") },
+                text = { Text("将删除你手动编辑的" + (if (isGroup) "群简介" else "联系人简介") + "，不影响聊天记录、记忆与 AI 印象。") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmClearBio = false
+                        onSave("")
+                    }) { Text("清空", color = WcaiRed) }
+                },
+                dismissButton = { TextButton(onClick = { confirmClearBio = false }) { Text("取消") } },
+            )
+        }
+    } else {
+        SectionCard {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(if (isGroup) "编辑群简介" else "编辑联系人简介", style = MaterialTheme.typography.titleMedium)
+                Text("${draft.length}/${ContactBio.MAX_CHARS}", style = MaterialTheme.typography.labelSmall, color = WcaiMuted)
+            }
+            Spacer(Modifier.height(8.dp))
+            AppTextField(
+                label = if (isGroup) "群简介（可选）" else "联系人简介（可选）",
+                value = draft,
+                onValueChange = { draft = it.take(ContactBio.MAX_CHARS) },
+                singleLine = false,
+                minLines = 4,
+                placeholder = if (isGroup) "例如：公司前端项目群，讨论技术需求为主，语气自然简洁…"
+                else "例如：大学室友，在杭州做产品经理，喜欢摄影和猫，说话比较直接…",
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (isGroup) "与 AI 的群摘要并行存在，AI 不会改写它。留空保存即可清空。"
+                else "与 AI 对 TA 的印象并行存在，AI 不会改写它。群聊中也会作为你的背景认知参考，并注意公开场合分寸。",
+                style = MaterialTheme.typography.bodySmall,
+                color = WcaiMuted,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SecondaryButton("取消", { editing = false; draft = savedBio }, Modifier.weight(1f))
+                PrimaryButton(
+                    "保存",
+                    { onSave(draft); editing = false },
+                    Modifier.weight(1f),
+                    enabled = ContactBio.normalize(draft) != savedBio,
                 )
             }
         }

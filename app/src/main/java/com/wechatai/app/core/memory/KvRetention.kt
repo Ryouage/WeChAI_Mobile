@@ -34,7 +34,10 @@ object KvRetention {
     /** vision_desc_* 条数上限（决策点 4 默认值） */
     const val VISION_DESC_MAX = 500
 
-    /** 该联系人拥有、且清空数据时必须删除的精确 kv 键（顺序稳定，便于断言） */
+    /**
+     * 该联系人拥有、且清空数据时必须删除的精确 kv 键（顺序稳定，便于断言）。
+     * `ContactBio.KEY_PREFIX` 有意不纳入此列表：单联系人清空时保留用户手写简介，仅在手动清空简介或全局 `clearAll()` 时删除。
+     */
     fun contactKeys(contactId: String): List<String> = listOf(
         MEDIA_LAST_PREFIX + contactId,
         LAST_CONSOLIDATED_PREFIX + contactId,
