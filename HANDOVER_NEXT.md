@@ -2,9 +2,11 @@
 
 **更新于 2026-12-16。** 新会话先读本页和 [§9 启动清单](#9-新会话启动检查清单)，再按任务查看相关验收记录。完整代码审查走 §10。
 
-## 下一会话从这里继续 · 12-16 初始人设省略默认名「小满」修复已真机覆盖安装，接续 12-15 稳定基线
+## 下一会话从这里继续 · 12-16 L1/L2 确定主语与私聊别名映射源码基线已提交，真机保持 12-16 交付包
 
-**12-16 修复配置初始人设时系统提示词仍注入默认名「小满」的问题，已原签名覆盖安装 PJZ110 并同步 `dist/`（[测试 §18.43](docs/06-testing.md#1843-12-16-初始人设省略默认名小满修复与真机覆盖安装)）。** 当 `persona.activePrompt(config.basePersona)` 非空时，[PromptBuilder](app/src/main/java/com/wechatai/app/core/agent/PromptBuilder.kt) 开头改为中性身份句（不再注入 `你叫「小满」`），并在初始人设标题明确姓名与角色设定以此为准（保留普通联系人非主人边界）；未配置有效初始人设或处于重置编辑草稿态时仍保留默认名。当前 PJZ110（`8d70e509`）已装最新原签名 APK（SHA-256 `9a5a3c4ebef444ceb87c9fd9dda1f0399433d18bdda0bedad716fc628f4ee75e`，内置插件 `1.4.11` / `20261215b`），分身微信运行同源插件 `1.4.11`（构建 `20261215b`），**`dist/` 已同步当前真机同款原签名 APK 与插件 `1.4.11` ZIP**（校验值见[安装文档 §2.1](docs/03-installation.md#21-交付物与-sha256-校验)）。机主 user 0 后台服务停止、回复暂停、插件 `1.4.3` 停用；分身 user 999 前台服务运行、引擎 `ready`、`DeepSeek_Flash` 开启 `webSearch=true`/`readUrl=true`（`thinkingParam=disabled`）、自动回复与群聊回复启用、自动 ASR 关闭、私聊白名单保持仅主账号 1 人。App JVM **477/477**、插件仿真 **216/216**。
+**12-16（后续源码基线）完成 L1/L2 确定主语、笔记归一化、群聊摘要/往事标题区分与私聊别名映射，已提交源码基线（[测试 §18.44](docs/06-testing.md#1844-12-16-l1l2-确定主语笔记归一化与私聊别名映射源码基线)）。** 新增 [MemorySubject](app/src/main/java/com/wechatai/app/core/memory/MemorySubject.kt) 与 `AgentStore.listContactsWithOwner()`，统一让 [Consolidator](app/src/main/java/com/wechatai/app/core/agent/Consolidator.kt)（L1/L2）、`memory_save`/`note_add`/`persona_note` 使用确定联系人或群成员名称并做代码侧归一化与去重升级；[PromptBuilder](app/src/main/java/com/wechatai/app/core/agent/PromptBuilder.kt) 区分「本群聊天摘要 / 本群相关往事」并在私聊补充通讯录备注/昵称映射（群聊与跨账号均严格隔离），[MemoryScreen](app/src/main/java/com/wechatai/app/ui/MemoryScreen.kt) 情景记忆显示来源标签。App JVM **491/491**（43 suites）、`:app:assembleDebug` 通过；DB 保持 v4、插件 `1.4.11` 与桥接协议不变。**本轮未刷新 `dist/` 或覆装真机**：PJZ110（`8d70e509`）与 `dist/` 仍为 §18.43 的 `9a5a3c4e…` 包。
+
+- **12-16 初始人设省略默认名「小满」修复已真机覆盖安装 PJZ110 并同步 `dist/`（[测试 §18.43](docs/06-testing.md#1843-12-16-初始人设省略默认名小满修复与真机覆盖安装)）。** 当 `persona.activePrompt(config.basePersona)` 非空时，[PromptBuilder](app/src/main/java/com/wechatai/app/core/agent/PromptBuilder.kt) 开头改为中性身份句（不再注入 `你叫「小满」`），并在初始人设标题明确姓名与角色设定以此为准（保留普通联系人非主人边界）；未配置有效初始人设或处于重置编辑草稿态时仍保留默认名。当前 PJZ110（`8d70e509`）已装最新原签名 APK（SHA-256 `9a5a3c4ebef444ceb87c9fd9dda1f0399433d18bdda0bedad716fc628f4ee75e`，内置插件 `1.4.11` / `20261215b`），分身微信运行同源插件 `1.4.11`（构建 `20261215b`），**`dist/` 已同步当前真机同款原签名 APK 与插件 `1.4.11` ZIP**（校验值见[安装文档 §2.1](docs/03-installation.md#21-交付物与-sha256-校验)）。机主 user 0 后台服务停止、回复暂停、插件 `1.4.3` 停用；分身 user 999 前台服务运行、引擎 `ready`、`DeepSeek_Flash` 开启 `webSearch=true`/`readUrl=true`（`thinkingParam=disabled`）、自动回复与群聊回复启用、自动 ASR 关闭、私聊白名单保持仅主账号 1 人。App JVM **477/477**、插件仿真 **216/216**。
 
 - **12-15 稳定基线已交付与验收（App JVM 475/475、插件仿真 216/216，详见[测试 §18.42](docs/06-testing.md#1842-12-15-deepseek-原生联网读链接微信链接卡片与真机稳定性验收)）**：
   1. **DeepSeek 原生联网与读链接**：[Config](app/src/main/java/com/wechatai/app/core/config/Config.kt)、[ModelProfiles](app/src/main/java/com/wechatai/app/core/config/ModelProfiles.kt)、[Llm](app/src/main/java/com/wechatai/app/core/llm/Llm.kt)、[PromptBuilder](app/src/main/java/com/wechatai/app/core/agent/PromptBuilder.kt)、[ReplySanitizer](app/src/main/java/com/wechatai/app/core/agent/ReplySanitizer.kt) 及模型编辑页新增独立 `webSearch`（`deepseek_web_search`）与 `readUrl`（`deepseek_read_url`）开关（默认关、视觉/ASR/记忆巩固不注入），保留本地 `web_search` 供非 DeepSeek 模型使用，暂未接入独立 `/v1/tools/search` 接口。真机实测确认触发服务端联网工具调用。
@@ -20,6 +22,8 @@
 - **后续可选推进**：见下方「待办与恢复条件」（如隔离模拟器复核暮光 UI 窄屏/大字体、或按需推进其他功能）。
 
 **当前状态**
+
+- **12-16 L1/L2 确定主语、笔记归一化与私聊别名映射源码基线已提交（尚未打包至 `dist/` 或装机）。** App JVM **491** 项全通过（43 suites，0 失败 0 跳过），`:app:assembleDebug` 通过；DB 保持 v4、插件 `1.4.11` 与桥接协议不变，待后续结合跨对象记忆设计或按需一并打包覆盖安装 PJZ110。
 
 - **12-16 初始人设省略默认名「小满」修复已原签名覆盖安装 PJZ110 并同步 `dist/`。** App 1.8.2（32）、DB v4（user 999）/ DB v3（user 0 停用未迁移）、插件 **1.4.11**（`20261215b`）。JVM **477** 项全通过（42 suites，0 失败 0 跳过），`:app:assembleDebug` 通过；真机 APK 与 `dist/WeChatAI-App-1.8.2-debug.apk` SHA-256 均为 `9a5a3c4ebef444ceb87c9fd9dda1f0399433d18bdda0bedad716fc628f4ee75e`，原签名证书 SHA-256 `a49d3249df5d979b5503835c5ba77df887a0f5a252a7a96acd87837740f85aee`，分身插件与 `dist/WeChatAI-Plugin-1.4.11.zip`（SHA-256 `122acd9d48de271c8831ce55b910bc0ca103670b8582ed30bd7a2edadd0b4280`）源码 9 文件逐字节一致；安装前后双用户设置哈希、数据库表行数与内容哈希、微信 PID、分身插件 `config.prop` 一致，user 0 停止，user 999 引擎 `ready`，本轮证据与回退包（`rollback.apk` 为 12-15 版 `144de69f…`）保存在 `.gradle/persona-name-1216/`。
 

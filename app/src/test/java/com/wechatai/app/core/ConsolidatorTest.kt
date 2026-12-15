@@ -10,7 +10,10 @@ import com.wechatai.app.core.config.ProviderConfig
 import com.wechatai.app.core.llm.HttpResponse
 import com.wechatai.app.core.memory.InMemoryAgentStore
 import com.wechatai.app.core.model.ChatEvent
+import com.wechatai.app.core.model.ContactAttitude
 import com.wechatai.app.core.model.ContactSummary
+import com.wechatai.app.core.model.ContactsBatch
+import com.wechatai.app.core.model.DirectoryContact
 import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.core.model.StoredMessage
 import org.junit.Assert.assertEquals
@@ -491,5 +494,204 @@ class ConsolidatorTest {
         assertEquals(0.98, active.loyalty, 1e-9)
         assertEquals(0.95, rules.copy(binding = "new").effective(base, "me").affinity, 1e-9)
         assertFalse(engine.buildDebugPrompt(event.copy(loginWxid = "other"), cfg).contains("特别重视的人"))
+    }
+
+    @Test
+    fun privateExtractionPromptAndStorageUseConcreteContactName() {
+        val store = InMemoryAgentStore()
+        val transport = smartTransport()
+        val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, transport)
+        engine.handleEvent(
+            ChatEvent(
+                eventId = "e-sub-1",
+                talker = "wxid_friend",
+                sender = "wxid_friend",
+                senderName = "张三",
+                text = "我喜欢牛油火锅，下周六要考试",
+                createTime = 1_700_000_000_000L,
+                loginWxid = "wxid_me",
+            ),
+            settings(),
+        )
+        Consolidator(store, Clock { 1_700_000_200_000L }, transport).consolidate("wxid_friend", "张三", settings())
+        val prompt = extractionBody(transport)
+        assertTrue("提示词应要求以联系人名称为主语", prompt.contains("必须以「张三」作为明确主语"))
+        assertTrue("提示词应禁止模糊代词", prompt.contains("禁止使用「对方」「用户」「TA」"))
+        assertTrue("对话记录应标注联系人名称", prompt.contains("张三：我喜欢牛油火锅"))
+
+        val stored = store.memoriesFor("wxid_friend", 10)
+        assertEquals(2, stored.size)
+        assertTrue(stored.all { it.text.startsWith("张三") && !it.text.contains("对方") })
+    }
+
+    @Test
+    fun privateExtractionResolvesDirectoryRemarkWhenDisplayNameIsRawWxid() {
+        val store = InMemoryAgentStore()
+        store.upsertContacts(
+            ContactsBatch(
+                ownerWxid = "wxid_me",
+                complete = true,
+                offset = 0,
+                contacts = listOf(DirectoryContact(wxid = "wxid_alice", nickname = "Alice", remark = "老张")),
+            ),
+            syncedAt = 1_700_000_000_000L,
+        )
+        store.appendMessages(
+            listOf(
+                StoredMessage(
+                    talker = "wxid_alice",
+                    sender = "wxid_alice",
+                    senderName = "",
+                    isSelf = false,
+                    text = "周末去爬山",
+                    createTime = 1_700_000_000_000L,
+                )
+            )
+        )
+        val transport = smartTransport()
+        Consolidator(store, Clock { 1_700_000_200_000L }, transport).consolidate("wxid_alice", "wxid_alice", settings())
+        val prompt = extractionBody(transport)
+        assertTrue("应解析出通讯录备注名", prompt.contains("必须以「老张」作为明确主语"))
+        val stored = store.memoriesFor("wxid_alice", 10)
+        assertTrue(stored.isNotEmpty())
+        assertTrue(stored.all { it.text.startsWith("老张") && !it.text.contains("对方") })
+    }
+
+    @Test
+    fun groupExtractionAttributesSpeakersDropsAmbiguousAndIsolatesPrivateAlias() {
+        val store = InMemoryAgentStore()
+        val room = "room-1@chatroom"
+        // 写入私聊备注与态度昵称，验证群提取提示词绝不泄露私聊别名
+        store.saveAttitude(ContactAttitude(contactId = "wxid_a", displayName = "私聊秘密备注A"))
+        store.upsertContacts(
+            ContactsBatch(
+                ownerWxid = "wxid_me",
+                complete = true,
+                offset = 0,
+                contacts = listOf(DirectoryContact(wxid = "wxid_a", nickname = "A", remark = "绝密好友备注")),
+            ),
+            syncedAt = 1_700_000_000_000L,
+        )
+        store.appendMessages(
+            listOf(
+                StoredMessage(
+                    talker = room, sender = "wxid_a", senderName = "阿明", isSelf = false,
+                    text = "我下周去上海", createTime = 1_700_000_000_000L,
+                ),
+                StoredMessage(
+                    talker = room, sender = "wxid_b", senderName = "小红", isSelf = false,
+                    text = "我周五请假", createTime = 1_700_000_001_000L,
+                ),
+            )
+        )
+        val transport = ScriptedTransport().apply {
+            responder = ScriptedTransport.Responder { _, body ->
+                when {
+                    body.contains("长期记忆提取器") -> ScriptedTransport.openAiText(
+                        """{"memories":[{"speaker":"阿明","kind":"event","text":"对方下周去上海","importance":7},{"speaker":"","kind":"fact","text":"对方喜欢喝奶茶","importance":6},{"speaker":"小红","kind":"event","text":"小红周五请假","importance":7}]}"""
+                    )
+                    body.contains("关系摘要") -> ScriptedTransport.openAiText("""{"summary":"群聊摘要","topics":["工作"]}""")
+                    body.contains("独立评估本群") -> ScriptedTransport.openAiText("""{"members":[]}""")
+                    else -> ScriptedTransport.openAiText("""{"type":"reply","text":"好"}""")
+                }
+            }
+        }
+        val report = Consolidator(store, Clock { 1_700_000_200_000L }, transport).consolidate(room, "项目群", settings())
+        val prompt = extractionBody(transport)
+        assertTrue(prompt.contains("本段发言成员：阿明、小红"))
+        assertTrue(prompt.contains("speaker"))
+        assertFalse("群提取不得泄露私聊态度名称", prompt.contains("私聊秘密备注A"))
+        assertFalse("群提取不得泄露通讯录备注", prompt.contains("绝密好友备注"))
+
+        val stored = store.memoriesFor(room, 10)
+        assertEquals(2, report.memoriesAdded)
+        assertEquals(listOf("小红周五请假", "阿明下周去上海").sorted(), stored.map { it.text }.sorted())
+    }
+
+    @Test
+    fun privateSummaryUsesConcreteSubjectAndResolvesDirectoryDisplayName() {
+        val store = InMemoryAgentStore()
+        store.upsertContacts(
+            ContactsBatch(
+                ownerWxid = "wxid_me",
+                complete = true,
+                offset = 0,
+                contacts = listOf(DirectoryContact(wxid = "wxid_bob", nickname = "Bob", remark = "老博")),
+            ),
+            syncedAt = 1_700_000_000_000L,
+        )
+        store.appendMessages(
+            listOf(
+                StoredMessage(
+                    talker = "wxid_bob",
+                    sender = "wxid_bob",
+                    senderName = "",
+                    isSelf = false,
+                    text = "最近在赶项目",
+                    createTime = 1_700_000_000_000L,
+                )
+            )
+        )
+        val transport = smartTransport()
+        val report = Consolidator(store, Clock { 1_700_000_200_000L }, transport).consolidate("wxid_bob", "wxid_bob", settings())
+        assertTrue(report.summarized)
+
+        val prompt = summaryBody(transport)
+        assertTrue(prompt.contains("必须以「老博」指代联系人"))
+        assertTrue(prompt.contains("禁止使用「对方」「用户」「TA」"))
+        assertTrue(prompt.contains("联系人：老博"))
+
+        val saved = requireNotNull(store.getSummary("wxid_bob"))
+        assertEquals("老博", saved.displayName)
+        assertFalse(saved.summary.contains("对方"))
+        assertTrue(saved.summary.contains("老博最近在准备考试"))
+    }
+
+    @Test
+    fun groupSummaryPromptMarksGroupSpeakersWithoutPrivateAliases() {
+        val store = InMemoryAgentStore()
+        val room = "room-sum@chatroom"
+        store.saveAttitude(ContactAttitude(contactId = "wxid_a", displayName = "私聊秘密备注A"))
+        store.upsertContacts(
+            ContactsBatch(
+                ownerWxid = "wxid_me",
+                complete = true,
+                offset = 0,
+                contacts = listOf(DirectoryContact(wxid = "wxid_a", nickname = "A", remark = "绝密好友备注")),
+            ),
+            syncedAt = 1_700_000_000_000L,
+        )
+        store.appendMessages(
+            listOf(
+                StoredMessage(
+                    talker = room, sender = "wxid_a", senderName = "阿明", isSelf = false,
+                    text = "周三上线", createTime = 1_700_000_000_000L,
+                ),
+                StoredMessage(
+                    talker = room, sender = "wxid_b", senderName = "小红", isSelf = false,
+                    text = "我负责测试", createTime = 1_700_000_001_000L,
+                ),
+            )
+        )
+        val transport = ScriptedTransport().apply {
+            responder = ScriptedTransport.Responder { _, body ->
+                when {
+                    body.contains("关系摘要") -> ScriptedTransport.openAiText("""{"summary":"阿明和小红讨论了周三上线","topics":["上线"]}""")
+                    body.contains("长期记忆提取器") -> ScriptedTransport.openAiText("""{"memories":[]}""")
+                    body.contains("独立评估本群") -> ScriptedTransport.openAiText("""{"members":[]}""")
+                    else -> ScriptedTransport.openAiText("""{"type":"reply","text":"好"}""")
+                }
+            }
+        }
+        val report = Consolidator(store, Clock { 1_700_000_200_000L }, transport).consolidate(room, "项目群", settings())
+        assertTrue(report.summarized)
+
+        val prompt = summaryBody(transport)
+        assertTrue(prompt.contains("这是群聊「项目群」"))
+        assertTrue(prompt.contains("【新的群聊记录】（群聊：项目群）"))
+        assertTrue(prompt.contains("本段发言成员：阿明、小红"))
+        assertFalse(prompt.contains("（对方："))
+        assertFalse(prompt.contains("私聊秘密备注A"))
+        assertFalse(prompt.contains("绝密好友备注"))
     }
 }

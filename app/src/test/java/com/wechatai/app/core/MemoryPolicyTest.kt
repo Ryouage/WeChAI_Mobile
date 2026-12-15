@@ -4,6 +4,8 @@ import com.wechatai.app.core.memory.InMemoryAgentStore
 import com.wechatai.app.core.memory.KvRetention
 import com.wechatai.app.core.memory.MemoryPolicy
 import com.wechatai.app.core.tools.MemorySaveTool
+import com.wechatai.app.core.tools.NoteAddTool
+import com.wechatai.app.core.tools.PersonaNoteTool
 import com.wechatai.app.core.tools.ToolContext
 import com.wechatai.app.core.tools.ToolRegistry
 import com.wechatai.app.core.config.AppSettings
@@ -141,6 +143,83 @@ class MemoryPolicyTest {
         store.deleteMeta("k")
         assertNull("deleteMeta 应真正删除键（而不是写空串）", store.meta("k"))
         assertFalse("inherit 语义依赖键不存在", MemoryPolicy.stateOf(store.meta("k")) == MemoryPolicy.STATE_OFF)
+    }
+
+    @Test
+    fun memorySaveToolNormalizesSubjectForPrivateAndGroupChats() {
+        val store = InMemoryAgentStore()
+        val registry = ToolRegistry(store)
+        val perms = ToolPermissions().withMode(MemorySaveTool.NAME, ToolPermissions.MODE_AUTO)
+
+        val privateCtx = context(store, memoryWriteAllowed = true).copy(subjectName = "张三")
+        val privateResult = registry.execute(
+            MemorySaveTool.NAME,
+            JSONObject().put("text", "对方喜欢喝黑咖啡").put("kind", "preference").put("importance", 8),
+            perms,
+            privateCtx,
+        )
+        assertTrue(privateResult.ok)
+        assertEquals(
+            "张三喜欢喝黑咖啡",
+            store.memoriesFor("wxid_x", 10).single().text,
+        )
+
+        val groupCtx = ToolContext(
+            requestId = "req-group",
+            talker = "room_1@chatroom",
+            contactId = "room_1@chatroom",
+            isGroup = true,
+            now = 1_700_000_000_000L,
+            search = com.wechatai.app.core.config.SearchConfig(),
+            transport = ScriptedTransport(),
+            store = store,
+            memoryWriteAllowed = true,
+            subjectName = "李四",
+        )
+        assertTrue(
+            registry.execute(
+                MemorySaveTool.NAME,
+                JSONObject().put("text", "对方周末去爬山"),
+                perms,
+                groupCtx,
+            ).ok
+        )
+        assertTrue(
+            registry.execute(
+                MemorySaveTool.NAME,
+                JSONObject().put("text", "王五每周五带团队打球"),
+                perms,
+                groupCtx,
+            ).ok
+        )
+        val groupTexts = store.memoriesFor("room_1@chatroom", 10).map { it.text }.toSet()
+        assertEquals(setOf("李四周末去爬山", "王五每周五带团队打球"), groupTexts)
+    }
+
+    @Test
+    fun noteAddAndPersonaNoteNormalizeVaguePronounsWithoutForcingPrefixOnPlainNotes() {
+        val store = InMemoryAgentStore()
+        val registry = ToolRegistry(store)
+        val perms = ToolPermissions()
+            .withMode("note_add", ToolPermissions.MODE_AUTO)
+            .withMode("persona_note", ToolPermissions.MODE_AUTO)
+        val ctx = context(store, memoryWriteAllowed = true).copy(subjectName = "张三")
+
+        assertTrue(registry.execute("note_add", JSONObject().put("text", "提醒对方明天带伞"), perms, ctx).ok)
+        assertTrue(registry.execute("note_add", JSONObject().put("text", "周六去买咖啡豆"), perms, ctx).ok)
+        assertTrue(registry.execute("persona_note", JSONObject().put("text", "TA最近说话更放松了"), perms, ctx).ok)
+        assertTrue(registry.execute("persona_note", JSONObject().put("text", "自己有时回复太快了"), perms, ctx).ok)
+
+        val stored = store.memoriesFor("wxid_x", 10).map { it.source to it.text }.toSet()
+        assertEquals(
+            setOf(
+                "note" to "提醒张三明天带伞",
+                "note" to "周六去买咖啡豆",
+                "persona_note" to "张三最近说话更放松了",
+                "persona_note" to "自己有时回复太快了",
+            ),
+            stored,
+        )
     }
 
     private fun context(store: InMemoryAgentStore, memoryWriteAllowed: Boolean): ToolContext = ToolContext(

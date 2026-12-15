@@ -65,6 +65,7 @@ interface AgentStore {
     fun listAttitudes(): List<ContactAttitude>
 
     fun listContacts(): List<DirectoryContact>
+    fun listContactsWithOwner(): List<DirectoryContact> = listContacts()
     /** Applies one directory batch and returns the resulting directory size. */
     fun upsertContacts(batch: ContactsBatch, syncedAt: Long): Int
 

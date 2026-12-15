@@ -513,6 +513,8 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
 
     override fun listContacts(): List<DirectoryContact> = readContacts(includeOwner = false)
 
+    override fun listContactsWithOwner(): List<DirectoryContact> = readContacts(includeOwner = true)
+
     fun readContacts(includeOwner: Boolean): List<DirectoryContact> =
         readableDatabase.rawQuery("SELECT wxid, nickname, remark, owner_wxid FROM contacts ORDER BY wxid", null).use { c ->
             buildList { while (c.moveToNext()) add(DirectoryContact(c.getString(0), c.getString(1), c.getString(2), if (includeOwner) c.getString(3) else "")) }

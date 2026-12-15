@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -99,15 +100,20 @@ fun MemoryScreen(vm: MainViewModel, onOpenContact: (String) -> Unit) {
                         )
                     }
                 }
+                val contactNames = remember(contacts) { contacts.associate { it.contactId to it.displayName } }
+                val ownerLabelOf: (MemoryItem) -> String = { m ->
+                    if (m.contactId == null) "共享" else contactNames[m.contactId] ?: m.contactId
+                }
                 val filtered = memories.filter { m ->
                     (filter == "all" || m.kind == filter) &&
-                        (query.isBlank() || m.text.contains(query, ignoreCase = true))
+                        (query.isBlank() || m.text.contains(query, ignoreCase = true) ||
+                            ownerLabelOf(m).contains(query, ignoreCase = true))
                 }
                 if (filtered.isEmpty()) {
                     EmptyHint("暂无记忆。和微信好友聊几句，或触发一次记忆巩固。")
                 } else {
                     LazyColumn(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(filtered) { m -> MemoryRow(m) { vm.deleteMemory(m.id) } }
+                        items(filtered) { m -> MemoryRow(m, ownerLabelOf(m)) { vm.deleteMemory(m.id) } }
                     }
                 }
             }
@@ -187,15 +193,18 @@ fun MemoryScreen(vm: MainViewModel, onOpenContact: (String) -> Unit) {
 }
 
 @Composable
-private fun MemoryRow(m: MemoryItem, onDelete: () -> Unit) {
+private fun MemoryRow(m: MemoryItem, ownerLabel: String, onDelete: () -> Unit) {
     SectionCard {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                kindLabel(m.kind),
+                kindLabel(m.kind) + if (ownerLabel.isNotBlank()) " · $ownerLabel" else "",
                 style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
                 color = WcaiAccent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
-            Spacer(Modifier.weight(1f))
+            Spacer(Modifier.width(8.dp))
             Text("重要度 " + m.importance + "/10 · " + android.text.format.DateFormat.format("MM-dd", m.createdAt), style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = WcaiMuted)
         }
         Spacer(Modifier.height(4.dp))

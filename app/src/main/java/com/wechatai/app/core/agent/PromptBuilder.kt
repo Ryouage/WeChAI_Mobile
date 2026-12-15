@@ -3,6 +3,7 @@ package com.wechatai.app.core.agent
 import com.wechatai.app.core.config.AgentConfig
 import com.wechatai.app.core.llm.LlmMessage
 import com.wechatai.app.core.memory.ContactBio
+import com.wechatai.app.core.memory.MemorySubject
 import com.wechatai.app.core.model.ContactAttitude
 import com.wechatai.app.core.model.ContactSummary
 import com.wechatai.app.core.model.MemoryItem
@@ -34,6 +35,8 @@ data class PromptContext(
     val nativeWebSearch: Boolean = false,
     /** 模型原生读取链接是否启用（由服务端内置工具执行） */
     val nativeReadUrl: Boolean = false,
+    /** 私聊联系人的其他历史别名/微信昵称（仅私聊有效） */
+    val contactAliases: List<String> = emptyList(),
 )
 
 object PromptBuilder {
@@ -91,14 +94,28 @@ object PromptBuilder {
         }
 
         sb.append("## 当前对话对象\n")
-        sb.append("对方：").append(ctx.contactName.ifBlank { "对方" })
+        val primaryName = ctx.contactName.ifBlank { "对方" }
+        sb.append("对方：").append(primaryName)
         if (ctx.isGroup) {
             sb.append("（群聊")
             if (!ctx.groupName.isNullOrBlank()) sb.append("「").append(ctx.groupName).append("」")
             if (ctx.memberCount != null && ctx.memberCount > 0) sb.append("，").append(ctx.memberCount).append(" 人")
             sb.append("，你是在群里说话，可以点名回复，但不要刷屏）")
         } else {
-            sb.append("（私聊）")
+            val cleanPrimary = MemorySubject.cleanName(primaryName)
+            val aliases = ctx.contactAliases
+                .asSequence()
+                .map { MemorySubject.cleanName(it) }
+                .filter { it.isNotEmpty() && it != primaryName && it != cleanPrimary }
+                .distinct()
+                .take(2)
+                .toList()
+            if (aliases.isEmpty()) {
+                sb.append("（私聊）")
+            } else {
+                sb.append("（私聊；又名/微信昵称：").append(aliases.joinToString("、"))
+                    .append("，历史记忆中这些称呼均指同一人）")
+            }
         }
         sb.append('\n')
 
@@ -147,12 +164,17 @@ object PromptBuilder {
             sb.append("身份边界：当前群发言者身份未确认，仅按普通群成员对待，不是你的主人、创建者或特殊绑定对象；不要称呼对方为「主人」或将其视为主人。\n")
         }
         if (summary != null && summary.summary.isNotBlank()) {
-            sb.append("你们的关系摘要：").append(summary.summary.take(1200)).append('\n')
-            if (summary.topics.isNotEmpty()) sb.append("常聊话题：").append(summary.topics.joinToString("、")).append('\n')
+            if (ctx.isGroup) {
+                sb.append("本群聊天摘要（仅代表本群公共讨论，不等于个人私聊经历）：").append(summary.summary.take(1200)).append('\n')
+                if (summary.topics.isNotEmpty()) sb.append("本群常聊话题：").append(summary.topics.joinToString("、")).append('\n')
+            } else {
+                sb.append("你们的关系摘要：").append(summary.summary.take(1200)).append('\n')
+                if (summary.topics.isNotEmpty()) sb.append("常聊话题：").append(summary.topics.joinToString("、")).append('\n')
+            }
         }
         sb.append('\n')
 
-        sb.append("## 你记得的相关往事\n")
+        sb.append(if (ctx.isGroup) "## 本群相关往事（按发言者区分，勿张冠李戴）\n" else "## 你记得的相关往事\n")
         if (memories.isEmpty()) {
             sb.append("（暂时没有特别相关的记忆，遇到不确定的事不要编造）\n")
         } else {

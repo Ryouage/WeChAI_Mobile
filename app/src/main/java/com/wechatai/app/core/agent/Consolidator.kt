@@ -9,6 +9,7 @@ import com.wechatai.app.core.llm.LlmRequest
 import com.wechatai.app.core.llm.LlmTransport
 import com.wechatai.app.core.memory.AgentStore
 import com.wechatai.app.core.memory.MemoryRetrieval
+import com.wechatai.app.core.memory.MemorySubject
 import com.wechatai.app.core.model.ChatEvent
 import com.wechatai.app.core.model.ContactSummary
 import com.wechatai.app.core.model.EvolutionRecord
@@ -87,20 +88,45 @@ class Consolidator(
         val groupMembers = if (group) GroupRelationships(msgs, base.lastPrivateOwner) else null
         val conversationName = if (group) base.displayName.ifBlank { talker } else displayName
         val previous = store.getSummary(talker)
+        val peerMsgsAll = msgs.filter { !it.isSelf }
+        val privateSubject = if (group) "" else MemorySubject.resolvePrivateSubject(
+            talker = talker,
+            displayName = displayName,
+            attitudeName = base.displayName,
+            directoryName = store.listContactsWithOwner().firstOrNull { it.wxid == talker }?.takeIf { c ->
+                base.lastPrivateOwner.isBlank() || c.ownerWxid.isBlank() || c.ownerWxid == base.lastPrivateOwner
+            }?.displayName,
+            peerMsgs = peerMsgsAll,
+        )
+        val summarySpeakers = if (group) MemorySubject.groupSpeakerNames(peerMsgsAll) else emptyList()
 
         val summaryObj = chatJson(
             settings.provider,
             "你是微信聊天记忆管理器。你只输出 JSON，不输出其他内容。",
-            buildSummaryPrompt(previous, msgs, conversationName),
+            buildSummaryPrompt(
+                previous = previous,
+                msgs = msgs,
+                displayName = conversationName,
+                isGroup = group,
+                subjectName = privateSubject,
+                speakerNames = summarySpeakers,
+            ),
         )
         if (!guard.isCurrent()) return canceled
 
         // L1 仅从对方的文本消息提取事实。占位过滤也兼容 v1 的历史数据。
-        val peerMsgs = msgs.filter { !it.isSelf && !isMediaMessage(it) && !isMediaPlaceholderOnly(it.text) }
+        val peerMsgs = peerMsgsAll.filter { !isMediaMessage(it) && !isMediaPlaceholderOnly(it.text) }
+        val groupSpeakers = if (group) MemorySubject.groupSpeakerNames(peerMsgs) else emptyList()
         val extractObj = if (peerMsgs.isEmpty()) null else chatJson(
             settings.provider,
             "你是一个长期记忆提取器。你只输出 JSON，不输出其他内容。",
-            buildExtractPrompt(peerMsgs, conversationName),
+            buildExtractPrompt(
+                msgs = peerMsgs,
+                displayName = conversationName,
+                isGroup = group,
+                subjectName = privateSubject,
+                speakerNames = groupSpeakers,
+            ),
         )
         if (!guard.isCurrent()) return canceled
 
@@ -118,12 +144,17 @@ class Consolidator(
             if (summaryObj != null) {
                 val summaryText = summaryObj.optString("summary", "").trim()
                 if (summaryText.isNotEmpty()) {
+                    val finalSummary = if (group) {
+                        summaryText.take(800)
+                    } else {
+                        MemorySubject.normalize(summaryText, privateSubject, ensureSubjectPrefix = false).take(800)
+                    }
                     val topics = Json.strList(summaryObj, "topics").take(8)
                     store.upsertSummary(
                         ContactSummary(
                             contactId = talker,
-                            displayName = conversationName,
-                            summary = summaryText.take(800),
+                            displayName = if (group) conversationName else privateSubject.ifBlank { conversationName },
+                            summary = finalSummary,
                             topics = topics,
                             messageCount = (previous?.messageCount ?: 0) + msgs.size,
                             updatedAt = now,
@@ -138,17 +169,23 @@ class Consolidator(
             if (extractObj != null) {
                 val arr = extractObj.optJSONArray("memories")
                 if (arr != null) {
-                    val existing = store.memoriesFor(talker, 300)
+                    val existing = store.memoriesFor(talker, 300).toMutableList()
                     for (i in 0 until minOf(arr.length(), 8)) {
                         val o = arr.optJSONObject(i) ?: continue
-                        val text = o.optString("text", "").trim()
-                        if (text.length < 3 || text.length > 300) continue
+                        val rawText = o.optString("text", "").trim()
+                        if (rawText.length < 3 || rawText.length > 300) continue
+                        val normalizedText = if (group) {
+                            MemorySubject.normalizeGroupMemory(rawText, o.optString("speaker", ""), groupSpeakers)
+                        } else {
+                            MemorySubject.normalize(rawText, privateSubject, ensureSubjectPrefix = true)
+                        }?.take(300) ?: continue
+                        if (normalizedText.length < 3) continue
                         val kind = o.optString("kind", MemoryKind.FACT).let { if (it in MemoryKind.ALL) it else MemoryKind.FACT }
                         val importance = Json.clampInt(o.optInt("importance", 5), 1, 10)
                         val candidate = MemoryItem(
                             contactId = talker,
                             kind = kind,
-                            text = text,
+                            text = normalizedText,
                             importance = importance,
                             tags = Json.strList(o, "tags").take(6),
                             source = "extract",
@@ -158,8 +195,11 @@ class Consolidator(
                         val merged = MemoryRetrieval.dedupe(existing, candidate)
                         if (merged != null) {
                             store.updateMemory(merged)
+                            val idx = existing.indexOfFirst { it.id == merged.id }
+                            if (idx >= 0) existing[idx] = merged
                         } else {
-                            store.insertMemory(candidate)
+                            val id = store.insertMemory(candidate)
+                            existing.add(candidate.copy(id = id))
                             memoriesAdded++
                         }
                     }
@@ -252,22 +292,51 @@ class Consolidator(
         }
     }
 
-    private fun buildSummaryPrompt(previous: ContactSummary?, msgs: List<StoredMessage>, displayName: String): String {
+    private fun buildSummaryPrompt(
+        previous: ContactSummary?,
+        msgs: List<StoredMessage>,
+        displayName: String,
+        isGroup: Boolean,
+        subjectName: String,
+        speakerNames: List<String>,
+    ): String {
         val sb = StringBuilder()
         sb.append("请把下面这段微信聊天记录压缩成一段关系摘要，供 AI 在之后聊天时回忆。\n")
-        if (msgs.first().talker.endsWith("@chatroom")) {
-            sb.append("这是群聊。仅概括本群讨论和待办，按发言者区分信息，不把多人合成同一人。\n")
-        } else sb.append("摘要只描述对方（用户）的信息、你们的关系与未完成话题；不要记录 AI 助手自己的自我介绍、客套话或自我描述。\n")
-        // P2-3 补充：聊天记录里的 [图片]/[表情包]/[语音]/[文件] 只是占位标记，
-        // 摘要模型看不到画面，禁止据此臆测或描述图片内容（与 L1「媒体不进」同口径，避免编造被固化成事实）。
-        sb.append("注意：记录中的 ").append(MEDIA_PLACEHOLDERS.joinToString("、")).append(" 只是占位标记，")
-        sb.append("你看不到图片/表情/语音/文件的任何内容；不要描述或猜测它们的画面与内容，也不要把「对方发了图片」写成具体事实。\n")
-        if (previous != null && previous.summary.isNotBlank()) {
-            sb.append("【之前的摘要】\n").append(previous.summary.take(800)).append("\n\n")
+        if (isGroup) {
+            val groupTitle = displayName.ifBlank { "未知群聊" }
+            sb.append("这是群聊「").append(groupTitle)
+                .append("」。仅概括本群讨论、重要事实和待办，按具体发言者名称区分信息，不要把多人合成同一人，")
+                .append("也不要使用「对方」「群友」「某人」「TA」等模糊代词指代发言者。\n")
+            // P2-3 补充：聊天记录里的 [图片]/[表情包]/[语音]/[文件] 只是占位标记，
+            // 摘要模型看不到画面，禁止据此臆测或描述图片内容（与 L1「媒体不进」同口径，避免编造被固化成事实）。
+            sb.append("注意：记录中的 ").append(MEDIA_PLACEHOLDERS.joinToString("、")).append(" 只是占位标记，")
+            sb.append("你看不到图片/表情/语音/文件的任何内容；不要描述或猜测它们的画面与内容，也不要把「对方发了图片」写成具体事实。\n")
+            if (previous != null && previous.summary.isNotBlank()) {
+                sb.append("【之前的摘要】\n").append(previous.summary.take(800)).append("\n\n")
+            }
+            sb.append("【新的群聊记录】（群聊：").append(groupTitle).append("）\n")
+            if (speakerNames.isNotEmpty()) {
+                sb.append("本段发言成员：").append(speakerNames.joinToString("、")).append("\n")
+            }
+            sb.append(transcript(msgs, 6000) { m -> MemorySubject.resolveGroupSpeakerName(m).ifBlank { m.sender } })
+            sb.append("\n输出 JSON：{\"summary\":\"更新后的群聊摘要（不超过300字，按发言者名称区分讨论要点、重要事实与待办）\",\"topics\":[\"话题1\",\"话题2\"]}")
+        } else {
+            val target = subjectName.ifBlank { displayName.ifBlank { "未知" } }
+            sb.append("摘要只描述「").append(target).append("」本人的信息、你与「").append(target)
+                .append("」的关系与未完成话题；必须以「").append(target)
+                .append("」指代联系人，禁止使用「对方」「用户」「TA」等模糊代词；不要记录 AI 助手自己的自我介绍、客套话或自我描述。\n")
+            // P2-3 补充：聊天记录里的 [图片]/[表情包]/[语音]/[文件] 只是占位标记，
+            // 摘要模型看不到画面，禁止据此臆测或描述图片内容（与 L1「媒体不进」同口径，避免编造被固化成事实）。
+            sb.append("注意：记录中的 ").append(MEDIA_PLACEHOLDERS.joinToString("、")).append(" 只是占位标记，")
+            sb.append("你看不到图片/表情/语音/文件的任何内容；不要描述或猜测它们的画面与内容，也不要把「对方发了图片」写成具体事实。\n")
+            if (previous != null && previous.summary.isNotBlank()) {
+                sb.append("【之前的摘要】\n").append(previous.summary.take(800)).append("\n\n")
+            }
+            sb.append("【新的聊天记录】（联系人：").append(target).append("）\n")
+            sb.append(transcript(msgs, 6000) { target })
+            sb.append("\n输出 JSON：{\"summary\":\"更新后的关系摘要（不超过300字，以「").append(target)
+                .append("」为主语，包含关系氛围、重要事实、约定与未完成话题）\",\"topics\":[\"话题1\",\"话题2\"]}")
         }
-        sb.append("【新的聊天记录】（对方：").append(displayName.ifBlank { "未知" }).append("）\n")
-        sb.append(transcript(msgs, 6000))
-        sb.append("\n输出 JSON：{\"summary\":\"更新后的关系摘要（不超过300字，包含关系氛围、重要事实、约定与未完成话题）\",\"topics\":[\"话题1\",\"话题2\"]}")
         return sb.toString()
     }
 
@@ -284,17 +353,40 @@ class Consolidator(
         return t in MEDIA_PLACEHOLDERS
     }
 
-    private fun buildExtractPrompt(msgs: List<StoredMessage>, displayName: String): String {
+    private fun buildExtractPrompt(
+        msgs: List<StoredMessage>,
+        displayName: String,
+        isGroup: Boolean,
+        subjectName: String,
+        speakerNames: List<String>,
+    ): String {
         val sb = StringBuilder()
-        sb.append("从下面的微信聊天记录中提取值得长期记住的信息（事实、偏好、约定、重要事件、关系变化）。\n")
-        sb.append("只提取对方（用户）本人的信息；绝对不要提取 AI 助手自己的话、AI 的自我介绍、寒暄客套、临时信息。\n")
-        if (msgs.first().talker.endsWith("@chatroom")) {
-            sb.append("仅记录本群的事实和约定，按发言者标明归属，不确定时省略，最多 8 条。\n")
-        } else sb.append("每条独立、简短、具体，最多 8 条；memory 的 text 用「对方」指代用户，不要写成 AI 的第一人称。\n")
-        sb.append("如果对方只是打招呼或闲聊、没有长期信息，返回 {\"memories\":[]}。\n")
-        sb.append("对方：").append(displayName.ifBlank { "未知" }).append("\n")
-        sb.append(transcript(msgs, 5000)).append("\n")
-        sb.append("输出 JSON：{\"memories\":[{\"kind\":\"fact|preference|event|promise|relation\",\"text\":\"内容\",\"importance\":1-10,\"tags\":[\"标签\"]}]}")
+        if (isGroup) {
+            sb.append("从下面的微信群聊记录中提取值得长期记住的信息（事实、偏好、约定、重要事件、关系变化）。\n")
+            sb.append("只提取群成员本人的信息；绝对不要提取 AI 助手自己的话、AI 的自我介绍、寒暄客套、临时信息。\n")
+            sb.append("仅记录本群中各位发言者的事实和约定，每条独立、简短、具体，最多 8 条。\n")
+            sb.append("每条 memory 的 text 必须以具体发言者名称（与下方聊天记录中的发言者名称一致）作为明确主语，并在 speaker 字段填写该发言者名称；")
+                .append("禁止使用「对方」「用户」「群友」「某人」「有人」「TA」等模糊代词，也不要写成 AI 的第一人称；无法确定具体发言者时省略该条。\n")
+            sb.append("如果大家只是打招呼或闲聊、没有长期信息，返回 {\"memories\":[]}。\n")
+            sb.append("群聊：").append(displayName.ifBlank { "未知群聊" }).append("\n")
+            if (speakerNames.isNotEmpty()) {
+                sb.append("本段发言成员：").append(speakerNames.joinToString("、")).append("\n")
+            }
+            sb.append(transcript(msgs, 5000) { m ->
+                MemorySubject.resolveGroupSpeakerName(m).ifBlank { m.sender }
+            }).append("\n")
+            sb.append("输出 JSON：{\"memories\":[{\"speaker\":\"发言者名称\",\"kind\":\"fact|preference|event|promise|relation\",\"text\":\"内容\",\"importance\":1-10,\"tags\":[\"标签\"]}]}")
+        } else {
+            val target = subjectName.ifBlank { displayName.ifBlank { "未知" } }
+            sb.append("从下面的微信聊天记录中提取值得长期记住的信息（事实、偏好、约定、重要事件、关系变化）。\n")
+            sb.append("只提取对方（联系人「").append(target).append("」）本人的信息；绝对不要提取 AI 助手自己的话、AI 的自我介绍、寒暄客套、临时信息。\n")
+            sb.append("每条独立、简短、具体，最多 8 条；memory 的 text 必须以「").append(target)
+                .append("」作为明确主语，禁止使用「对方」「用户」「TA」等模糊代词指代，也不要写成 AI 的第一人称。\n")
+            sb.append("如果对方只是打招呼或闲聊、没有长期信息，返回 {\"memories\":[]}。\n")
+            sb.append("联系人：").append(target).append("\n")
+            sb.append(transcript(msgs, 5000) { target }).append("\n")
+            sb.append("输出 JSON：{\"memories\":[{\"kind\":\"fact|preference|event|promise|relation\",\"text\":\"内容\",\"importance\":1-10,\"tags\":[\"标签\"]}]}")
+        }
         return sb.toString()
     }
 
@@ -335,12 +427,16 @@ class Consolidator(
         return sb.toString()
     }
 
-    private fun transcript(msgs: List<StoredMessage>, maxChars: Int): String {
+    private fun transcript(
+        msgs: List<StoredMessage>,
+        maxChars: Int,
+        peerNameResolver: (StoredMessage) -> String = { m -> m.senderName.ifBlank { m.sender } },
+    ): String {
         val sb = StringBuilder()
         val fmt = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA)
         val ordered = msgs.sortedBy { it.createTime }
         for (m in ordered) {
-            val who = if (m.isSelf) "我" else m.senderName.ifBlank { m.sender }
+            val who = if (m.isSelf) "我" else peerNameResolver(m)
             sb.append("[").append(fmt.format(Date(m.createTime))).append("] ")
                 .append(who).append("：").append(m.text.take(300)).append("\n")
         }

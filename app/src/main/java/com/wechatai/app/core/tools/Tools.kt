@@ -5,6 +5,7 @@ import com.wechatai.app.core.config.ToolPermissions
 import com.wechatai.app.core.llm.LlmTransport
 import com.wechatai.app.core.memory.AgentStore
 import com.wechatai.app.core.memory.MemoryRetrieval
+import com.wechatai.app.core.memory.MemorySubject
 import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.core.model.MemoryKind
 import com.wechatai.app.core.model.ToolAudit
@@ -30,6 +31,7 @@ data class ToolContext(
      * 默认 true 以保持旧测试/旧调用点行为；真实运行路径一定会显式传值。
      */
     val memoryWriteAllowed: Boolean = true,
+    val subjectName: String = "",
 )
 
 data class ToolResult(val ok: Boolean, val output: String, val summary: String = "") {
@@ -77,14 +79,20 @@ class MemorySaveTool : AgentTool {
         const val NAME = "memory_save"
     }
 
-    override val description = "把值得长期记住的信息写入记忆"
-    override val argsHint = "{\"text\":\"要记住的内容\",\"kind\":\"fact|preference|event|promise\",\"importance\":1-10}"
+    override val description = "把值得长期记住的信息写入记忆（必须以具体联系人或群成员名称为主语，禁止用「对方」「用户」「TA」指代）"
+    override val argsHint = "{\"text\":\"以具体人名为主语的记忆内容\",\"kind\":\"fact|preference|event|promise\",\"importance\":1-10}"
     override fun run(ctx: ToolContext, args: JSONObject): ToolResult {
         // P2-4：会话级「记忆写入」开关（全局 off 已在 ToolRegistry.execute 前被拦，这里管会话级）
         if (!ctx.memoryWriteAllowed) return ToolResult.error("该会话未开启记忆写入（可在联系人档案里打开）")
-        val text = args.optString("text", "").trim()
+        val rawText = args.optString("text", "").trim()
+        if (rawText.isEmpty()) return ToolResult.error("text 不能为空")
+        if (rawText.length > 500) return ToolResult.error("内容过长")
+        val text = MemorySubject.normalize(
+            text = rawText,
+            subjectName = ctx.subjectName,
+            ensureSubjectPrefix = !ctx.isGroup,
+        ).take(500)
         if (text.isEmpty()) return ToolResult.error("text 不能为空")
-        if (text.length > 500) return ToolResult.error("内容过长")
         val kind = args.optString("kind", MemoryKind.FACT).let { if (it in MemoryKind.ALL) it else MemoryKind.FACT }
         val importance = Json.clampInt(args.optInt("importance", 6), 1, 10)
         val existing = ctx.store.memoriesFor(ctx.contactId, 200)
@@ -120,10 +128,17 @@ class TimeNowTool : AgentTool {
 
 class NoteAddTool : AgentTool {
     override val name = "note_add"
-    override val description = "记录一条个人笔记（备忘）"
-    override val argsHint = "{\"text\":\"笔记内容\"}"
+    override val description = "记录一条个人笔记/备忘（涉及联系人或群成员时须写具体名称，禁止用「对方」「用户」「TA」指代）"
+    override val argsHint = "{\"text\":\"笔记内容（涉及人物时写具体名称）\"}"
     override fun run(ctx: ToolContext, args: JSONObject): ToolResult {
-        val text = args.optString("text", "").trim()
+        val rawText = args.optString("text", "").trim()
+        if (rawText.isEmpty()) return ToolResult.error("text 不能为空")
+        if (rawText.length > 500) return ToolResult.error("内容过长")
+        val text = MemorySubject.normalize(
+            text = rawText,
+            subjectName = ctx.subjectName,
+            ensureSubjectPrefix = false,
+        ).take(500)
         if (text.isEmpty()) return ToolResult.error("text 不能为空")
         val id = ctx.store.insertMemory(
             MemoryItem(
@@ -150,10 +165,17 @@ class NoteListTool : AgentTool {
 
 class PersonaNoteTool : AgentTool {
     override val name = "persona_note"
-    override val description = "记录一条关于自己或这段关系的觉察，供日后人格反思参考"
-    override val argsHint = "{\"text\":\"觉察内容\"}"
+    override val description = "记录一条关于自己或这段关系的觉察（涉及联系人或群成员时须写具体名称，禁止用「对方」「用户」「TA」指代）"
+    override val argsHint = "{\"text\":\"觉察内容（涉及人物时写具体名称）\"}"
     override fun run(ctx: ToolContext, args: JSONObject): ToolResult {
-        val text = args.optString("text", "").trim()
+        val rawText = args.optString("text", "").trim()
+        if (rawText.isEmpty()) return ToolResult.error("text 不能为空")
+        if (rawText.length > 500) return ToolResult.error("内容过长")
+        val text = MemorySubject.normalize(
+            text = rawText,
+            subjectName = ctx.subjectName,
+            ensureSubjectPrefix = false,
+        ).take(500)
         if (text.isEmpty()) return ToolResult.error("text 不能为空")
         val id = ctx.store.insertMemory(
             MemoryItem(

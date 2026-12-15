@@ -138,6 +138,12 @@ class InMemoryAgentStore : AgentStore {
         contacts.values.sortedBy { it.wxid }
     }
 
+    override fun listContactsWithOwner(): List<DirectoryContact> = synchronized(contacts) {
+        contacts.values.sortedBy { it.wxid }.map {
+            if (it.ownerWxid.isNotBlank() || contactsOwner.isBlank()) it else it.copy(ownerWxid = contactsOwner)
+        }
+    }
+
     override fun upsertContacts(batch: ContactsBatch, syncedAt: Long): Int = synchronized(contacts) {
         if (contactsOwner != batch.ownerWxid || batch.startsSnapshot) contacts.clear()
         contactsOwner = batch.ownerWxid

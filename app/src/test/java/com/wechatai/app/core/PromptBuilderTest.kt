@@ -4,6 +4,7 @@ import com.wechatai.app.core.agent.PromptBuilder
 import com.wechatai.app.core.agent.PromptContext
 import com.wechatai.app.core.config.AgentConfig
 import com.wechatai.app.core.llm.LlmMessage
+import com.wechatai.app.core.model.ContactSummary
 import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.core.model.PersonaState
 import org.junit.Assert.assertEquals
@@ -395,6 +396,52 @@ class PromptBuilderTest {
         )
         assertTrue(editing.startsWith("你叫「小满」"))
         assertFalse(editing.contains("你叫阿林"))
+    }
+
+    @Test
+    fun groupPromptDistinguishesGroupSummaryAndMemoriesFromPrivateChat() {
+        val groupPrompt = PromptBuilder.buildSystem(
+            config = AgentConfig(agentName = "小满"),
+            agentName = "小满",
+            persona = PersonaState(),
+            attitude = null,
+            summary = ContactSummary(contactId = "room@chatroom", summary = "阿明和小红讨论上线", topics = listOf("上线")),
+            memories = listOf(MemoryItem(contactId = "room@chatroom", text = "阿明周三上线")),
+            toolDocs = "（无可用工具）",
+            now = 1_700_000_000_000L,
+            ctx = PromptContext(
+                contactName = "阿明",
+                isGroup = true,
+                groupName = "项目群",
+                contactAliases = listOf("秘密备注"),
+            ),
+            maxToolRounds = 2,
+        )
+        assertTrue(groupPrompt.contains("本群聊天摘要（仅代表本群公共讨论，不等于个人私聊经历）：阿明和小红讨论上线"))
+        assertTrue(groupPrompt.contains("本群常聊话题：上线"))
+        assertTrue(groupPrompt.contains("## 本群相关往事（按发言者区分，勿张冠李戴）"))
+        assertFalse(groupPrompt.contains("你们的关系摘要"))
+        assertFalse(groupPrompt.contains("秘密备注"))
+
+        val privatePrompt = PromptBuilder.buildSystem(
+            config = AgentConfig(agentName = "小满"),
+            agentName = "小满",
+            persona = PersonaState(),
+            attitude = null,
+            summary = ContactSummary(contactId = "wxid_a", summary = "张三很靠谱", topics = listOf("技术")),
+            memories = emptyList(),
+            toolDocs = "（无可用工具）",
+            now = 1_700_000_000_000L,
+            ctx = PromptContext(
+                contactName = "张三",
+                isGroup = false,
+                contactAliases = listOf("Leo", "张三", "对方"),
+            ),
+            maxToolRounds = 2,
+        )
+        assertTrue(privatePrompt.contains("对方：张三（私聊；又名/微信昵称：Leo，历史记忆中这些称呼均指同一人）"))
+        assertTrue(privatePrompt.contains("你们的关系摘要：张三很靠谱"))
+        assertTrue(privatePrompt.contains("## 你记得的相关往事"))
     }
 }
 

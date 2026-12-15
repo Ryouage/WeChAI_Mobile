@@ -27,6 +27,7 @@ import com.wechatai.app.core.memory.ContactBio
 import com.wechatai.app.core.memory.KvRetention
 import com.wechatai.app.core.memory.MemoryPolicy
 import com.wechatai.app.core.memory.MemoryRetrieval
+import com.wechatai.app.core.memory.MemorySubject
 import com.wechatai.app.core.model.AgentReply
 import com.wechatai.app.core.model.ChatEvent
 import com.wechatai.app.core.model.ContactAttitude
@@ -181,6 +182,8 @@ class AgentEngine(
         val displayName = resolveDisplayName(event)
         val persona = store.getPersona()
         val agentName = settings.agent.agentName.ifBlank { persona.name }
+        val previousAttitude = if (event.isGroup) null else store.getAttitude(event.talker)
+        val contactAliases = resolvePrivateAliases(event, displayName, previousAttitude)
         val attitude = relationshipFor(event, settings, now, persist = true)
         val summary = store.getSummary(contactId)
         val (contactBio, groupBio) = resolveBios(event)
@@ -257,6 +260,7 @@ class AgentEngine(
                 groupBio = groupBio,
                 nativeWebSearch = nativeWebSearch,
                 nativeReadUrl = nativeReadUrl,
+                contactAliases = contactAliases,
             ),
             maxToolRounds = settings.agent.maxToolRounds,
         )
@@ -363,6 +367,20 @@ class AgentEngine(
                             break
                         }
                         val toolSettings = liveSettings?.invoke() ?: settings
+                        val subjectName = if (event.isGroup) {
+                            MemorySubject.cleanName(event.senderName).ifBlank { MemorySubject.cleanName(event.sender) }
+                        } else {
+                            val login = event.loginWxid.orEmpty()
+                            MemorySubject.resolvePrivateSubject(
+                                talker = event.talker,
+                                displayName = displayName,
+                                attitudeName = attitude?.displayName.orEmpty(),
+                                directoryName = store.listContactsWithOwner().firstOrNull { it.wxid == event.talker }?.takeIf { c ->
+                                    login.isBlank() || c.ownerWxid.isBlank() || c.ownerWxid == login
+                                }?.displayName,
+                                peerMsgs = emptyList(),
+                            )
+                        }
                         val ctx = ToolContext(
                             requestId = requestId,
                             talker = event.talker,
@@ -374,6 +392,7 @@ class AgentEngine(
                             store = store,
                             // P2-4：会话级记忆写入开关（全局 off 时 isAllowed 已为 false）
                             memoryWriteAllowed = memoryWritingAllowed(event.talker, toolSettings),
+                            subjectName = subjectName,
                         )
                         val result = timing.measure("app_tool") {
                             toolRegistry.execute(parsed.tool, parsed.args, toolSettings.tools, ctx)
@@ -547,6 +566,8 @@ class AgentEngine(
 
     fun buildDebugPrompt(event: ChatEvent, settings: AppSettings): String {
         val persona = store.getPersona()
+        val previousAttitude = if (event.isGroup) null else store.getAttitude(event.talker)
+        val contactAliases = resolvePrivateAliases(event, event.senderName.ifBlank { resolveDisplayName(event) }, previousAttitude)
         val attitude = relationshipFor(event, settings, clock.now(), persist = false)
         val summary = store.getSummary(event.talker)
         val (contactBio, groupBio) = resolveBios(event)
@@ -571,6 +592,7 @@ class AgentEngine(
                 groupBio = groupBio,
                 nativeWebSearch = nativeWebSearch,
                 nativeReadUrl = nativeReadUrl,
+                contactAliases = contactAliases,
             ),
             settings.agent.maxToolRounds,
         )
@@ -824,6 +846,29 @@ class AgentEngine(
     private fun resolveDisplayName(event: ChatEvent): String {
         if (event.senderName.isNotBlank()) return event.senderName
         return if (event.isGroup) event.sender.ifBlank { "群成员" } else event.talker
+    }
+
+    private fun resolvePrivateAliases(
+        event: ChatEvent,
+        primaryName: String,
+        previousAttitude: ContactAttitude?,
+    ): List<String> {
+        if (event.isGroup) return emptyList()
+        val login = event.loginWxid.orEmpty()
+        val dir = store.listContactsWithOwner().firstOrNull { it.wxid == event.talker }?.takeIf { c ->
+            login.isBlank() || c.ownerWxid.isBlank() || c.ownerWxid == login
+        }
+        val attitudeAlias = previousAttitude?.takeIf { a ->
+            login.isBlank() || a.lastPrivateOwner.isBlank() || a.lastPrivateOwner == login
+        }?.displayName
+        val cleanPrimary = MemorySubject.cleanName(primaryName)
+        return listOf(dir?.remark, dir?.nickname, attitudeAlias)
+            .asSequence()
+            .map { MemorySubject.cleanName(it) }
+            .filter { it.isNotEmpty() && it != primaryName && it != cleanPrimary && it != event.talker }
+            .distinct()
+            .take(2)
+            .toList()
     }
 
     private fun mergeHistory(

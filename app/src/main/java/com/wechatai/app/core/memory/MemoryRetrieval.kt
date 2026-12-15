@@ -76,9 +76,11 @@ object MemoryRetrieval {
         for (e in existing) {
             if (e.contactId != incoming.contactId) continue
             if (similarity(e.text, incoming.text) >= 0.62) {
+                val preferIncoming = incoming.text.length > e.text.length ||
+                    (MemorySubject.hasVagueSubject(e.text) && !MemorySubject.hasVagueSubject(incoming.text))
                 return e.copy(
                     importance = maxOf(e.importance, incoming.importance),
-                    text = if (incoming.text.length > e.text.length) incoming.text else e.text,
+                    text = if (preferIncoming) incoming.text else e.text,
                     tags = (e.tags + incoming.tags).distinct().take(8),
                     confidence = maxOf(e.confidence, incoming.confidence),
                 )

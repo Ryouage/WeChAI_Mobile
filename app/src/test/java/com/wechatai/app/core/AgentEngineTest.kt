@@ -26,7 +26,10 @@ import com.wechatai.app.core.memory.InMemoryAgentStore
 import com.wechatai.app.core.memory.KvRetention
 import com.wechatai.app.core.memory.MemoryPolicy
 import com.wechatai.app.core.model.ChatEvent
+import com.wechatai.app.core.model.ContactAttitude
 import com.wechatai.app.core.model.ContactSummary
+import com.wechatai.app.core.model.ContactsBatch
+import com.wechatai.app.core.model.DirectoryContact
 import com.wechatai.app.core.model.HistoryItem
 import com.wechatai.app.core.model.MemoryItem
 import com.wechatai.app.core.model.StoredMessage
@@ -1697,6 +1700,73 @@ class AgentEngineTest {
         val iOld = body.indexOf("最早一句")
         val iNew = body.indexOf("稍后一句")
         assertTrue("历史应按时间升序进入提示词 (iOld=$iOld, iNew=$iNew)", iOld in 0 until iNew)
+    }
+
+    @Test
+    fun privatePromptIncludesDirectoryAndFormerAliasesWhileGroupAndOtherAccountsStayIsolated() {
+        val store = InMemoryAgentStore()
+        store.saveAttitude(
+            ContactAttitude(
+                contactId = "wxid_friend",
+                displayName = "旧昵称阿文",
+                lastPrivateOwner = "wxid_me",
+            )
+        )
+        store.upsertContacts(
+            ContactsBatch(
+                ownerWxid = "wxid_me",
+                complete = true,
+                offset = 0,
+                contacts = listOf(DirectoryContact(wxid = "wxid_friend", nickname = "Leo", remark = "张三")),
+            ),
+            syncedAt = 1_700_000_000_000L,
+        )
+        val transport = ScriptedTransport().apply {
+            responder = ScriptedTransport.Responder { _, _ ->
+                ScriptedTransport.openAiText("""{"type":"reply","text":"好"}""")
+            }
+        }
+        val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, transport)
+
+        val privateEvent = ChatEvent(
+            eventId = "evt-alias-priv",
+            talker = "wxid_friend",
+            sender = "wxid_friend",
+            senderName = "张三",
+            isGroup = false,
+            text = "还记得我吗",
+            createTime = 1_700_000_000_000L,
+            loginWxid = "wxid_me",
+        )
+        engine.handleEvent(privateEvent, settings())
+        val privateReq = transport.requests.last()
+        assertTrue(privateReq.contains("又名/微信昵称：Leo、旧昵称阿文"))
+
+        // 群聊不注入任何私聊备注或昵称别名
+        engine.handleEvent(
+            ChatEvent(
+                eventId = "evt-alias-grp",
+                talker = "room@chatroom",
+                sender = "wxid_friend",
+                senderName = "群里小明",
+                isGroup = true,
+                isAtMe = true,
+                groupName = "测试群",
+                text = "大家好",
+                createTime = 1_700_000_001_000L,
+                loginWxid = "wxid_me",
+            ),
+            settings(),
+        )
+        val groupReq = transport.requests.last()
+        assertFalse(groupReq.contains("又名/微信昵称"))
+        assertFalse(groupReq.contains("旧昵称阿文"))
+        assertFalse(groupReq.contains("Leo"))
+
+        // 其他登录账号不混用 wxid_me 的通讯录或旧态度别名
+        val otherAccountPrompt = engine.buildDebugPrompt(privateEvent.copy(loginWxid = "wxid_other"), settings())
+        assertFalse(otherAccountPrompt.contains("Leo"))
+        assertFalse(otherAccountPrompt.contains("旧昵称阿文"))
     }
 }
 

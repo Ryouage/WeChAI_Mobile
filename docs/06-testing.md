@@ -1878,3 +1878,15 @@ JVM 427、插件仿真 209、主机测试 22 项通过，App 和测试 APK 已�
 2. **单测与构建**：App JVM 单测 **477/477**（42 suites，0 失败 0 跳过；在 `PromptBuilderTest` 新增 `initialPersonaOmitsDefaultAgentNameAndElevatesPriority`、`blankOrEditingInitialPersonaKeepsDefaultAgentName` 并更新超长截断断言），`:app:assembleDebug` 通过。
 3. **真机原签名覆盖安装（PJZ110 `8d70e509`）**：原签名证书 SHA-256 `a49d3249df5d979b5503835c5ba77df887a0f5a252a7a96acd87837740f85aee`，新 APK SHA-256 `9a5a3c4ebef444ceb87c9fd9dda1f0399433d18bdda0bedad716fc628f4ee75e`。通过 `snapshot.py` 核对安装前后 `before.json`/`after.json`：双用户设置哈希（user 0 `a6701ed9137d` / user 999 `db5a0e502794`）、SQLite 表行数与内容哈希（user 0 DB v3 `3745831:81920` / user 999 DB v4 `3649011:167936`）、微信 PID 与分身插件 `config.prop`（`580a2d9e…`）全部一致；user 0 保持停止，user 999 桥接 `ready`（`1.8.2`、`paused=false`、`provider_web_search=true`、`provider_read_url=true`、`api_key_redacted=true`）。
 4. **证据与交付**：本机证据与回退包（`rollback.apk`，SHA-256 `144de69fd031b4a63c1bf2a6cfff9b42b12268485db4f4b49d1d94a99b4526a9`）保存在 `.gradle/persona-name-1216/`；已同步 `dist/WeChatAI-App-1.8.2-debug.apk`，内置 9 个插件文件与 `dist/WeChatAI-Plugin-1.4.11.zip` 及源码逐字节一致。
+
+### 18.44 12-16 L1/L2 确定主语、笔记归一化与私聊别名映射（源码基线）
+
+1. **改动内容（纯 App 侧；DB 保持 v4、插件 `1.4.11` 与桥接协议 v1 不变）**：
+   - `MemorySubject`：新增主语解析与模糊代词归一化工具（私聊按传入显示名 > 通讯录 > 态度 > 消息发言名解析，群聊仅用群内 `senderName`/`sender` 不读私聊备注；替换句首/句中「对方 / 用户 / TA」并转义特殊字符，多人群聊归属不明的模糊主语条目丢弃）。
+   - `Consolidator`：私聊/群聊 L1 情景记忆与 L2 关系摘要提取提示词均要求使用具体联系人或群成员名称为主语（群聊带成员列表与 `speaker` 归属），落库阶段执行 `MemorySubject` 归一化并在同批提取中实时更新去重候选。
+   - `MemorySaveTool`、`NoteAddTool`、`PersonaNoteTool`：接入 `ToolContext.subjectName` 并做模糊代词归一化（`memory_save` 私聊补全主语前缀，`note_add`/`persona_note` 仅替换模糊代词以保留普通备忘原文）。
+   - `MemoryRetrieval` 与 `MemoryScreen`：相似记忆去重合并时优先保留不含模糊主语的新文本；「记忆 → 情景记忆」列表展示来源联系人/群聊（或「共享」）并支持按来源名称搜索。
+   - `PromptBuilder`、`AgentEngine` 与 `AgentStore.listContactsWithOwner()`：群聊在提示词中将摘要与往事分别标注为「本群聊天摘要」和「本群相关往事」，避免与个人关系混用；私聊在存在不同备注/微信昵称/历史态度名称时注明别名映射，群聊不注入私聊别名，并通过 `listContactsWithOwner()` 按 `ownerWxid` 隔离不同登录账号的通讯录条目。
+2. **验证结果**：
+   - `./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon`：`BUILD SUCCESSFUL`，App JVM 单测 **491/491**（43 suites，0 失败 0 跳过；新增 `MemorySubjectTest` 5 项、`ConsolidatorTest` 5 项、`MemoryPolicyTest` 2 项、`PromptBuilderTest` 1 项、`AgentEngineTest` 1 项），`:app:assembleDebug` 编译通过。
+3. **部署状态**：本轮为源码基线提交，尚未刷新 `dist/` 或覆盖安装到真机 PJZ110（真机与 `dist/` 仍为 §18.43 的 `9a5a3c4e…` 包）。
