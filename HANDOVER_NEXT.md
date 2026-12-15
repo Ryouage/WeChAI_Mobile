@@ -1,15 +1,16 @@
-# WeChatAI 交接文档（App 1.8.2 / 插件 1.4.9）
+# WeChatAI 交接文档（App 1.8.2 / 插件 1.4.11）
 
 **更新于 2026-12-15。** 新会话先读本页和 [§9 启动清单](#9-新会话启动检查清单)，再按任务查看相关验收记录。完整代码审查走 §10。
 
-## 下一会话从这里继续 · 12-15 联系人独立简介与普通联系人非主人默认已部署真机，待补测真实对话与 UI
+## 下一会话从这里继续 · 12-15 DeepSeek 原生联网/读链接、微信链接卡片与稳定性修复已真机验收通过
 
-**12-15 新增「联系人/群独立简介」与「非特殊关系联系人默认非主人」已完成编码、JVM 全量单测（454 项通过）与真机保留数据覆盖安装。** 当前 PJZ110（`8d70e509`）已装最新原签名 APK（SHA-256 `6322d295adebfed4a91335e508def32ac2f4620674bcdfecb4b21795a36d0535`），**`dist/` 已同步至当前真机同款原签名 APK 与插件 1.4.9 ZIP**（校验值见[安装文档 §2.1](docs/03-installation.md#21-交付物与-sha256-校验)）。**真机真实微信对话与 UI 交互实测尚未进行（当前暂无实测条件），待下一会话有条件时补测。** 机主 user 0 后台服务停止、回复暂停、插件停用；分身 user 999 前台服务运行、引擎 `ready`（`/v1/debug/state` 已暴露 `contact_bios`）、自动回复与群聊回复启用、自动 ASR 关闭、私聊白名单保持仅主账号 1 人。
+**12-15 完成 DeepSeek 原生联网与读链接、微信链接卡片解析、插件崩溃修复、上游脱敏错误日志与瞬时重试、以及历史首条 `assistant` 400 修复，已真机实测验收并同步交付。** 当前 PJZ110（`8d70e509`）已装最新原签名 APK（SHA-256 `144de69fd031b4a63c1bf2a6cfff9b42b12268485db4f4b49d1d94a99b4526a9`，内置插件 `1.4.11`），分身微信运行同源插件 `1.4.11`（构建 `20261215b`），**`dist/` 已同步至当前真机同款原签名 APK 与插件 `1.4.11` ZIP**（校验值见[安装文档 §2.1](docs/03-installation.md#21-交付物与-sha256-校验)）。机主 user 0 后台服务停止、回复暂停、插件 `1.4.3` 停用；分身 user 999 前台服务运行、引擎 `ready`、`DeepSeek_Flash` 开启 `webSearch=true`/`readUrl=true`（`thinkingParam=disabled`）、自动回复与群聊回复启用、自动 ASR 关闭、私聊白名单保持仅主账号 1 人。
 
-- **12-15 本轮已交付改动（JVM 454/454 通过，AndroidTest 源码编译通过）**：
-  1. **联系人/群独立简介**：支持在「记忆 → 联系人 → 联系人档案」独立编辑「联系人简介 / 群简介」（上限 800 字，存 `kv` 表 `contact_bio_<id>`，DB 保持 v4、不改动插件）；与 AI 自行演化的印象（`stance`/`narrative`/`summary`）并行存在，巩固阶段不读取也不覆盖；个人简介跨私聊和群聊共享（群内附加公开分寸约束），单联系人/群清空时保留手写简介并在列表保留入口，全局清空一并清除。详见 [记忆与人格 §2](docs/04-memory-persona.md#个人关系与群聊隔离)。
-  2. **非特殊关系联系人默认非主人**：[PromptBuilder](app/src/main/java/com/wechatai/app/core/agent/PromptBuilder.kt) 与 [Consolidator](app/src/main/java/com/wechatai/app/core/agent/Consolidator.kt) 对未匹配特殊关系的私聊联系人、普通群成员及未识别群发言者显式注入「普通联系人 / 不是你的主人或特殊绑定对象」身份边界，避免初始人设中的「主人」外溢给普通联系人，且不泄露特殊称谓。
-  3. **12-15 真机保留数据覆盖安装（`.gradle/contact-bio-1215/`）**：使用原调试证书（`a49d3249...`）重签并 `adb install -r` 覆盖安装，回退包（12-14 群聊关系版 `40a73f92...`）与前后快照（`before.json` / `after.json`）留存同目录；两边微信 PID、双用户 `wechatai_settings.xml` 与数据库全部表摘要、分身插件 `config.prop` 均一致，user 0 服务保持停止（DB v3），user 999 引擎 `ready`。
+- **12-15 本轮已交付与验收（App JVM 475/475、插件仿真 216/216，详见[测试 §18.42](docs/06-testing.md#1842-12-15-deepseek-原生联网读链接微信链接卡片与真机稳定性验收)）**：
+  1. **DeepSeek 原生联网与读链接**：[Config](app/src/main/java/com/wechatai/app/core/config/Config.kt)、[ModelProfiles](app/src/main/java/com/wechatai/app/core/config/ModelProfiles.kt)、[Llm](app/src/main/java/com/wechatai/app/core/llm/Llm.kt)、[PromptBuilder](app/src/main/java/com/wechatai/app/core/agent/PromptBuilder.kt)、[ReplySanitizer](app/src/main/java/com/wechatai/app/core/agent/ReplySanitizer.kt) 及模型编辑页新增独立 `webSearch`（`deepseek_web_search`）与 `readUrl`（`deepseek_read_url`）开关（默认关、视觉/ASR/记忆巩固不注入），保留本地 `web_search` 供非 DeepSeek 模型使用，暂未接入独立 `/v1/tools/search` 接口。真机实测确认触发服务端联网工具调用。
+  2. **微信链接卡片解析与插件稳定性（`1.4.9 → 1.4.11` / `20261215b`）**：[Service.java](plugin/WeChatAI/src/Service.java) 与 [Bridge.java](plugin/WeChatAI/src/Bridge.java) 解析微信 `isLink()` 及网页类 `isApp()`（支持超过 16KB 的 CDATA XML 并防御 DOCTYPE/ENTITY），真机实测卡片可经 `deepseek_read_url` 读页回复。另定位修复 WAuxiliary `notify()` 缺 `smallIcon` 抛裸 `IllegalArgumentException` 穿透 BeanShell 导致分身微信崩溃的事故，移除后台 `notify()`/`toast()` 并在 worker 挂载 `UncaughtExceptionHandler`。
+  3. **脱敏错误日志、429/5xx 重试与首条 `assistant` 400 修复**：`UrlConnectionTransport` 有界读取非 2xx `errorStream`（≤4KB）并提取脱敏类别/错误码（不回显原始 `error.message` 或密钥）；`AgentEngine` 对主模型瞬时 `429`/`5xx` 做预算/暂停感知的单次重试并写 `WARN` 日志；同步修复 `OpenAiCompatibleClient` 历史窗口首条 `assistant` 触发 DeepSeek `HTTP 400 invalid_request_error`（「发两条才回一条」）及落库时间戳偶发早于入站时间的问题，用户真机连续对话确认通过。
+  4. **前置 12-15 联系人独立简介与普通联系人非主人边界**：已在 `1.8.2` 中合并交付，UI 交互与普通联系人非主人真实对话仍待按需抽空复核。
 
 - **12-14 上一轮完整通过项**（去标识化证据在 `.gradle/live-group-check/result.txt` 及各阶段 `post*_base.json`）：
   1. **群 A（`7316` 主账号、`8427` 非好友）**：均确认收到 1 条回复，群 A 独立建档，主账号沿用原档案且分数未变，非好友独立新建普通档案（15%/20%/0%/50%/0%）。
@@ -20,7 +21,9 @@
 
 **当前状态**
 
-- **12-15 联系人独立简介与普通联系人非主人边界已原签名覆盖安装 PJZ110（待补测真实对话与 UI）。** App 1.8.2（32）、DB v4、插件 1.4.9 不变。JVM 454 项全通过，`assembleDebug` 与 `compileDebugAndroidTestKotlin` 编译通过；真机 APK 与 `dist/WeChatAI-App-1.8.2-debug.apk` SHA-256 均为 `6322d295adebfed4a91335e508def32ac2f4620674bcdfecb4b21795a36d0535`，回退包（12-14 版）与校验快照保存在 `.gradle/contact-bio-1215/`。安装前后两边微信 PID、双用户设置、数据库表摘要及分身插件 `config.prop` 一致，user 0 保持停止（DB v3），user 999 引擎 `ready` 且 `/v1/debug/state` 已暴露 `contact_bios`；暂缺真机对话实测条件，尚未进行真实微信聊天与界面交互实测。
+- **12-15 原生联网/读链接、微信链接卡片与真机稳定性修复已原签名覆盖安装 PJZ110 并验收通过。** App 1.8.2（32）、DB v4（user 999）/ DB v3（user 0 停用未迁移）、插件 **1.4.11**（`20261215b`）。JVM **475** 项全通过，插件仿真 **216** 项全通过，`assembleDebug` 与 `compileDebugAndroidTestKotlin` 编译通过；真机 APK 与 `dist/WeChatAI-App-1.8.2-debug.apk` SHA-256 均为 `144de69fd031b4a63c1bf2a6cfff9b42b12268485db4f4b49d1d94a99b4526a9`，分身与 `dist/WeChatAI-Plugin-1.4.11.zip`（SHA-256 `122acd9d48de271c8831ce55b910bc0ca103670b8582ed30bd7a2edadd0b4280`）源码 9 文件逐字节一致，本轮证据与回退包保存在 `.gradle/native-web-1215/`、`.gradle/plugin-link-1215/`、`.gradle/llm-retry-1215/`、`.gradle/plugin-1411-1215/`、`.gradle/history-order-1215/`。user 0 保持停止（DB v3），user 999 引擎 `ready` 且启用 `DeepSeek_Flash` 原生联网/读链接。
+
+- **12-15（前序提交）联系人独立简介与普通联系人非主人边界已合并至当前 `1.8.2` 包（待抽空复核 UI 与普通联系人对话）。** 支持「联系人简介 / 群简介」独立编辑（`kv` 表 `contact_bio_<id>`，上限 800 字，巩固不覆盖）及普通联系人显式非主人边界；安装前后校验通过，该功能真实 UI 交互与普通联系人对话仍待按需抽空复核。
 
 - **12-14 群聊个人关系版已原签名覆盖安装 PJZ110 并完成全链路真机验收**。App 1.8.2、DB v4、插件 1.4.9 不变。用户要求保留数据、不重启微信。两边微信 PID 未变，双用户设置、数据库各 10 张业务及系统表原有行摘要及分身插件配置摘要均一致，机主服务保持停止，分身引擎 ready。JVM 446 项通过，Android 测试源码已编译。APK SHA-256 为 `40a73f92116584d3a42592fe0435782569a4bda08c8873fd5fca53d33a3dd910`，交付包、回退 APK 和校验摘要在 `.gradle/group-relationships/`。详见[个人关系与群聊隔离](docs/04-memory-persona.md#个人关系与群聊隔离)与[真机验收 §18.41](docs/06-testing.md#1841-12-14-跨群个人关系非好友转好友继承与私聊闭环真机验收)。群 A（`7316` 主账号、`8427` 非好友）、群 B 跨群共享（`9538`）、非好友转好友通讯录同步继承（`contacts` 3 → 4）以及临时放行白名单后的私聊闭环（`1649`）均已真机验收通过，三方隔离 `0/0/0`，测后白名单已恢复为仅主账号 1 人并复核 App 与插件 `config.prop` 一致。去标识化结果见 `.gradle/live-group-check/result.txt`。用户确认保留原联动，仅允许记忆写入的会话推动关系演化，真机全局 memory_save 关闭，分身已有特殊绑定。
 
@@ -53,14 +56,15 @@
 
 **操作约束**
 
-- 保持机主 user 0 的 App 自动回复暂停、插件 1.4.3 停用。分身 user 999 使用插件 1.4.9，自动回复启用，自动 ASR 关闭。保留两个用户的 App 设置、数据库、微信数据和 `config.prop`。
+- 保持机主 user 0 的 App 自动回复暂停、插件 1.4.3 停用。分身 user 999 使用插件 **1.4.11**（`20261215b`），自动回复启用，自动 ASR 关闭。保留两个用户的 App 设置、数据库、微信数据和 `config.prop`。
 - 保留 ColorOS 已开启的 WeChatAI 系统自启动和「完全允许后台行为」设置。
 - 现有手机禁止 `connectedDebugAndroidTest`、卸载 App、清空数据或运行整体替换设置的 E2E。设备 E2E 用隔离模拟器的全新次用户。操作手机界面、发消息或录音时请用户配合。新语音样本发往 ASR 服务或将转写交给主模型前，须另获用户同意。详见 [§0.0-9](docs/handover/history-2026-11-to-12.md#9-接续范围与保留现场)。
 - 接手先做只读检查。`resume.sh` 会尝试清除 ADB 正向和反向映射，并可能覆盖 `dist/` 交付包。需要主动重建时先看 §9 的运行说明。
 
 **待办与恢复条件**
 
-- **12-15 联系人独立简介与普通联系人非主人待真机实测。** 当前真机已部署同款新包（`6322d295...`），待有条件时在分身 App 与微信实测：① 添加/编辑/清空联系人及群简介、列表预览、单联系人清空后保留手写简介、与 AI 印象并行不覆盖；② 普通私聊/群聊联系人在未补充简介时默认不被认作主人、特殊关系主账号仍正常生效。
+- **12-15 联系人独立简介与普通联系人非主人待按需复核。** 待有需要时在分身 App 与微信复核：① 添加/编辑/清空联系人及群简介、列表预览、单联系人清空后保留手写简介、与 AI 印象并行不覆盖；② 普通私聊/群聊联系人在未补充简介时默认不被认作主人、特殊关系主账号仍正常生效。
+- **DeepSeek `/v1/tools/search` 独立搜索接口暂未接入。** 按用户决定当前优先使用 Chat Completions 原生工具 `deepseek_web_search`/`deepseek_read_url`，保留原有本地 `web_search` 工具供非 DeepSeek 模型扩展。
 - **暮光 UI 待复核。** 在隔离模拟器检查窄屏、大字体、横向筛选和弹窗，见[§18.38](docs/06-testing.md#1838-12-14-暮光深色界面重构)。
 - **后台存活后续候选。** 15、30 分钟边界已有单测。若整夜待机时自然出现足够长的通信间隔，可在真机补看「最近在线」「长时间未通信」及恢复显示。
 - **真实账号切换暂缓。** 等有兼容的微信与 WAuxiliary 环境，能登录并切换两个测试账号且正常加载插件，再验证转码期间切号的隔离护栏。
@@ -92,7 +96,7 @@
 
 ## 0. 一句话现状
 
-Android App 与 WAuxiliary 插件通过本机回环桥接。当前交付、设备状态及待办见 [首页](#wechatai-交接文档app-182--插件-148)。模块职责见 [架构设计 §2](docs/01-architecture.md#2-消息流)。
+Android App 与 WAuxiliary 插件通过本机回环桥接。当前交付、设备状态及待办见 [首页](#wechatai-交接文档app-182--插件-1411)。模块职责见 [架构设计 §2](docs/01-architecture.md#2-消息流)。
 
 - 模型配置库、视觉设置与 UI 历史见 §7.1。语音转写与占位回退见 [桥接协议](docs/02-bridge-protocol.md) 和 [归档 §0.0-31](docs/handover/history-2026-11-to-12.md#31-12-10-分身连续语音asr-503-回退与-6382-复测)。
 - 11-29 的分身适配与当前消息去重是历史修复，见 [归档 §0.0-1](docs/handover/history-2026-11-to-12.md#1-应用分身多用户-user-999已跑通--新增能力)、[§0.0-3](docs/handover/history-2026-11-to-12.md#3-修掉只说一句却说发了两声) 及 [测试报告 §18.9](docs/06-testing.md#189-多用户应用分身适配--当前消息重复问题修复2026-11-29app-181--插件-142)。当前分身部署方法见 [安装文档 §4.0](docs/03-installation.md#40-应用分身多用户部署)。
@@ -102,7 +106,7 @@ Android App 与 WAuxiliary 插件通过本机回环桥接。当前交付、设�
 
 ### 0.1 交接速览
 
-见 [首页的当前状态与操作约束](#wechatai-交接文档app-182--插件-148)。机主与分身的端口和部署差异见 [安装文档 §4.0](docs/03-installation.md#40-应用分身多用户部署)。
+见 [首页的当前状态与操作约束](#wechatai-交接文档app-182--插件-1411)。机主与分身的端口和部署差异见 [安装文档 §4.0](docs/03-installation.md#40-应用分身多用户部署)。
 
 ---
 
@@ -145,7 +149,7 @@ Android App 与 WAuxiliary 插件通过本机回环桥接。当前交付、设�
 ## 3. 环境与命令（直接复制可用）
 
 - 本地构建、插件打包和交付 SHA-256 见 [安装文档](docs/03-installation.md)。`resume.sh` 的运行影响见 §9。
-- 当前记录的设备为 OnePlus PJZ110（ADB 序列号 `8d70e509`）。App 1.8.2（versionCode 32，DB v3）装在 user 0 与 user 999。机主插件 1.4.3 停用，分身插件为 **1.4.8 / `20261213a`**，自动 ASR 关闭。真机操作先核对首页约束，验收记录见 [§0.0-29](docs/handover/history-2026-11-to-12.md#29-12-08-通讯录同步真机验收-pass用户确认-dist-刷新--合并-master)、[§0.0-30](docs/handover/history-2026-11-to-12.md#30-12-10-通讯录搜索稳定排序与真机验收)。
+- 当前记录的设备为 OnePlus PJZ110（ADB 序列号 `8d70e509`）。App 1.8.2（versionCode 32，user 999 为 DB v4、user 0 为 DB v3 停用态）装在 user 0 与 user 999。机主插件 1.4.3 停用，分身插件为 **1.4.11 / `20261215b`**，自动 ASR 关闭。真机操作先核对首页约束，验收记录见 [§18.41](docs/06-testing.md#1841-12-14-跨群个人关系非好友转好友继承与私聊闭环真机验收) 与 [§18.42](docs/06-testing.md#1842-12-15-deepseek-原生联网读链接微信链接卡片与真机稳定性验收)。
 
 插件仿真、隔离 E2E、Mock 联调与诊断命令见 [测试报告 §6](docs/06-testing.md#6-自动化资产)。当前基线和设备保护约束见首页。
 
