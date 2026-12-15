@@ -50,7 +50,7 @@ adb install -r dist/WeChatAI-App-1.8.2-debug.apk
 
 | 交付物 | sha256 | 说明 |
 |---|---|---|
-| `dist/WeChatAI-App-1.8.2-debug.apk` | `144de69fd031b4a63c1bf2a6cfff9b42b12268485db4f4b49d1d94a99b4526a9` | **当前交付（12-15 原签名）**，新增 DeepSeek 原生联网/读链接、非 2xx 脱敏错误日志与 429/5xx 单次重试、历史首条 `assistant` 裁剪与回复时间戳保序，含 12-15 联系人独立简介与普通联系人非主人边界，内置插件 1.4.11/20261215b，DB v4（已在 PJZ110 真机验收通过） |
+| `dist/WeChatAI-App-1.8.2-debug.apk` | `9a5a3c4ebef444ceb87c9fd9dda1f0399433d18bdda0bedad716fc628f4ee75e` | **当前交付（12-16 原签名）**，包含 12-16 初始人设省略默认名「小满」修复，以及 12-15 原生联网/读链接、非 2xx 脱敏日志与 429/5xx 单次重试、历史首条 `assistant` 修复与联系人独立简介，内置插件 1.4.11/20261215b，DB v4（已在 PJZ110 覆盖安装验收） |
 | `dist/WeChatAI-Plugin-1.4.11.zip` | `122acd9d48de271c8831ce55b910bc0ca103670b8582ed30bd7a2edadd0b4280` | **当前插件（12-15）**，支持微信链接卡片解析、移除后台 `notify()` 崩溃并增加 worker 异常兜底，构建 20261215b，与当前 1.8.2 APK 内置 9 个文件逐字节一致 |
 | `dist/WeChatAI-Plugin-1.4.9.zip` | `7d05ffad6f22b8ac9417dc18220675dbd7ce79272c3137a8202398cd98767895` | **历史插件（12-14）**，支持手动通讯录同步，构建 20261214a |
 | `dist/WeChatAI-Plugin-1.4.8.zip` | `346bc161065b7a5d9bf45329dd11729daa4aa47b6cf6ec592ca34f4608805f49` | **历史插件（12-13）**，含分段计时，构建 20261213a |
@@ -68,7 +68,7 @@ sha256sum dist/WeChatAI-App-1.8.2-debug.apk dist/WeChatAI-Plugin-1.4.11.zip
 Get-FileHash dist\WeChatAI-App-1.8.2-debug.apk, dist\WeChatAI-Plugin-1.4.11.zip -Algorithm SHA256
 ```
 
-> 安装前核对 SHA-256。当前 12-15 真机安装包与上表 1.8.2 APK 逐字节一致，内置的 9 个文件与插件 1.4.11 ZIP 及源码完全一致，已在 PJZ110 完成真机验收，详见[测试 §18.42](06-testing.md#1842-12-15-deepseek-原生联网读链接微信链接卡片与真机稳定性验收)。12-14 上一版真机全链路验收见[测试 §18.41](06-testing.md#1841-12-14-跨群个人关系非好友转好友继承与私聊闭环真机验收)。
+> 安装前核对 SHA-256。当前 12-16 真机安装包与上表 1.8.2 APK 逐字节一致，内置的 9 个文件与插件 1.4.11 ZIP 及源码完全一致，已在 PJZ110 完成覆盖安装验收，详见[测试 §18.43](06-testing.md#1843-12-16-初始人设省略默认名小满修复与真机覆盖安装)、[§18.42](06-testing.md#1842-12-15-deepseek-原生联网读链接微信链接卡片与真机稳定性验收) 与 [§18.41](06-testing.md#1841-12-14-跨群个人关系非好友转好友继承与私聊闭环真机验收)。
 >
 > **App 1.8.1 + 插件 1.4.7（2026-12-08 同步功能验收）**：**账号好友通讯录同步**——插件经 WAuxiliary `getFriendList()` 读好友（过滤群/公众号/系统账号/本人），≤200 条分批 POST `/v1/contacts`（令牌鉴权+限频+2MiB）；App DB v2→v3 新增 contacts 表（迁移只增表不丢数据，真机逐行验证），联系人列表=互动档案∪通讯录（「通讯录」徽标，备注优先）；清空数据代次护栏作废在途批次（409）；404/401 退避 1h/6h/24h。每次插件加载后首次心跳全量、同账号每 24h 一次；本地键 `wcai_contacts_sync_enabled` 默认开。真机验收见 [测试报告 §18.31](06-testing.md#1831-12-08-通讯录同步真机验收用户确认-pass) 和 [归档 §0.0-29](handover/history-2026-11-to-12.md#29-12-08-通讯录同步真机验收-pass用户确认-dist-刷新--合并-master)，离线交付见 [归档 §0.0-28](handover/history-2026-11-to-12.md#28-12-07-账号好友通讯录同步featcontact-sync-20261207离线交付真机验收已于-00-29-完成)。
 >
