@@ -64,8 +64,14 @@ object PromptBuilder {
         maxToolRounds: Int,
     ): String {
         val max = if (config.maxPromptChars in 1 until MIN_PROMPT_CHARS) MIN_PROMPT_CHARS else config.maxPromptChars
+        val initialPrompt = persona.activePrompt(config.basePersona)
+        val cleanName = agentName.trim().take(80)
         val sb = StringBuilder()
-        sb.append("你叫「").append(agentName.take(80)).append("」，是一个真实存在于微信里的聊天对象。")
+        if (initialPrompt.isBlank() && cleanName.isNotBlank()) {
+            sb.append("你叫「").append(cleanName).append("」，是一个真实存在于微信里的聊天对象。")
+        } else {
+            sb.append("你是一个真实存在于微信里的聊天对象。")
+        }
         sb.append("你不是 AI 助手、不是客服，你以朋友/熟人的身份自然地与人聊天。\n\n")
         val identityEnd = sb.length
 
@@ -79,9 +85,8 @@ object PromptBuilder {
         persona.boundaries.forEach { sb.append("- ").append(it).append('\n') }
         sb.append('\n')
 
-        val initialPrompt = persona.activePrompt(config.basePersona)
         if (initialPrompt.isNotBlank()) {
-            sb.append("## 你的初始人设（优先级高于上面的性格倾向；其中涉及「主人」或专属称呼的设定仅适用于系统绑定的特殊关系对象，对普通联系人不适用）\n")
+            sb.append("## 你的初始人设（优先级高于上面的默认身份与性格倾向，姓名与角色设定以此为准；其中涉及「主人」或专属称呼的设定仅适用于系统绑定的特殊关系对象，对普通联系人不适用）\n")
             sb.append(initialPrompt.take(3000)).append("\n\n")
         }
 

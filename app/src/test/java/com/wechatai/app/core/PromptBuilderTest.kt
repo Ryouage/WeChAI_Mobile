@@ -189,7 +189,8 @@ class PromptBuilderTest {
         )
         assertTrue("超长场景必须真的超过上限（否则用例无效）", hugePersona.length > maxChars)
         assertTrue("最终长度必须 ≤ maxPromptChars", prompt.length <= maxChars)
-        assertTrue("截断后仍保留开头的人设/身份", prompt.startsWith("你叫「小满」"))
+        assertTrue("截断后仍保留开头的身份说明", prompt.startsWith("你是一个真实存在于微信里的聊天对象。"))
+        assertFalse("配置了初始人设时不应注入默认名字", prompt.contains("小满"))
     }
 
     @Test
@@ -313,6 +314,87 @@ class PromptBuilderTest {
         val cut = PromptBuilder.truncateToBudget("x".repeat(500), 100)
         assertTrue("截断结果长度 = 上限", cut.length <= 100)
         assertTrue("极小的上限也只按长度裁剪", PromptBuilder.truncateToBudget("x".repeat(500), 3).length <= 3)
+    }
+
+    @Test
+    fun initialPersonaOmitsDefaultAgentNameAndElevatesPriority() {
+        val personaPrompt = "你叫阿林，性格直爽。"
+        val fromState = PromptBuilder.buildSystem(
+            config = AgentConfig(agentName = "小满"),
+            agentName = "小满",
+            persona = PersonaState(initialPrompt = personaPrompt),
+            attitude = null,
+            summary = null,
+            memories = emptyList(),
+            toolDocs = "（无可用工具）",
+            now = 1_700_000_000_000L,
+            ctx = PromptContext(contactName = "张三", isGroup = false),
+            maxToolRounds = 2,
+        )
+        val fromLegacy = PromptBuilder.buildSystem(
+            config = AgentConfig(agentName = "小满", basePersona = personaPrompt),
+            agentName = "小满",
+            persona = PersonaState(),
+            attitude = null,
+            summary = null,
+            memories = emptyList(),
+            toolDocs = "（无可用工具）",
+            now = 1_700_000_000_000L,
+            ctx = PromptContext(contactName = "张三", isGroup = false),
+            maxToolRounds = 2,
+        )
+        for (prompt in listOf(fromState, fromLegacy)) {
+            assertTrue(prompt.startsWith("你是一个真实存在于微信里的聊天对象。"))
+            assertFalse(prompt.contains("小满"))
+            assertTrue(prompt.contains("优先级高于上面的默认身份与性格倾向，姓名与角色设定以此为准"))
+            assertTrue(prompt.contains("其中涉及「主人」或专属称呼的设定仅适用于系统绑定的特殊关系对象，对普通联系人不适用"))
+            assertTrue(prompt.contains(personaPrompt))
+        }
+        val compact = PromptBuilder.buildSystem(
+            config = AgentConfig(agentName = "小满", maxPromptChars = PromptBuilder.MIN_PROMPT_CHARS),
+            agentName = "小满",
+            persona = PersonaState(initialPrompt = personaPrompt),
+            attitude = null,
+            summary = null,
+            memories = emptyList(),
+            toolDocs = "（无可用工具）",
+            now = 1_700_000_000_000L,
+            ctx = PromptContext(contactName = "张三", isGroup = false, msgType = "image", imageDescription = "一只猫"),
+            maxToolRounds = 2,
+        )
+        assertFalse(compact.contains("小满"))
+    }
+
+    @Test
+    fun blankOrEditingInitialPersonaKeepsDefaultAgentName() {
+        val blank = PromptBuilder.buildSystem(
+            config = AgentConfig(agentName = "小满", basePersona = "   "),
+            agentName = "小满",
+            persona = PersonaState(),
+            attitude = null,
+            summary = null,
+            memories = emptyList(),
+            toolDocs = "（无可用工具）",
+            now = 1_700_000_000_000L,
+            ctx = PromptContext(contactName = "张三", isGroup = false),
+            maxToolRounds = 2,
+        )
+        assertTrue(blank.startsWith("你叫「小满」"))
+
+        val editing = PromptBuilder.buildSystem(
+            config = AgentConfig(agentName = "小满", basePersona = "你叫阿林"),
+            agentName = "小满",
+            persona = PersonaState(initialPrompt = "你叫阿林", editing = true),
+            attitude = null,
+            summary = null,
+            memories = emptyList(),
+            toolDocs = "（无可用工具）",
+            now = 1_700_000_000_000L,
+            ctx = PromptContext(contactName = "张三", isGroup = false),
+            maxToolRounds = 2,
+        )
+        assertTrue(editing.startsWith("你叫「小满」"))
+        assertFalse(editing.contains("你叫阿林"))
     }
 }
 
