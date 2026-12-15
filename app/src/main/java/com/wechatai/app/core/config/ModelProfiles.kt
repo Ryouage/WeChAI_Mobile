@@ -31,6 +31,10 @@ data class ModelProfileEntry(
     val thinkingParam: String = "",
     /** reasoning_effort 取值；"" = 不添加该参数 */
     val reasoningEffort: String = "",
+    /** 原生联网搜索开关（OpenAI 兼容端点注入 deepseek_web_search，默认关闭） */
+    val webSearch: Boolean = false,
+    /** 原生读取链接开关（OpenAI 兼容端点注入 deepseek_read_url，默认关闭） */
+    val readUrl: Boolean = false,
 ) {
     /** 显示名：模型名称备注，未填回落模型名 */
     fun displayName(): String = note.trim().ifBlank { model }
@@ -44,10 +48,19 @@ data class ModelProfileEntry(
         return parts.joinToString("+").ifBlank { "无" }
     }
 
+    /** 原生联网能力摘要（列表副标题用） */
+    fun webToolsLabel(): String = when {
+        webSearch && readUrl -> "联网+读链接"
+        webSearch -> "联网"
+        readUrl -> "读链接"
+        else -> ""
+    }
+
     fun toJson(): JSONObject = JSONObject().apply {
         put("model", model); put("note", note)
         put("contextTokens", contextTokens)
         put("thinkingParam", thinkingParam); put("reasoningEffort", reasoningEffort)
+        put("webSearch", webSearch); put("readUrl", readUrl)
     }
 
     companion object {
@@ -62,6 +75,8 @@ data class ModelProfileEntry(
                 // 旧字段迁移：thinkingEnabled=true → thinkingParam=enabled
                 thinkingParam = o.optString("thinkingParam", if (o.optBoolean("thinkingEnabled", false)) "enabled" else ""),
                 reasoningEffort = o.optString("reasoningEffort", legacyEffort),
+                webSearch = o.optBoolean("webSearch", false),
+                readUrl = o.optBoolean("readUrl", false),
             )
         }
 

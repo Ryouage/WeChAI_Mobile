@@ -133,7 +133,10 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
         clock = Clock.SYSTEM,
         transport = transport,
         visionDescriber = visionDescriber,
-        logger = { msg -> log("INFO", msg) },
+        logger = { msg ->
+            val level = if (msg.startsWith("模型调用失败") || msg.startsWith("模型调用瞬时失败") || msg.startsWith("模型返回空回复")) "WARN" else "INFO"
+            log(level, msg)
+        },
         // Phase C3：把本会话最近一张已缓存媒体交给引擎（用于 AI 明确要求时重发）
         lastMediaProvider = { talker -> lastMedia(talker) },
         // C4.1 描述缓存 + C4.3 调用统计

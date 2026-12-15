@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
@@ -89,13 +91,20 @@ fun ModelEditScreen(vm: MainViewModel, profileId: String, onBack: () -> Unit) {
         )
     }
 
-    fun buildProvider(model: String): ProviderConfig = ProviderConfig(
-        type = apiFormat,
-        name = note.trim().ifBlank { "测试" },
-        baseUrl = baseUrl.trim(),
-        apiKey = apiKey.trim(),
-        model = model,
-    )
+    fun buildProvider(model: String): ProviderConfig {
+        val entry = selected[model]
+        return ProviderConfig(
+            type = apiFormat,
+            name = note.trim().ifBlank { "测试" },
+            baseUrl = baseUrl.trim(),
+            apiKey = apiKey.trim(),
+            model = model,
+            thinkingParam = entry?.thinkingParam ?: "",
+            reasoningEffort = entry?.reasoningEffort ?: "",
+            webSearch = entry?.webSearch ?: false,
+            readUrl = entry?.readUrl ?: false,
+        )
+    }
 
     fun save() {
         if (baseUrl.trim().isBlank()) {
@@ -184,9 +193,10 @@ fun ModelEditScreen(vm: MainViewModel, profileId: String, onBack: () -> Unit) {
                         Column(Modifier.weight(1f)) {
                             Text(id, style = MaterialTheme.typography.bodyMedium)
                             if (entry != null) {
+                                val webLabel = entry.webToolsLabel().takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
                                 Text(
                                     "备注:" + entry.displayName() + " · " + ModelProfileEntry.formatContext(entry.contextTokens) +
-                                        " · 思考参数:" + entry.paramsLabel(),
+                                        " · 思考参数:" + entry.paramsLabel() + webLabel,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = WcaiMuted,
                                 )
@@ -238,11 +248,16 @@ fun ModelEditScreen(vm: MainViewModel, profileId: String, onBack: () -> Unit) {
         var thinkingParam by remember(target) { mutableStateOf(target.thinkingParam) }
         var addEffort by remember(target) { mutableStateOf(target.reasoningEffort.isNotBlank()) }
         var effortValue by remember(target) { mutableStateOf(target.reasoningEffort) }
+        var webSearch by remember(target) { mutableStateOf(target.webSearch) }
+        var readUrl by remember(target) { mutableStateOf(target.readUrl) }
         AlertDialog(
             onDismissRequest = { editing = null },
             title = { Text("模型参数 · " + target.model) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     AppTextField("模型名称备注", noteText, { noteText = it }, placeholder = target.model)
                     AppTextField(
                         "上下文长度 (K tokens)",
@@ -288,6 +303,23 @@ fun ModelEditScreen(vm: MainViewModel, profileId: String, onBack: () -> Unit) {
                             }
                         }
                     }
+                    Text(
+                        "原生联网工具（仅对 OpenAI 兼容端点生效，如 DeepSeek 官方；可用「测试连接」验证）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = WcaiMuted,
+                    )
+                    SwitchRow(
+                        title = "原生联网搜索（deepseek_web_search）",
+                        subtitle = "主对话需要实时信息时由模型自动联网；相关查询词可能发往搜索服务",
+                        checked = webSearch,
+                        onCheckedChange = { webSearch = it },
+                    )
+                    SwitchRow(
+                        title = "原生读取链接（deepseek_read_url）",
+                        subtitle = "允许模型读取对方发来的网页链接正文",
+                        checked = readUrl,
+                        onCheckedChange = { readUrl = it },
+                    )
                 }
             },
             confirmButton = {
@@ -298,6 +330,8 @@ fun ModelEditScreen(vm: MainViewModel, profileId: String, onBack: () -> Unit) {
                         contextTokens = k * 1024L,
                         thinkingParam = thinkingParam,
                         reasoningEffort = if (addEffort) effortValue.trim() else "",
+                        webSearch = webSearch,
+                        readUrl = readUrl,
                     ))
                     editing = null
                 }) { Text("确定") }

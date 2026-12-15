@@ -4,7 +4,10 @@ import com.wechatai.app.core.config.ProviderConfig
 import com.wechatai.app.core.util.Json
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.SocketTimeoutException
+import java.util.Locale
 
 /** 多模态图片：base64 直传（不含 data: 前缀），不做截断 */
 data class LlmImage(val base64: String, val mime: String = "image/jpeg")
@@ -31,6 +34,10 @@ data class LlmRequest(
     val thinkingParam: String = "",
     /** reasoning_effort 取值；"" = 不添加 */
     val reasoningEffort: String = "",
+    /** 原生联网搜索（仅 OpenAI 兼容端点注入 deepseek_web_search） */
+    val webSearch: Boolean = false,
+    /** 原生读取链接（仅 OpenAI 兼容端点注入 deepseek_read_url） */
+    val readUrl: Boolean = false,
 )
 
 data class LlmResponse(
@@ -39,6 +46,7 @@ data class LlmResponse(
     val promptTokens: Int = 0,
     val completionTokens: Int = 0,
     val latencyMs: Long = 0L,
+    val serverWebToolUses: Int = 0,
 )
 
 class LlmException(
@@ -46,7 +54,11 @@ class LlmException(
     message: String,
     val httpCode: Int = 0,
     cause: Throwable? = null,
+    val upstreamDetail: String = "",
 ) : Exception(message, cause)
+
+internal fun LlmException.isRetryableTransientHttp(): Boolean =
+    code == "llm_error" && (httpCode == 429 || httpCode in 500..599)
 
 data class HttpResponse(val code: Int, val body: String)
 
@@ -84,7 +96,9 @@ class UrlConnectionTransport : LlmTransport {
                         ReplyTiming.http("model_http_send") { connection.outputStream.use { it.write(bytes) } }
                     }
                     val status = ReplyTiming.http("model_http_headers") { connection.responseCode }
-                    if (status !in 200..299) return@withHttpConnection HttpResponse(status, "")
+                    if (status !in 200..299) {
+                        return@withHttpConnection HttpResponse(status, readErrorSnippet(connection.errorStream, budget))
+                    }
                     if (connection.contentLengthLong > MAX_RESPONSE_BYTES) {
                         throw LlmException("llm_error", "响应超过大小上限", status)
                     }
@@ -104,8 +118,29 @@ class UrlConnectionTransport : LlmTransport {
         }
     }
 
+    private fun readErrorSnippet(stream: InputStream?, budget: RequestBudget): String {
+        if (stream == null) return ""
+        return try {
+            stream.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(1_024)
+                while (out.size() < MAX_ERROR_BYTES) {
+                    budget.remainingMillis()
+                    val toRead = minOf(buf.size, MAX_ERROR_BYTES - out.size())
+                    val count = input.read(buf, 0, toRead)
+                    if (count < 0) break
+                    out.write(buf, 0, count)
+                }
+                String(out.toByteArray(), Charsets.UTF_8)
+            }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
     companion object {
         private const val MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+        private const val MAX_ERROR_BYTES = 4_096
     }
 }
 
@@ -134,7 +169,8 @@ class OpenAiCompatibleClient(
         if (req.system.isNotBlank()) {
             messages.put(JSONObject().put("role", "system").put("content", req.system))
         }
-        req.messages.forEach { messages.put(JSONObject().put("role", it.role).put("content", contentOf(it))) }
+        val normalized = req.messages.dropWhile { it.role == LlmMessage.ASSISTANT }.ifEmpty { req.messages }
+        normalized.forEach { messages.put(JSONObject().put("role", it.role).put("content", contentOf(it))) }
         val body = JSONObject().apply {
             put("model", provider.model)
             put("messages", messages)
@@ -143,10 +179,17 @@ class OpenAiCompatibleClient(
             put("stream", false)
             if (req.thinkingParam.isNotBlank()) put("thinking", JSONObject().put("type", req.thinkingParam))
             if (req.reasoningEffort.isNotBlank()) put("reasoning_effort", req.reasoningEffort)
+            if (req.webSearch || req.readUrl) {
+                val tools = JSONArray()
+                if (req.webSearch) tools.put(JSONObject().put("type", "deepseek_web_search"))
+                if (req.readUrl) tools.put(JSONObject().put("type", "deepseek_read_url"))
+                put("tools", tools)
+            }
         }
         val headers = mapOf("Authorization" to "Bearer ${provider.apiKey}", "Accept" to "application/json")
+        val readTimeoutMs = if (req.webSearch || req.readUrl) maxOf(provider.timeoutMs, NATIVE_WEB_TIMEOUT_MS) else provider.timeoutMs
         val t0 = System.currentTimeMillis()
-        val resp = transport.post(url, headers, body.toString(), 15_000L, provider.timeoutMs)
+        val resp = transport.post(url, headers, body.toString(), 15_000L, readTimeoutMs)
         val latency = System.currentTimeMillis() - t0
         if (resp.code !in 200..299) throw errorFromHttp(resp)
         val root = Json.obj(resp.body) ?: throw LlmException("llm_error", "无法解析响应", resp.code)
@@ -162,12 +205,22 @@ class OpenAiCompatibleClient(
             else -> ""
         }
         val usage = root.optJSONObject("usage")
+        val serverToolUse = usage?.optJSONObject("server_tool_use")
+        var serverWebToolUses = 0
+        if (serverToolUse != null) {
+            val keys = serverToolUse.keys()
+            while (keys.hasNext()) {
+                val count = serverToolUse.optInt(keys.next(), 0)
+                if (count > 0) serverWebToolUses += count
+            }
+        }
         return LlmResponse(
             text = text.trim(),
             raw = resp.body,
             promptTokens = usage?.optInt("prompt_tokens", 0) ?: 0,
             completionTokens = usage?.optInt("completion_tokens", 0) ?: 0,
             latencyMs = latency,
+            serverWebToolUses = serverWebToolUses,
         )
     }
 
@@ -190,6 +243,10 @@ class OpenAiCompatibleClient(
     private fun endpoint(): String {
         val base = provider.baseUrl.trim().trimEnd('/')
         return if (base.endsWith("/chat/completions")) base else "$base/chat/completions"
+    }
+
+    companion object {
+        internal const val NATIVE_WEB_TIMEOUT_MS = 120_000L
     }
 
 }
@@ -374,13 +431,84 @@ class GeminiClient(
     private fun roleGroup(role: String) = if (role == LlmMessage.ASSISTANT) "assistant" else "user"
 }
 
+private val SAFE_LOWER_TOKEN = Regex("^[a-z][a-z0-9_.-]{1,39}$")
+private val SAFE_UPPER_TOKEN = Regex("^[A-Z][A-Z0-9_]{1,39}$")
+
+private fun isSafeErrorToken(raw: String): Boolean {
+    val token = raw.trim()
+    if (!SAFE_LOWER_TOKEN.matches(token) && !SAFE_UPPER_TOKEN.matches(token)) return false
+    val low = token.lowercase(Locale.ROOT)
+    if (low == "error") return false
+    if (low.startsWith("sk-") || low.startsWith("pk-") || low.startsWith("rk-") ||
+        low.startsWith("ak-") || low.startsWith("key-") || low.startsWith("tok-") || low.startsWith("bearer")
+    ) return false
+    if ("secret" in low || "password" in low || "authorization" in low) return false
+    return true
+}
+
+internal fun extractSafeUpstreamDetail(body: String): String {
+    val root = Json.obj(body) ?: return ""
+    val errObj = root.optJSONObject("error")
+    val tags = ArrayList<String>(2)
+    val seenLower = HashSet<String>()
+
+    fun addTag(tag: String) {
+        if (tags.size >= 2) return
+        val low = tag.lowercase(Locale.ROOT)
+        if (seenLower.add(low)) tags.add(tag)
+    }
+
+    val candidates = listOfNotNull(
+        errObj?.optString("type", ""),
+        errObj?.optString("code", ""),
+        errObj?.optString("status", ""),
+        root.optString("type", "").takeIf { !it.equals("error", ignoreCase = true) },
+        root.optString("code", ""),
+    )
+    for (candidate in candidates) {
+        val trimmed = candidate.trim()
+        if (isSafeErrorToken(trimmed)) {
+            addTag(trimmed)
+        }
+    }
+
+    val rawMsg = (errObj?.optString("message", "")?.ifBlank { null } ?: root.optString("message", ""))
+        .lowercase(Locale.ROOT)
+    if (rawMsg.isNotBlank() && tags.size < 2) {
+        val category = when {
+            "content exists risk" in rawMsg || "content_filter" in rawMsg || "content policy" in rawMsg ||
+                "moderation" in rawMsg || "data_inspection_failed" in rawMsg ||
+                "inappropriate content" in rawMsg || "safety" in rawMsg -> "content_filter"
+            "insufficient balance" in rawMsg || "insufficient_quota" in rawMsg ||
+                "exceeded your current quota" in rawMsg || "credit balance" in rawMsg -> "insufficient_balance"
+            "context length" in rawMsg || "maximum context" in rawMsg || "too many tokens" in rawMsg ||
+                "token limit" in rawMsg || "prompt is too long" in rawMsg -> "context_too_long"
+            "rate limit" in rawMsg || "too many requests" in rawMsg ||
+                "requests per min" in rawMsg || "tokens per min" in rawMsg -> "rate_limit"
+            "overloaded" in rawMsg || "server is busy" in rawMsg ||
+                "temporarily unavailable" in rawMsg || "capacity" in rawMsg -> "overloaded"
+            "model_not_found" in rawMsg || "model not found" in rawMsg || "does not exist" in rawMsg -> "model_not_found"
+            else -> ""
+        }
+        if (category.isNotEmpty() && tags.none { it.contains(category, ignoreCase = true) }) {
+            addTag(category)
+        }
+    }
+    return tags.joinToString(", ")
+}
+
 internal fun errorFromHttp(resp: HttpResponse): LlmException {
     val reason = when (resp.code) {
+        400 -> "请求参数或内容被拒"
         401, 403 -> "invalid api key or insufficient permissions"
+        402 -> "余额不足"
+        404 -> "模型或接口不存在"
         429 -> "上游请求受限"
         in 300..399 -> "上游重定向"
         in 500..599 -> "上游服务错误"
         else -> "上游拒绝请求"
     }
-    return LlmException("llm_error", "HTTP ${resp.code}: $reason", resp.code)
+    val detail = extractSafeUpstreamDetail(resp.body)
+    val msg = if (detail.isNotBlank()) "HTTP ${resp.code}: $reason ($detail)" else "HTTP ${resp.code}: $reason"
+    return LlmException("llm_error", msg, resp.code, upstreamDetail = detail)
 }

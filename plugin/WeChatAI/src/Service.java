@@ -26,7 +26,7 @@ void wcaiInitRuntime() {
 void wcaiOnLoad() {
     wcaiLoadConfig();
     wcaiInitRuntime();
-    log(pluginName + " v" + pluginVersion + " 已加载 · 构建 20261214a · 桥接 " + wcaiBridgeAddress() + " · 登录 " + wcaiSafeLoginWxid());
+    log(pluginName + " v" + pluginVersion + " 已加载 · 构建 20261215b · 桥接 " + wcaiBridgeAddress() + " · 登录 " + wcaiSafeLoginWxid());
     if (!wcaiRepliesEnabled()) log("WeChatAI 当前为停用状态（/ai on 或在设置中开启）");
     // 所有脚本调用都集中到 worker 单线程（BeanShell 解释器锁不可重入跨线程，独立定时线程会阻塞 worker）
     wcaiWorkerThread = new Thread(new Runnable() {
@@ -34,6 +34,15 @@ void wcaiOnLoad() {
             wcaiWorkerLoop();
         }
     });
+    try {
+        wcaiWorkerThread.setUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
+            public void uncaughtException(Thread t, Throwable e) {
+                try {
+                    log("WeChatAI worker 未捕获异常: " + (e == null ? "unknown" : e.getClass().getSimpleName()));
+                } catch (Throwable ignored) {}
+            }
+        });
+    } catch (Throwable t) {}
     wcaiWorkerThread.start();
     wcaiEnqueueSync();
 }
@@ -187,24 +196,42 @@ void wcaiOnHandleMsg(Object m) {
         if (m == null) return;
         boolean isText = false;
         try { isText = m.isText(); } catch (Throwable t) { return; }
-        // Phase A：非文本消息分流。图片/表情包打标并触发；语音/文件等本阶段只识别不触发（保持原过滤行为）
+        // Phase A：非文本消息分流。图片/表情包/语音/链接卡片按规则触发；文件等其他类型保持静默忽略
         boolean isImage = false;
         boolean isEmoji = false;
         boolean isVoiceMsg = false;
+        boolean isLinkCard = false;
         String msgType = "text";
+        String linkCardContent = "";
         if (!isText) {
             try { isImage = m.isImage(); } catch (Throwable t) { isImage = false; }
             try { isEmoji = m.isEmoji(); } catch (Throwable t) { isEmoji = false; }
             try { isVoiceMsg = m.isVoice(); } catch (Throwable t) { isVoiceMsg = false; }
             if (!isImage && !isEmoji && !isVoiceMsg) {
-                try {
-                    boolean isFile = false;
-                    try { isFile = m.isFile(); } catch (Throwable t) {}
-                    if (isFile) wcaiTrace("非文本消息不触发 file=true");
-                } catch (Throwable t) {}
-                return;
+                boolean isLink = false;
+                boolean isApp = false;
+                try { isLink = m.isLink(); } catch (Throwable t) { isLink = false; }
+                try { isApp = m.isApp(); } catch (Throwable t) { isApp = false; }
+                if ((isLink || isApp) && !wcaiIsExcludedAppType(m)) {
+                    String rawLink = "";
+                    try { rawLink = m.getContent(); } catch (Throwable t) {}
+                    linkCardContent = wcaiExtractLinkContent(rawLink, isLink);
+                    if (linkCardContent.length() > 0) {
+                        isLinkCard = true;
+                    }
+                }
+                if (!isLinkCard) {
+                    try {
+                        boolean isFile = false;
+                        try { isFile = m.isFile(); } catch (Throwable t) {}
+                        if (isFile) wcaiTrace("非文本消息不触发 file=true");
+                    } catch (Throwable t) {}
+                    return;
+                }
             }
-            msgType = isImage ? "image" : (isEmoji ? "emoji" : "voice");
+            if (!isLinkCard) {
+                msgType = isImage ? "image" : (isEmoji ? "emoji" : "voice");
+            }
         }
         String content = null;
         if (isText) {
@@ -213,6 +240,8 @@ void wcaiOnHandleMsg(Object m) {
             content = content.trim();
             if (content.length() == 0) return;
             if (content.length() > 2000) content = content.substring(0, 2000) + "...";
+        } else if (isLinkCard) {
+            content = linkCardContent;
         } else {
             content = isImage ? "[图片]" : (isEmoji ? "[表情包]" : "[语音]");
         }
@@ -225,7 +254,7 @@ void wcaiOnHandleMsg(Object m) {
         boolean isSend = false;
         try { isSend = m.isSend(); } catch (Throwable t) {}
         if (isSend) {
-            // /ai 命令仍只对文本生效；自己发出的图片/表情包直接忽略
+            // /ai 命令仍只对文本生效；自己发出的图片/表情包/链接卡片直接忽略
             if (isText) wcaiHandleCommand(talker, content);
             return;
         }
@@ -238,7 +267,7 @@ void wcaiOnHandleMsg(Object m) {
         long msgId = 0L;
         try { msgId = m.getMsgId(); } catch (Throwable t) {}
         if (wcaiSeenMsg(msgId)) return;
-        if (!wcaiShouldTrigger(m, talker, sender, content, isGroup, !isText)) return;
+        if (!wcaiShouldTrigger(m, talker, sender, content, isGroup, (!isText && !isLinkCard))) return;
         if (!wcaiRateAllowed(talker)) {
             log("WeChatAI 会话限频，跳过: " + talker);
             return;
@@ -719,4 +748,196 @@ String wcaiNormalizeCdnUrl(String u) {
         return s;
     } catch (Throwable t) {}
     return "";
+}
+
+// ===== 链接卡片解析（isLink / web-link isApp） =====
+boolean wcaiIsExcludedAppType(Object m) {
+    if (m == null) return true;
+    try { if (m.isFile()) return true; } catch (Throwable t) {}
+    try { if (m.isQuote()) return true; } catch (Throwable t) {}
+    try { if (m.isTransfer()) return true; } catch (Throwable t) {}
+    try { if (m.isRedBag()) return true; } catch (Throwable t) {}
+    try { if (m.isVideoNumberVideo()) return true; } catch (Throwable t) {}
+    try { if (m.isNote()) return true; } catch (Throwable t) {}
+    try { if (m.isShareCard()) return true; } catch (Throwable t) {}
+    try { if (m.isLocation()) return true; } catch (Throwable t) {}
+    return false;
+}
+
+String wcaiNormalizeWebUrl(String u) {
+    try {
+        if (u == null) return "";
+        String s = u.trim();
+        if (s.length() == 0) return "";
+        s = s.replace("&amp;", "&");
+        if (s.length() < 12 || s.length() > 2000) return "";
+        if (!s.startsWith("http://") && !s.startsWith("https://")) return "";
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == ' ' || c == '\r' || c == '\n' || c == '\t') return "";
+        }
+        return s;
+    } catch (Throwable t) {}
+    return "";
+}
+
+String wcaiCleanLinkText(String s, int maxLen) {
+    if (s == null) return "";
+    String t = s.replace('\r', ' ').replace('\n', ' ').trim();
+    if (t.length() > maxLen) t = t.substring(0, maxLen) + "...";
+    return t;
+}
+
+String wcaiUnescapeXmlText(String s) {
+    if (s == null || s.length() == 0) return "";
+    String t = s.trim();
+    if (t.startsWith("<![CDATA[") && t.endsWith("]]>") && t.length() >= 12) {
+        t = t.substring(9, t.length() - 3);
+    }
+    t = t.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#39;", "'");
+    return t.trim();
+}
+
+String wcaiExtractDirectTag(String slice, String tag) {
+    if (slice == null || slice.length() == 0) return "";
+    String open1 = "<" + tag + ">";
+    String open2 = "<" + tag + " ";
+    String close = "</" + tag + ">";
+    int idx = slice.indexOf(open1);
+    int contentStart = -1;
+    if (idx >= 0) {
+        contentStart = idx + open1.length();
+    } else {
+        idx = slice.indexOf(open2);
+        if (idx >= 0) {
+            int gt = slice.indexOf(">", idx + open2.length());
+            if (gt >= 0) contentStart = gt + 1;
+        }
+    }
+    if (contentStart < 0) return "";
+    int end = slice.indexOf(close, contentStart);
+    if (end < 0) return "";
+    return wcaiUnescapeXmlText(slice.substring(contentStart, end));
+}
+
+String wcaiStripTagBlock(String s, String tag) {
+    if (s == null || s.length() == 0) return "";
+    String open1 = "<" + tag + ">";
+    String open2 = "<" + tag + " ";
+    String close = "</" + tag + ">";
+    String cur = s;
+    int guard = 0;
+    while (guard < 20) {
+        guard++;
+        int start = cur.indexOf(open1);
+        int s2 = cur.indexOf(open2);
+        if (start < 0 || (s2 >= 0 && s2 < start)) start = s2;
+        if (start < 0) break;
+        int end = cur.indexOf(close, start);
+        if (end < 0) break;
+        cur = cur.substring(0, start) + cur.substring(end + close.length());
+    }
+    return cur;
+}
+
+String[] wcaiParseLinkFields(String rawXml, boolean allowEmptyType) {
+    try {
+        if (rawXml == null || rawXml.length() == 0 || rawXml.length() > 131072) return null;
+        String lower = rawXml.toLowerCase(java.util.Locale.ROOT);
+        if (lower.indexOf("<!doctype") >= 0 || lower.indexOf("<!entity") >= 0) return null;
+        int start = lower.indexOf("<appmsg");
+        if (start < 0) return null;
+        int end = lower.indexOf("</appmsg>", start);
+        if (end < 0) return null;
+        String appSlice = rawXml.substring(start, end + 9);
+
+        String typeVal = "";
+        String title = "";
+        String des = "";
+        String url = "";
+        String lowUrl = "";
+        boolean domOk = false;
+        try {
+            javax.xml.parsers.DocumentBuilderFactory dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance();
+            try { dbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true); } catch (Throwable t) {}
+            try { dbf.setExpandEntityReferences(false); } catch (Throwable t) {}
+            try { dbf.setXIncludeAware(false); } catch (Throwable t) {}
+            javax.xml.parsers.DocumentBuilder builder = dbf.newDocumentBuilder();
+            builder.setErrorHandler(new org.xml.sax.helpers.DefaultHandler());
+            org.xml.sax.InputSource src = new org.xml.sax.InputSource(new java.io.StringReader(appSlice));
+            org.w3c.dom.Element root = builder.parse(src).getDocumentElement();
+            if (root != null && "appmsg".equals(root.getTagName())) {
+                org.w3c.dom.NodeList children = root.getChildNodes();
+                for (int i = 0; i < children.getLength(); i++) {
+                    org.w3c.dom.Node n = children.item(i);
+                    if (n.getNodeType() != org.w3c.dom.Node.ELEMENT_NODE) continue;
+                    String name = n.getNodeName();
+                    String val = n.getTextContent();
+                    if (val == null) val = "";
+                    if ("type".equals(name) && typeVal.length() == 0) typeVal = val.trim();
+                    else if ("title".equals(name) && title.length() == 0) title = val.trim();
+                    else if ("des".equals(name) && des.length() == 0) des = val.trim();
+                    else if ("url".equals(name) && url.length() == 0) url = val.trim();
+                    else if ("lowurl".equals(name) && lowUrl.length() == 0) lowUrl = val.trim();
+                }
+                domOk = true;
+            }
+        } catch (Throwable t) {
+            domOk = false;
+        }
+        if (!domOk) {
+            String flat = wcaiStripTagBlock(appSlice, "mmreader");
+            flat = wcaiStripTagBlock(flat, "weappinfo");
+            flat = wcaiStripTagBlock(flat, "refermsg");
+            typeVal = wcaiExtractDirectTag(flat, "type");
+            title = wcaiExtractDirectTag(flat, "title");
+            des = wcaiExtractDirectTag(flat, "des");
+            url = wcaiExtractDirectTag(flat, "url");
+            lowUrl = wcaiExtractDirectTag(flat, "lowurl");
+        }
+        if (allowEmptyType) {
+            if ("6".equals(typeVal) || "19".equals(typeVal) || "33".equals(typeVal) || "36".equals(typeVal)
+                || "51".equals(typeVal) || "57".equals(typeVal) || "2000".equals(typeVal) || "2001".equals(typeVal)) {
+                return null;
+            }
+        } else {
+            if (!"5".equals(typeVal) && !"4".equals(typeVal) && !"3".equals(typeVal) && !"76".equals(typeVal)) {
+                return null;
+            }
+        }
+        String normUrl = wcaiNormalizeWebUrl(url);
+        if (normUrl.length() == 0) normUrl = wcaiNormalizeWebUrl(lowUrl);
+        if (normUrl.length() == 0) return null;
+        String cleanTitle = wcaiCleanLinkText(title, 200);
+        String cleanDes = wcaiCleanLinkText(des, 300);
+        if (cleanDes.equals(cleanTitle)) cleanDes = "";
+        return new String[] { cleanTitle, cleanDes, normUrl };
+    } catch (Throwable t) {}
+    return null;
+}
+
+String wcaiExtractLinkContent(String rawXml, boolean allowEmptyType) {
+    String[] fields = wcaiParseLinkFields(rawXml, allowEmptyType);
+    if (fields == null) return "";
+    String title = fields[0];
+    String des = fields[1];
+    String url = fields[2];
+    StringBuilder sb = new StringBuilder("[链接]");
+    if (title.length() > 0) sb.append(" 标题：").append(title);
+    if (des.length() > 0) sb.append("\n摘要：").append(des);
+    sb.append("\n链接：").append(url);
+    return sb.toString();
+}
+
+String wcaiExtractLinkHistory(String rawXml, boolean allowEmptyType) {
+    String[] fields = wcaiParseLinkFields(rawXml, allowEmptyType);
+    if (fields == null) return "";
+    String title = fields[0];
+    String url = fields[2];
+    return title.length() > 0 ? ("[链接] " + title + " " + url) : ("[链接] " + url);
 }

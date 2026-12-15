@@ -3,6 +3,9 @@ package com.wechatai.app.core.agent
 /** 把模型输出消毒成适合微信发送的自然文本/多条文本 */
 object ReplySanitizer {
     private val markdownPrefix = Regex("^(#{1,6}\\s+|[-*+]\\s+|>\\s+)")
+    private val markdownLink = Regex("""\[([^\]\n]{1,120})]\((https?://[^)\s]+)\)""")
+    private val citationTag = Regex("""\[\s*citation\s*:\s*[^\]]+\]""", RegexOption.IGNORE_CASE)
+    private val bracketSourceTag = Regex("""【\d+†[^】]{0,60}】""")
 
     fun sanitize(raw: String, maxChars: Int, maxParts: Int): List<String> {
         var text = raw.trim()
@@ -15,6 +18,9 @@ object ReplySanitizer {
         text = text.replace("**", "").replace("__", "")
         text = text.replace(Regex("\\*([^*\\n]+)\\*"), "$1")
         text = text.replace("\u0060", "")
+        text = markdownLink.replace(text, "$1")
+        text = citationTag.replace(text, "")
+        text = bracketSourceTag.replace(text, "")
         val explicitParts = if (text.contains("|||")) {
             text.split("|||").map { it.trim() }.filter { it.isNotEmpty() }
         } else {

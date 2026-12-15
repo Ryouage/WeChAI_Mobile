@@ -10,6 +10,7 @@ import com.wechatai.app.core.llm.LlmException
 import com.wechatai.app.core.llm.LlmMessage
 import com.wechatai.app.core.llm.LlmRequest
 import com.wechatai.app.core.llm.RequestBudget
+import com.wechatai.app.core.llm.isRetryableTransientHttp
 import java.net.SocketTimeoutException
 import com.wechatai.app.core.llm.LlmResponse
 import com.wechatai.app.core.llm.LlmTransport
@@ -128,6 +129,8 @@ class AgentEngine(
     private val liveSettings: (() -> AppSettings)? = null,
     private val withCurrentMedia: (StoredMessage, () -> Unit) -> Unit = { _, work -> work() },
     private val pruneDanglingMediaPointers: (() -> Unit)? = null,
+    private val retryBackoffMs: Long = DEFAULT_RETRY_BACKOFF_MS,
+    private val retrySleep: (Long) -> Unit = { Thread.sleep(it) },
 ) {
     private val toolRegistry = ToolRegistry(store)
     val consolidator: Consolidator = Consolidator(store, clock, transport)
@@ -211,7 +214,10 @@ class AgentEngine(
         val history = mergeHistory(store.recentMessages(event.talker, historyLimit + 1), event.history, historyLimit, event, rowEventId, now)
         val memQuery = (event.text + " " + history.takeLast(3).joinToString(" ") { it.text }).take(600)
         val memories = MemoryRetrieval.retrieve(store, contactId, memQuery, settings.agent.memoryTopK, now)
-        val toolDocs = toolRegistry.toolDocs(settings.tools, false)
+        val nativeWebSearch = settings.provider.hasNativeWebSearch()
+        val nativeReadUrl = settings.provider.hasNativeReadUrl()
+        val excludedTools = if (nativeWebSearch) setOf("web_search") else emptySet()
+        val toolDocs = toolRegistry.toolDocs(settings.tools, false, excludedTools)
         RequestBudget.checkCurrent()
         if (!canReply()) return AgentReply(requestId, "skip", reason = "paused")
         val imageDescription = timing.measure("app_vision") {
@@ -249,12 +255,14 @@ class AgentEngine(
                 hasCachedMedia = lastMedia != null,
                 contactBio = contactBio,
                 groupBio = groupBio,
+                nativeWebSearch = nativeWebSearch,
+                nativeReadUrl = nativeReadUrl,
             ),
             maxToolRounds = settings.agent.maxToolRounds,
         )
 
         val messages = ArrayList<LlmMessage>()
-        for (h in history) {
+        for (h in history.dropWhile { it.isSelf }) {
             val content = if (event.isGroup && !h.isSelf) h.senderName.ifBlank { h.sender } + "：" + h.text else h.text
             messages.add(LlmMessage(if (h.isSelf) LlmMessage.ASSISTANT else LlmMessage.USER, content))
         }
@@ -277,9 +285,36 @@ class AgentEngine(
                     PromptBuilder.boundMessages(messages, currentIndex, promptBudget - systemPrompt.length),
                     systemPrompt, settings.provider.temperature, settings.provider.maxTokens,
                     settings.provider.thinkingParam, settings.provider.reasoningEffort,
+                    webSearch = nativeWebSearch,
+                    readUrl = nativeReadUrl,
                 )
             }
-            return timing.model { client.chat(request) }
+            val response = try {
+                timing.model { client.chat(request) }
+            } catch (e: LlmException) {
+                if (!e.isRetryableTransientHttp() || !canReply()) throw e
+                val remainingMs = RequestBudget.remainingOr(Long.MAX_VALUE)
+                if (remainingMs <= retryBackoffMs + MIN_RETRY_REMAINING_MS) {
+                    logger?.invoke("模型调用瞬时失败(${settings.provider.model}): ${e.message.orEmpty()}，剩余预算不足跳过重试")
+                    throw e
+                }
+                logger?.invoke("模型调用瞬时失败(${settings.provider.model}): ${e.message.orEmpty()}，${retryBackoffMs}ms 后重试 1 次")
+                if (retryBackoffMs > 0L) {
+                    try {
+                        retrySleep(retryBackoffMs)
+                    } catch (_: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        throw e
+                    }
+                }
+                RequestBudget.checkCurrent()
+                if (!canReply()) throw e
+                timing.model { client.chat(request) }
+            }
+            if (response.serverWebToolUses > 0) {
+                logger?.invoke("模型原生联网工具调用: ${response.serverWebToolUses} 次")
+            }
+            return response
         }
         val traces = ArrayList<ToolTrace>()
         var finalText = ""
@@ -358,6 +393,10 @@ class AgentEngine(
             lastErr = LlmException("internal_error", "处理模型回复失败", 0, e)
         }
         if (lastErr != null) {
+            val detail = lastErr.message.orEmpty().ifBlank { lastErr.code }
+            val causeName = lastErr.cause?.javaClass?.simpleName
+            val causeHint = if (lastErr.code == "internal_error" && causeName != null) " ($causeName)" else ""
+            logger?.invoke("模型调用失败(${settings.provider.model}): code=${lastErr.code} $detail$causeHint")
             return AgentReply(
                 requestId = requestId,
                 action = "error",
@@ -373,12 +412,14 @@ class AgentEngine(
         if (!canReply()) return AgentReply(requestId, "skip", reason = "paused")
         val parts = ReplySanitizer.sanitize(finalText, settings.agent.maxReplyChars, settings.agent.maxReplyParts)
         if (parts.isEmpty()) {
+            logger?.invoke("模型返回空回复(${settings.provider.model})")
             return AgentReply(
                 requestId, "error", code = "empty_reply", message = "模型返回了空回复",
                 provider = settings.provider.name, model = settings.provider.model, latencyMs = latency, toolCalls = traces
             )
         }
         timing.measure("app_persist_reply") {
+            val replyBaseTime = maxOf(clock.now(), eventTime + 1L)
             for ((idx, part) in parts.withIndex()) {
                 store.appendMessages(
                     listOf(
@@ -388,7 +429,7 @@ class AgentEngine(
                             senderName = agentName,
                             isSelf = true,
                             text = part,
-                            createTime = now + idx * 800L,
+                            createTime = replyBaseTime + idx * 800L,
                             eventId = event.eventId,
                         )
                     )
@@ -510,6 +551,9 @@ class AgentEngine(
         val summary = store.getSummary(event.talker)
         val (contactBio, groupBio) = resolveBios(event)
         val memories = MemoryRetrieval.retrieve(store, event.talker, event.text, settings.agent.memoryTopK, clock.now())
+        val nativeWebSearch = settings.provider.hasNativeWebSearch()
+        val nativeReadUrl = settings.provider.hasNativeReadUrl()
+        val excludedTools = if (nativeWebSearch) setOf("web_search") else emptySet()
         return PromptBuilder.buildSystem(
             settings.agent,
             settings.agent.agentName.ifBlank { persona.name },
@@ -517,7 +561,7 @@ class AgentEngine(
             attitude,
             summary,
             memories,
-            toolRegistry.toolDocs(settings.tools, false),
+            toolRegistry.toolDocs(settings.tools, false, excludedTools),
             clock.now(),
             PromptContext(
                 event.senderName, event.isGroup, event.groupName, event.memberCount, event.loginWxid,
@@ -525,6 +569,8 @@ class AgentEngine(
                 hasCachedMedia = lastMediaProvider?.invoke(event.talker) != null,
                 contactBio = contactBio,
                 groupBio = groupBio,
+                nativeWebSearch = nativeWebSearch,
+                nativeReadUrl = nativeReadUrl,
             ),
             settings.agent.maxToolRounds,
         )
@@ -721,12 +767,15 @@ class AgentEngine(
         }
     }
 
-    private companion object {
-        val RESEND_ACTION = Regex("再发|重发|复读|再来一次|再来一张")
-        val RESEND_NEGATION = Regex("(别|不要|不用|不必|拒绝|禁止).{0,12}(发|复读|再来)")
-        val MEDIA_REFERENCE = Regex("图片|那张图|刚才.*图|上张图|照片|表情|那个图")
-        val SHORT_RESEND = Regex("(请|麻烦)?(再发(一次|一遍|一张)?|重发(一次|一遍)?|复读|再来一次|再来一张)[嘛吧啦啊哦哈。！？!?～~ ]*")
-        val RESEND_REQUEST = Regex("发.{0,8}(给我|看看)|给我.{0,6}(发|看)|给我看看")
+    companion object {
+        internal const val DEFAULT_RETRY_BACKOFF_MS = 800L
+        internal const val MIN_RETRY_REMAINING_MS = 5_000L
+
+        private val RESEND_ACTION = Regex("再发|重发|复读|再来一次|再来一张")
+        private val RESEND_NEGATION = Regex("(别|不要|不用|不必|拒绝|禁止).{0,12}(发|复读|再来)")
+        private val MEDIA_REFERENCE = Regex("图片|那张图|刚才.*图|上张图|照片|表情|那个图")
+        private val SHORT_RESEND = Regex("(请|麻烦)?(再发(一次|一遍|一张)?|重发(一次|一遍)?|复读|再来一次|再来一张)[嘛吧啦啊哦哈。！？!?～~ ]*")
+        private val RESEND_REQUEST = Regex("发.{0,8}(给我|看看)|给我.{0,6}(发|看)|给我看看")
     }
 
     @Synchronized

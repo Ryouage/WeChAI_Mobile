@@ -245,9 +245,10 @@ class ToolRegistry(private val store: AgentStore) {
 
     fun get(name: String): AgentTool? = byName[name]
 
-    fun toolDocs(permissions: ToolPermissions, reflection: Boolean): String {
+    fun toolDocs(permissions: ToolPermissions, reflection: Boolean, excludeTools: Set<String> = emptySet()): String {
         val sb = StringBuilder()
         for (t in list) {
+            if (t.name in excludeTools) continue
             val allowed = permissions.isAllowed(t.name) || (reflection && t.name == "persona_note")
             sb.append(if (allowed) "- " else "- （未授权，不可用）")
                 .append(t.name).append(' ').append(t.argsHint).append("：").append(t.description).append('\n')

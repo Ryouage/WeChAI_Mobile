@@ -127,10 +127,11 @@ fun ModelScreen(vm: MainViewModel, onOpenEdit: (String) -> Unit, onOpenVisionEdi
                 }
                 settings.modelProfiles.forEach { p ->
                     p.models.forEach { m ->
+                        val webLabel = m.webToolsLabel().takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
                         ProfileRow(
                             title = p.displayName() + "_" + m.displayName(),
                             subtitle = apiFormatLabel(p.apiFormat) + " · " + ModelProfileEntry.formatContext(m.contextTokens) +
-                                " · 思考参数:" + m.paramsLabel(),
+                                " · 思考参数:" + m.paramsLabel() + webLabel,
                             active = isActive(settings.provider, p, m),
                             onEdit = { onOpenEdit(p.id) },
                             onActivate = { vm.activateModelProfile(p.id, m.model) },

@@ -196,9 +196,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             system = "你是一个连通性测试助手。",
                             temperature = 0.1,
                             maxTokens = 20,
-                            // 连通性测试带上配置的思考参数：验证真实对话将发送的参数组合
+                            // 连通性测试带上配置的思考参数与原生联网开关：验证真实对话将发送的参数组合
                             thinkingParam = cfg.thinkingParam,
                             reasoningEffort = cfg.reasoningEffort,
+                            webSearch = cfg.webSearch,
+                            readUrl = cfg.readUrl,
                         )
                     )
                     TestState(false, true, "连接成功 · " + (System.currentTimeMillis() - t0) + "ms · 返回: " + resp.text.take(80))
@@ -282,6 +284,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     // 1.7.5：思考参数随激活同步（用户自主配置，原样直传）
                     thinkingParam = ce.thinkingParam,
                     reasoningEffort = ce.reasoningEffort,
+                    webSearch = ce.webSearch,
+                    readUrl = ce.readUrl,
                 ),
             )
         }

@@ -448,14 +448,26 @@ JSONArray wcaiHistoryArray(String talker, long currentMsgId) {
             boolean hIsText = true;
             try { hIsText = h.isText(); } catch (Throwable t) { hIsText = true; }
             if (!hIsText) {
-                // 历史里的图片/表情包归一化为占位，避免把微信原始 XML 喂给模型；语音/文件等直接跳过
+                // 历史里的图片/表情包归一化为占位，链接卡片提取标题和链接，避免把微信原始 XML 喂给模型；语音/文件等直接跳过
                 boolean hImg = false;
                 boolean hEmoji = false;
                 try { hImg = h.isImage(); } catch (Throwable t) {}
                 try { hEmoji = h.isEmoji(); } catch (Throwable t) {}
                 if (hImg) text = "[图片]";
                 else if (hEmoji) text = "[表情包]";
-                else continue;
+                else {
+                    boolean hLink = false;
+                    boolean hApp = false;
+                    try { hLink = h.isLink(); } catch (Throwable t) {}
+                    try { hApp = h.isApp(); } catch (Throwable t) {}
+                    if ((hLink || hApp) && !wcaiIsExcludedAppType(h)) {
+                        String linkHist = wcaiExtractLinkHistory(text, hLink);
+                        if (linkHist.length() > 0) text = linkHist;
+                        else continue;
+                    } else {
+                        continue;
+                    }
+                }
             }
             if (text == null || text.length() == 0) continue;
             boolean self = false;
@@ -857,9 +869,10 @@ void wcaiNotifyErrorThrottled(String message) {
     long now = System.currentTimeMillis();
     if (now - wcaiLastNotifyAt < 600000L) return;
     wcaiLastNotifyAt = now;
-    try { notify(pluginName, message); } catch (Throwable t) {
-        try { toast(message); } catch (Throwable t2) {}
-    }
+    // WAuxiliary 部分版本的 notify() 缺少 smallIcon 会直接抛裸 IllegalArgumentException，
+    // BeanShell try/catch 无法拦截宿主内置命令抛出的裸 RuntimeException，会导致微信主进程崩溃；
+    // 后台线程也不应调用 toast()，统一写入插件日志（App 侧同时记录 WARN 日志）。
+    try { log("WeChatAI 提示: " + message); } catch (Throwable t) {}
 }
 
 void wcaiSelfTestSend() {

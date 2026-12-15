@@ -42,6 +42,15 @@ public class MockMsg {
     public boolean isEmoji() { return "emoji".equals(msgType); }
     public boolean isVoice() { return "voice".equals(msgType); }
     public boolean isFile() { return "file".equals(msgType); }
+    public boolean isLink() { return "link".equals(msgType); }
+    public boolean isApp() { return "app".equals(msgType); }
+    public boolean isQuote() { return "quote".equals(msgType); }
+    public boolean isTransfer() { return "transfer".equals(msgType); }
+    public boolean isRedBag() { return "redbag".equals(msgType); }
+    public boolean isVideoNumberVideo() { return "videonumber".equals(msgType); }
+    public boolean isNote() { return "note".equals(msgType); }
+    public boolean isShareCard() { return "sharecard".equals(msgType); }
+    public boolean isLocation() { return "location".equals(msgType); }
 
     /** 模拟 WA 的 MsgInfoBean.ImageMsg 子结构 */
     public Object getImageMsg() {

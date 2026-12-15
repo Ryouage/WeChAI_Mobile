@@ -18,14 +18,23 @@ data class ProviderConfig(
     val thinkingParam: String = "",
     /** reasoning_effort 取值；"" = 不添加该参数 */
     val reasoningEffort: String = "",
+    /** 原生联网搜索开关（OpenAI 兼容端点注入 deepseek_web_search，默认关闭） */
+    val webSearch: Boolean = false,
+    /** 原生读取链接开关（OpenAI 兼容端点注入 deepseek_read_url，默认关闭） */
+    val readUrl: Boolean = false,
 ) {
     fun isConfigured(): Boolean = apiKey.isNotBlank() && model.isNotBlank() && baseUrl.isNotBlank()
+
+    fun hasNativeWebSearch(): Boolean = type == TYPE_OPENAI && webSearch
+
+    fun hasNativeReadUrl(): Boolean = type == TYPE_OPENAI && readUrl
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("type", type); put("name", name); put("baseUrl", baseUrl); put("apiKey", apiKey)
         put("model", model); put("temperature", temperature); put("maxTokens", maxTokens)
         put("timeoutMs", timeoutMs)
         put("thinkingParam", thinkingParam); put("reasoningEffort", reasoningEffort)
+        put("webSearch", webSearch); put("readUrl", readUrl)
     }
 
     companion object {
@@ -45,6 +54,8 @@ data class ProviderConfig(
             // 旧字段迁移：thinkingLevel 非 off 档位 → reasoningEffort
             thinkingParam = o.optString("thinkingParam", if (o.optBoolean("thinkingEnabled", false)) "enabled" else ""),
             reasoningEffort = o.optString("reasoningEffort", o.optString("thinkingLevel", "").takeUnless { it.isBlank() || it == "off" } ?: ""),
+            webSearch = o.optBoolean("webSearch", false),
+            readUrl = o.optBoolean("readUrl", false),
         )
 
         /** 常见提供商预设 */

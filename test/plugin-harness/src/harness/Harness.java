@@ -209,10 +209,21 @@ public class Harness {
         check("App 返回 skip 时不发送", host.sent.isEmpty());
         host.replyMode = "error";
         host.notifications.clear();
+        host.sent.clear();
+        int logBefore = host.logs.size();
         deliver(msg("wxid_friend", "wxid_friend", false, false, "error测试", false));
-        waitUntil(() -> !host.notifications.isEmpty(), 5000);
-        check("App 返回错误时通知提醒", !host.notifications.isEmpty());
+        boolean loggedErr = waitUntil(() -> {
+            synchronized (host.logs) {
+                return host.logs.subList(logBefore, host.logs.size()).stream()
+                    .anyMatch(l -> l.contains("WeChatAI 提示: 请在 WeChatAI App 中配置大模型"));
+            }
+        }, 5000);
+        check("App 返回错误时不调用宿主 notify 避免崩溃且写入日志", loggedErr && host.notifications.isEmpty() && host.sent.isEmpty());
         host.replyMode = "reply";
+        int sentBeforeRecovery = host.sent.size();
+        deliver(msg("wxid_friend", "wxid_friend", false, false, "error后恢复测试", false));
+        waitUntil(() -> host.sent.size() > sentBeforeRecovery, 5000);
+        check("error 提示后 worker 线程继续正常回复", host.sent.size() > sentBeforeRecovery);
         }
 
         // 10. 多段回复 + 回复前缀（仅 mock 模式）
@@ -823,6 +834,7 @@ public class Harness {
             checkQuietHoursDuringReplies();
             checkSlowResponseDeadline(port);
             checkStalledRequestDeadline(port);
+            checkLinkCards();
             host.sent.clear();
             int beforeQueue = host.eventCount;
             CountDownLatch releaseQueue = new CountDownLatch(1);
@@ -978,7 +990,7 @@ public class Harness {
         }
         check("通讯录 v1 请求含账号、版本及完整快照分批元数据", posts.size() == 2
                 && posts.stream().allMatch(p -> p.getInt("protocol") == 1 && p.getBoolean("complete")
-                    && owner.equals(p.getString("login_wxid")) && "1.4.9".equals(p.getString("plugin_version"))
+                    && owner.equals(p.getString("login_wxid")) && "1.4.11".equals(p.getString("plugin_version"))
                     && p.getInt("total") == 204)
                 && posts.get(0).getInt("offset") == 0 && posts.get(0).getJSONArray("contacts").length() == 200
                 && posts.get(1).getInt("offset") == 200 && posts.get(1).getJSONArray("contacts").length() == 4);
@@ -1390,6 +1402,101 @@ public class Harness {
         String talker = "wxid_post_timeout_next";
         deliver(msg(talker, talker, false, false, "请求超时后的文本", false));
         check("请求写入超时后 worker 仍能处理文本", waitUntil(() -> sentTo(talker) == 1, 8000));
+    }
+
+    static void checkLinkCards() throws Exception {
+        // 1. 私聊 isLink() 公众号文章卡片（含 CDATA 与 &amp; 实体）
+        String linkXml = "<msg><appmsg appid=\"\" sdkver=\"0\">"
+            + "<title><![CDATA[AI 时代的新变化]]></title>"
+            + "<des><![CDATA[深度解析最新进展]]></des>"
+            + "<type>5</type>"
+            + "<url><![CDATA[https://mp.weixin.qq.com/s/demo?a=1&amp;b=2]]></url>"
+            + "</appmsg></msg>";
+        MockMsg linkMsg = new MockMsg(++msgIdSeq, "wxid_link_1", "wxid_link_1", false, linkXml, System.currentTimeMillis());
+        linkMsg.msgType = "link";
+        host.lastEventBody = "";
+        deliver(linkMsg);
+        boolean linkReplied = waitUntil(() -> sentTo("wxid_link_1") == 1, 8000);
+        JSONObject linkEv = linkReplied && !host.lastEventBody.isEmpty() ? new JSONObject(host.lastEventBody).optJSONObject("message") : null;
+        String linkText = linkEv == null ? "" : linkEv.optString("text", "");
+        check("私聊 isLink 卡片触发并提取标题摘要链接",
+            linkReplied && linkEv != null
+                && "text".equals(linkEv.optString("msg_type"))
+                && linkText.contains("AI 时代的新变化")
+                && linkText.contains("深度解析最新进展")
+                && linkText.contains("https://mp.weixin.qq.com/s/demo?a=1&b=2"));
+
+        // 2. 私聊 isApp() 网页链接卡片（含未转义 & 触发正则兜底，忽略嵌套 mmreader）
+        String appFallbackXml = "wxid_link_2:\n<msg><appmsg appid=\"wxa\" sdkver=\"0\">"
+            + "<title>产品发布会直播</title>"
+            + "<des>新品亮点汇总</des>"
+            + "<type>5</type>"
+            + "<url>https://example.com/live?id=9&lang=zh</url>"
+            + "<mmreader><category><item><title>嵌套标题</title><url>https://nested.invalid/1</url></item></category></mmreader>"
+            + "</appmsg></msg>";
+        MockMsg appLinkMsg = new MockMsg(++msgIdSeq, "wxid_link_2", "wxid_link_2", false, appFallbackXml, System.currentTimeMillis());
+        appLinkMsg.msgType = "app";
+        host.lastEventBody = "";
+        deliver(appLinkMsg);
+        boolean appReplied = waitUntil(() -> sentTo("wxid_link_2") == 1, 8000);
+        JSONObject appEv = appReplied && !host.lastEventBody.isEmpty() ? new JSONObject(host.lastEventBody).optJSONObject("message") : null;
+        String appText = appEv == null ? "" : appEv.optString("text", "");
+        check("私聊 isApp type=5 未转义 URL 走兜底解析",
+            appReplied && appEv != null
+                && "text".equals(appEv.optString("msg_type"))
+                && appText.contains("产品发布会直播")
+                && appText.contains("https://example.com/live?id=9&lang=zh")
+                && !appText.contains("nested.invalid"));
+
+        // 3. 小程序(type=33)、文件(type=6)、DOCTYPE 恶意 XML 与自己发出的卡片不触发
+        int eventsBeforeIgnored = host.eventCount;
+        MockMsg miniApp = new MockMsg(++msgIdSeq, "wxid_link_ignored", "wxid_link_ignored", false,
+            "<msg><appmsg><title>小程序</title><type>33</type><url>https://example.com/mp</url></appmsg></msg>", System.currentTimeMillis());
+        miniApp.msgType = "app";
+        deliver(miniApp);
+
+        MockMsg fileApp = new MockMsg(++msgIdSeq, "wxid_link_ignored", "wxid_link_ignored", false,
+            "<msg><appmsg><title>report.pdf</title><type>6</type><url>https://example.com/f</url></appmsg></msg>", System.currentTimeMillis());
+        fileApp.msgType = "app";
+        deliver(fileApp);
+
+        MockMsg dtdLink = new MockMsg(++msgIdSeq, "wxid_link_ignored", "wxid_link_ignored", false,
+            "<!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><msg><appmsg><title>xxe</title><type>5</type><url>https://example.com/x</url></appmsg></msg>",
+            System.currentTimeMillis());
+        dtdLink.msgType = "link";
+        deliver(dtdLink);
+
+        MockMsg selfLink = new MockMsg(++msgIdSeq, "wxid_link_self", "wxid_self", true, linkXml, System.currentTimeMillis());
+        selfLink.msgType = "link";
+        deliver(selfLink);
+
+        Thread.sleep(1000);
+        check("非网页 AppMsg、DOCTYPE 卡片及自己发出的卡片不触发",
+            host.eventCount == eventsBeforeIgnored
+                && sentTo("wxid_link_ignored") == 0
+                && sentTo("wxid_link_self") == 0);
+
+        // 4. 群聊 at_me 模式：单发链接卡片不打扰，后续 @我 文本消息可从 history 读到链接
+        String groupTalker = "linkgroup@chatroom";
+        MockMsg groupCard = new MockMsg(++msgIdSeq, groupTalker, "wxid_friend", false, linkXml, System.currentTimeMillis() - 5000);
+        groupCard.groupChat = true;
+        groupCard.atMe = false;
+        groupCard.msgType = "link";
+        host.history.add(groupCard);
+        try {
+            deliver(groupCard);
+            Thread.sleep(800);
+            int afterCardEvents = host.eventCount;
+            host.lastEventBody = "";
+            deliver(msg(groupTalker, "wxid_friend", false, true, "帮我看看上面那篇文章", true));
+            boolean groupReplied = waitUntil(() -> sentTo(groupTalker) == 1, 8000);
+            String histStr = host.lastEventBody.isEmpty() ? "" : new JSONObject(host.lastEventBody).optJSONArray("history").toString();
+            check("群聊链接卡片在 at_me 下不误触且进入历史供后续 @我 读取",
+                afterCardEvents == eventsBeforeIgnored && groupReplied
+                    && histStr.contains("[链接] AI 时代的新变化 https://mp.weixin.qq.com/s/demo?a=1&b=2"));
+        } finally {
+            host.history.remove(groupCard);
+        }
     }
 
     static String voiceFixturePath(String id) throws Exception {
