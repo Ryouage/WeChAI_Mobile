@@ -1,16 +1,22 @@
-# WeChatAI 交接文档（App 1.8.2 / 插件 1.4.11）
+# WeChatAI 交接文档（App 1.8.2 / 插件 1.4.12）
 
-**更新于 2026-12-16。** 新会话先读本页和 [§9 启动清单](#9-新会话启动检查清单)，再按任务查看相关验收记录。完整代码审查走 §10。
+**更新于 2026-12-17。** 新会话先读本页和 [§9 启动清单](#9-新会话启动检查清单)，再按任务查看相关验收记录。完整代码审查走 §10。
 
-## 下一会话从这里继续 · 12-16 L1/L2 确定主语与私聊别名映射源码基线已提交，真机保持 12-16 交付包
+## 下一会话从这里继续 · 12-17 代码审查全量修复（24 项 P0–P3）已完成真机覆盖安装、插件 1.4.12 升级与 `dist/` 同步
 
-**12-16（后续源码基线）完成 L1/L2 确定主语、笔记归一化、群聊摘要/往事标题区分与私聊别名映射，已提交源码基线（[测试 §18.44](docs/06-testing.md#1844-12-16-l1l2-确定主语笔记归一化与私聊别名映射源码基线)）。** 新增 [MemorySubject](app/src/main/java/com/wechatai/app/core/memory/MemorySubject.kt) 与 `AgentStore.listContactsWithOwner()`，统一让 [Consolidator](app/src/main/java/com/wechatai/app/core/agent/Consolidator.kt)（L1/L2）、`memory_save`/`note_add`/`persona_note` 使用确定联系人或群成员名称并做代码侧归一化与去重升级；[PromptBuilder](app/src/main/java/com/wechatai/app/core/agent/PromptBuilder.kt) 区分「本群聊天摘要 / 本群相关往事」并在私聊补充通讯录备注/昵称映射（群聊与跨账号均严格隔离），[MemoryScreen](app/src/main/java/com/wechatai/app/ui/MemoryScreen.kt) 情景记忆显示来源标签。App JVM **491/491**（43 suites）、`:app:assembleDebug` 通过；DB 保持 v4、插件 `1.4.11` 与桥接协议不变。**本轮未刷新 `dist/` 或覆装真机**：PJZ110（`8d70e509`）与 `dist/` 仍为 §18.43 的 `9a5a3c4e…` 包。
+- **12-17 审查修复、真机部署与配对闭环（针对 `d444658` 的 [审查报告](reports/code-review-20261217.md)，App 1.8.2 原签名 + 插件 `1.4.12` / `20261217a`，详见 [测试 §18.45](docs/06-testing.md#1845-12-17-代码审查d44465824-项全量修复回归验证与真机部署验收)）：**
+  1. **账号固定配对与全链路隔离（#01–#04, #19, #24）**：新增 [AccountPairing](app/src/main/java/com/wechatai/app/core/bridge/AccountPairing.kt)，空库首次接入 `login_wxid` 自动绑定，已有旧库未配对返回 `LEGACY_UNBOUND` 并需在首页「连接详情 → 确认绑定当前账号」或 `POST /v1/debug/pair` 确认绑定，缺账号/切号/旧 `login_generation` 一律拒绝；事件去重、通讯录归属（点查 `findContact` + 批次归属校验）、群成员展示名（退化确定性 `"成员<6hex>"` 且防历史/入站私密备注泄露）、先群后私别名隔离及 C3 重发媒体（`CachedMedia.ownerWxid` + `MediaOwner.scoped`）全部按账号分区；插件 [Bridge.java](plugin/WeChatAI/src/Bridge.java) 与 [Service.java](plugin/WeChatAI/src/Service.java) 在入队、语音转码、HTTP 投递与多段发送间实时校验会话与代次。
+  2. **桥接、端点与日志安全（#09, #15–#17, #22, #23）**：App 所有桥接路由强制 `X-WCAI-Token` 鉴权（禁止关闭或空令牌）；插件 [Http.java](plugin/WeChatAI/src/Http.java) / [Config.java](plugin/WeChatAI/src/Config.java) 仅允许数值回环（`127.0.0.1` / `::1`）与 `1..65535` 端口；App 所有远端 LLM/视觉/ASR/搜索/模型列表强制 HTTPS（仅 `127.0.0.1`/`localhost`/`::1` 允许 HTTP）；[SettingsRedaction](app/src/main/java/com/wechatai/app/core/config/SettingsRedaction.kt) 改为白名单构造并清洗 URL 凭据/查询/秘钥路径段，上游报错固定安全类别白名单；插件 `/ai test` 改为 `sendText` 回复（后台 0 `toast()`），链接卡片改为 DOM 严格解析。
+  3. **提示词、记忆权限、巩固与竞态（#05–#08, #10–#14, #18, #20, #21, §6）**：个人简介新增可见性分级（默认仅私聊 `private`，可选 `selected_groups` / `all_groups`），不可信字段统一包裹 `<data>` 标签，紧凑预算守住身份/非主人边界与联动禁网；会话关闭记忆时统一阻断 `memory_save`/`note_add`/`persona_note` 且读取异常 fail-closed、`persona_note` 明确为仅限当前会话（不进全局 `reflect()`）；巩固改用每阶段单调 `_id` 游标与编号对话行、`member_clear_gen_` 竞态守卫、SQLite 幂等列探测及 `ContactDetailCoordinator` 乱序防覆盖。
+  4. **真机与交付物同步**：App JVM **515/515**（48 suites，0 失败 0 跳过）、插件仿真 **237/237**（0 失败），`:app:assembleDebug` 与 `:app:compileDebugAndroidTestKotlin` 通过。PJZ110（`8d70e509`）已原签名覆盖安装（APK SHA-256 `264e5636d671a87c636cf0f20b8667fe854204f53b4aeac707567431c4d40d2f`，原证书 `a49d3249…f85aee`）并升级分身插件至 **1.4.12 / `20261217a`**，`dist/` 已同步同款 APK 与 `WeChatAI-Plugin-1.4.12.zip`（SHA-256 `3772686264eac7af5a5bd1005d745922b09d74e20ef6f43b6374f3cca542844a`），9 个内置文件逐字节一致；分身 user 999 已确认绑定原唯一历史账号（`account_mismatch=false`），核心数据 `0` 丢失，机主 user 0 保持停止与数据未动。
 
-- **12-16 初始人设省略默认名「小满」修复已真机覆盖安装 PJZ110 并同步 `dist/`（[测试 §18.43](docs/06-testing.md#1843-12-16-初始人设省略默认名小满修复与真机覆盖安装)）。** 当 `persona.activePrompt(config.basePersona)` 非空时，[PromptBuilder](app/src/main/java/com/wechatai/app/core/agent/PromptBuilder.kt) 开头改为中性身份句（不再注入 `你叫「小满」`），并在初始人设标题明确姓名与角色设定以此为准（保留普通联系人非主人边界）；未配置有效初始人设或处于重置编辑草稿态时仍保留默认名。当前 PJZ110（`8d70e509`）已装最新原签名 APK（SHA-256 `9a5a3c4ebef444ceb87c9fd9dda1f0399433d18bdda0bedad716fc628f4ee75e`，内置插件 `1.4.11` / `20261215b`），分身微信运行同源插件 `1.4.11`（构建 `20261215b`），**`dist/` 已同步当前真机同款原签名 APK 与插件 `1.4.11` ZIP**（校验值见[安装文档 §2.1](docs/03-installation.md#21-交付物与-sha256-校验)）。机主 user 0 后台服务停止、回复暂停、插件 `1.4.3` 停用；分身 user 999 前台服务运行、引擎 `ready`、`DeepSeek_Flash` 开启 `webSearch=true`/`readUrl=true`（`thinkingParam=disabled`）、自动回复与群聊回复启用、自动 ASR 关闭、私聊白名单保持仅主账号 1 人。App JVM **477/477**、插件仿真 **216/216**。
+**12-16（L1/L2 确定主语、笔记归一化、群聊摘要/往事标题区分与私聊别名映射）已一并包含在上述 `1.8.2` 真机交付与 `dist/` 中（详见[测试 §18.44](docs/06-testing.md#1844-12-16-l1l2-确定主语笔记归一化与私聊别名映射源码基线)）。**
+
+- **12-16（历史交付）初始人设省略默认名「小满」修复已验收（[测试 §18.43](docs/06-testing.md#1843-12-16-初始人设省略默认名小满修复与真机覆盖安装)）。** 当 `persona.activePrompt(config.basePersona)` 非空时，[PromptBuilder](app/src/main/java/com/wechatai/app/core/agent/PromptBuilder.kt) 开头改为中性身份句（不再注入 `你叫「小满」`），保留普通联系人非主人边界。该轮包与回退保留于 `.gradle/review-fix-1217/rollback.apk` 与 `.gradle/persona-name-1216/`。
 
 - **12-15 稳定基线已交付与验收（App JVM 475/475、插件仿真 216/216，详见[测试 §18.42](docs/06-testing.md#1842-12-15-deepseek-原生联网读链接微信链接卡片与真机稳定性验收)）**：
   1. **DeepSeek 原生联网与读链接**：[Config](app/src/main/java/com/wechatai/app/core/config/Config.kt)、[ModelProfiles](app/src/main/java/com/wechatai/app/core/config/ModelProfiles.kt)、[Llm](app/src/main/java/com/wechatai/app/core/llm/Llm.kt)、[PromptBuilder](app/src/main/java/com/wechatai/app/core/agent/PromptBuilder.kt)、[ReplySanitizer](app/src/main/java/com/wechatai/app/core/agent/ReplySanitizer.kt) 及模型编辑页新增独立 `webSearch`（`deepseek_web_search`）与 `readUrl`（`deepseek_read_url`）开关（默认关、视觉/ASR/记忆巩固不注入），保留本地 `web_search` 供非 DeepSeek 模型使用，暂未接入独立 `/v1/tools/search` 接口。真机实测确认触发服务端联网工具调用。
-  2. **微信链接卡片解析与插件稳定性（`1.4.9 → 1.4.11` / `20261215b`）**：[Service.java](plugin/WeChatAI/src/Service.java) 与 [Bridge.java](plugin/WeChatAI/src/Bridge.java) 解析微信 `isLink()` 及网页类 `isApp()`（支持超过 16KB 的 CDATA XML 并防御 DOCTYPE/ENTITY），真机实测卡片可经 `deepseek_read_url` 读页回复。另定位修复 WAuxiliary `notify()` 缺 `smallIcon` 抛裸 `IllegalArgumentException` 穿透 BeanShell 导致分身微信崩溃的事故，移除后台 `notify()`/`toast()` 并在 worker 挂载 `UncaughtExceptionHandler`。
+  2. **微信链接卡片解析与插件稳定性（`1.4.9 → 1.4.11` / `20261215b`，1.4.12 进一步加固）**：[Service.java](plugin/WeChatAI/src/Service.java) 与 [Bridge.java](plugin/WeChatAI/src/Bridge.java) 解析微信 `isLink()` 及网页类 `isApp()`，并移除自动错误路径中的后台 `notify()`/`toast()`（命令如 `/ai test` 改走 `sendText` 回复），在 worker 挂载 `UncaughtExceptionHandler`。
   3. **脱敏错误日志、429/5xx 重试与首条 `assistant` 400 修复**：`UrlConnectionTransport` 有界读取非 2xx `errorStream`（≤4KB）并提取脱敏类别/错误码（不回显原始 `error.message` 或密钥）；`AgentEngine` 对主模型瞬时 `429`/`5xx` 做预算/暂停感知的单次重试并写 `WARN` 日志；同步修复 `OpenAiCompatibleClient` 历史窗口首条 `assistant` 触发 DeepSeek `HTTP 400 invalid_request_error`（「发两条才回一条」）及落库时间戳偶发早于入站时间的问题，用户真机连续对话确认通过。
   4. **前置 12-15 联系人独立简介与普通联系人非主人边界**：已在 `1.8.2` 中合并交付，UI 交互与普通联系人非主人真实对话仍待按需抽空复核。
 
@@ -23,7 +29,9 @@
 
 **当前状态**
 
-- **12-16 L1/L2 确定主语、笔记归一化与私聊别名映射源码基线已提交（尚未打包至 `dist/` 或装机）。** App JVM **491** 项全通过（43 suites，0 失败 0 跳过），`:app:assembleDebug` 通过；DB 保持 v4、插件 `1.4.11` 与桥接协议不变，待后续结合跨对象记忆设计或按需一并打包覆盖安装 PJZ110。
+- **12-17 代码审查（`d444658`）24 项全量修复已原签名覆盖安装 PJZ110 并同步 `dist/`。** App 1.8.2（32）、DB v4（user 999 已确认绑定，user 0 已升级 v4 且停用保空表）、插件 **1.4.12**（`20261217a`）。JVM **515/515**（48 suites，0 失败 0 跳过）、插件仿真 **237/237**（0 失败），`:app:assembleDebug` 与 `:app:compileDebugAndroidTestKotlin` 通过；真机 APK 与 `dist/WeChatAI-App-1.8.2-debug.apk` SHA-256 均为 `264e5636d671a87c636cf0f20b8667fe854204f53b4aeac707567431c4d40d2f`，原签名证书 SHA-256 `a49d3249df5d979b5503835c5ba77df887a0f5a252a7a96acd87837740f85aee`，分身插件与 `dist/WeChatAI-Plugin-1.4.12.zip`（SHA-256 `3772686264eac7af5a5bd1005d745922b09d74e20ef6f43b6374f3cca542844a`）源码 9 文件逐字节一致；安装前后双用户设置哈希、user 999 业务表行数与内容哈希（161/20/1/4/4）、机主微信主/push PID、分身 `config.prop` 配置键一致，user 0 停止、user 999 已配对且引擎 `ready`，本轮证据与回退包（`rollback.apk` 为 12-16 版 `9a5a3c4e…`、`plugin-backup-1.4.11/` 为插件 1.4.11 备份）保存在 `.gradle/review-fix-1217/`。
+
+- **12-16 L1/L2 确定主语、笔记归一化与私聊别名映射（已合入 12-17 真机包与 `dist/`）。** App JVM **491** 项全通过（43 suites，0 失败 0 跳过）。
 
 - **12-16 初始人设省略默认名「小满」修复已原签名覆盖安装 PJZ110 并同步 `dist/`。** App 1.8.2（32）、DB v4（user 999）/ DB v3（user 0 停用未迁移）、插件 **1.4.11**（`20261215b`）。JVM **477** 项全通过（42 suites，0 失败 0 跳过），`:app:assembleDebug` 通过；真机 APK 与 `dist/WeChatAI-App-1.8.2-debug.apk` SHA-256 均为 `9a5a3c4ebef444ceb87c9fd9dda1f0399433d18bdda0bedad716fc628f4ee75e`，原签名证书 SHA-256 `a49d3249df5d979b5503835c5ba77df887a0f5a252a7a96acd87837740f85aee`，分身插件与 `dist/WeChatAI-Plugin-1.4.11.zip`（SHA-256 `122acd9d48de271c8831ce55b910bc0ca103670b8582ed30bd7a2edadd0b4280`）源码 9 文件逐字节一致；安装前后双用户设置哈希、数据库表行数与内容哈希、微信 PID、分身插件 `config.prop` 一致，user 0 停止，user 999 引擎 `ready`，本轮证据与回退包（`rollback.apk` 为 12-15 版 `144de69f…`）保存在 `.gradle/persona-name-1216/`。
 
@@ -62,7 +70,7 @@
 
 **操作约束**
 
-- 保持机主 user 0 的 App 自动回复暂停、插件 1.4.3 停用。分身 user 999 使用插件 **1.4.11**（`20261215b`），自动回复启用，自动 ASR 关闭。保留两个用户的 App 设置、数据库、微信数据和 `config.prop`。
+- 保持机主 user 0 的 App 自动回复暂停、插件 1.4.3 停用。分身 user 999 使用插件 **1.4.12**（`20261217a`），自动回复启用，自动 ASR 关闭。保留两个用户的 App 设置、数据库、微信数据和 `config.prop`。
 - 保留 ColorOS 已开启的 WeChatAI 系统自启动和「完全允许后台行为」设置。
 - 现有手机禁止 `connectedDebugAndroidTest`、卸载 App、清空数据或运行整体替换设置的 E2E。设备 E2E 用隔离模拟器的全新次用户。操作手机界面、发消息或录音时请用户配合。新语音样本发往 ASR 服务或将转写交给主模型前，须另获用户同意。详见 [§0.0-9](docs/handover/history-2026-11-to-12.md#9-接续范围与保留现场)。
 - 接手先做只读检查。`resume.sh` 会尝试清除 ADB 正向和反向映射，并可能覆盖 `dist/` 交付包。需要主动重建时先看 §9 的运行说明。
@@ -102,7 +110,7 @@
 
 ## 0. 一句话现状
 
-Android App 与 WAuxiliary 插件通过本机回环桥接。当前交付、设备状态及待办见 [首页](#wechatai-交接文档app-182--插件-1411)。模块职责见 [架构设计 §2](docs/01-architecture.md#2-消息流)。
+Android App 与 WAuxiliary 插件通过本机回环桥接。当前交付、设备状态及待办见 [首页](#wechatai-交接文档app-182--插件-1412)。模块职责见 [架构设计 §2](docs/01-architecture.md#2-消息流)。
 
 - 模型配置库、视觉设置与 UI 历史见 §7.1。语音转写与占位回退见 [桥接协议](docs/02-bridge-protocol.md) 和 [归档 §0.0-31](docs/handover/history-2026-11-to-12.md#31-12-10-分身连续语音asr-503-回退与-6382-复测)。
 - 11-29 的分身适配与当前消息去重是历史修复，见 [归档 §0.0-1](docs/handover/history-2026-11-to-12.md#1-应用分身多用户-user-999已跑通--新增能力)、[§0.0-3](docs/handover/history-2026-11-to-12.md#3-修掉只说一句却说发了两声) 及 [测试报告 §18.9](docs/06-testing.md#189-多用户应用分身适配--当前消息重复问题修复2026-11-29app-181--插件-142)。当前分身部署方法见 [安装文档 §4.0](docs/03-installation.md#40-应用分身多用户部署)。
@@ -112,7 +120,7 @@ Android App 与 WAuxiliary 插件通过本机回环桥接。当前交付、设�
 
 ### 0.1 交接速览
 
-见 [首页的当前状态与操作约束](#wechatai-交接文档app-182--插件-1411)。机主与分身的端口和部署差异见 [安装文档 §4.0](docs/03-installation.md#40-应用分身多用户部署)。
+见 [首页的当前状态与操作约束](#wechatai-交接文档app-182--插件-1412)。机主与分身的端口和部署差异见 [安装文档 §4.0](docs/03-installation.md#40-应用分身多用户部署)。
 
 ---
 
@@ -148,14 +156,14 @@ Android App 与 WAuxiliary 插件通过本机回环桥接。当前交付、设�
 
 ### 2.3 App 数据库与媒体缓存
 
-当前 DB 为 v3。表结构与增量迁移见 [架构设计 §6](docs/01-architecture.md#6-数据模型sqlite-摘要)。媒体字节只在 App 私有缓存，会话归属、删除和重发指针见 [记忆与人格 §6](docs/04-memory-persona.md#6-数据管理)。
+当前 DB 为 v4。表结构与增量迁移见 [架构设计 §6](docs/01-architecture.md#6-数据模型sqlite-摘要)。媒体字节只在 App 私有缓存，会话归属、删除和重发指针见 [记忆与人格 §6](docs/04-memory-persona.md#6-数据管理)。
 
 ---
 
 ## 3. 环境与命令（直接复制可用）
 
 - 本地构建、插件打包和交付 SHA-256 见 [安装文档](docs/03-installation.md)。`resume.sh` 的运行影响见 §9。
-- 当前记录的设备为 OnePlus PJZ110（ADB 序列号 `8d70e509`）。App 1.8.2（versionCode 32，user 999 为 DB v4、user 0 为 DB v3 停用态）装在 user 0 与 user 999。机主插件 1.4.3 停用，分身插件为 **1.4.11 / `20261215b`**，自动 ASR 关闭。真机操作先核对首页约束，验收记录见 [§18.41](docs/06-testing.md#1841-12-14-跨群个人关系非好友转好友继承与私聊闭环真机验收) 与 [§18.42](docs/06-testing.md#1842-12-15-deepseek-原生联网读链接微信链接卡片与真机稳定性验收)。
+- 当前记录的设备为 OnePlus PJZ110（ADB 序列号 `8d70e509`）。App 1.8.2（versionCode 32，DB v4）装在 user 0（停用保空表）与 user 999（已确认绑定原唯一账号）。机主插件 1.4.3 停用，分身插件为 **1.4.12 / `20261217a`**，自动 ASR 关闭。真机操作先核对首页约束，验收记录见 [§18.45](docs/06-testing.md#1845-12-17-代码审查d44465824-项全量修复回归验证与真机部署验收)、[§18.43](docs/06-testing.md#1843-12-16-初始人设省略默认名小满修复与真机覆盖安装) 与 [§18.42](docs/06-testing.md#1842-12-15-deepseek-原生联网读链接微信链接卡片与真机稳定性验收)。
 
 插件仿真、隔离 E2E、Mock 联调与诊断命令见 [测试报告 §6](docs/06-testing.md#6-自动化资产)。当前基线和设备保护约束见首页。
 
@@ -258,11 +266,11 @@ Android App 与 WAuxiliary 插件通过本机回环桥接。当前交付、设�
 
 ## 8. 交付状态与工作区
 
-- 真机、回退包和 `dist/` 均标为 1.8.2（32），请按 SHA-256 区分。当前真机与 `dist/WeChatAI-App-1.8.2-debug.apk` 均为 12-16 初始人设省略默认名原签名版（SHA-256 `9a5a3c4ebef444ceb87c9fd9dda1f0399433d18bdda0bedad716fc628f4ee75e`，源包 `.gradle/persona-name-1216/WeChatAI-1.8.2-persona-name.apk`，同目录 `rollback.apk` 为 12-15 稳定版 `144de69fd031b4a63c1bf2a6cfff9b42b12268485db4f4b49d1d94a99b4526a9`）。`dist/WeChatAI-Plugin-1.4.11.zip`（SHA-256 `122acd9d48de271c8831ce55b910bc0ca103670b8582ed30bd7a2edadd0b4280`）内 9 个文件与当前 APK 内置副本及源码逐字节一致。更早版本回退链依次在 `.gradle/history-order-1215/`、`.gradle/contact-bio-1215/`、`.gradle/group-relationships/`、`.gradle/manual-contacts/`、`.gradle/relations-picker/`、`.gradle/relations-1214/`、`.gradle/slim-sliders/`、`.gradle/persona-compact/`、`.gradle/persona-1214/`、`.gradle/twilight/`。校验值见[安装文档 §2.1](docs/03-installation.md#21-交付物与-sha256-校验)。
+- 真机、回退包和 `dist/` 均标为 1.8.2（32），请按 SHA-256 区分。当前真机与 `dist/WeChatAI-App-1.8.2-debug.apk` 均为 12-17 代码审查全量修复原签名版（SHA-256 `264e5636d671a87c636cf0f20b8667fe854204f53b4aeac707567431c4d40d2f`，源包 `.gradle/review-fix-1217/WeChatAI-1.8.2-review-1217.apk`，同目录 `rollback.apk` 为 12-16 版 `9a5a3c4ebef444ceb87c9fd9dda1f0399433d18bdda0bedad716fc628f4ee75e`）。`dist/WeChatAI-Plugin-1.4.12.zip`（SHA-256 `3772686264eac7af5a5bd1005d745922b09d74e20ef6f43b6374f3cca542844a`）内 9 个文件与当前 APK 内置副本及源码逐字节一致。更早版本回退链依次在 `.gradle/persona-name-1216/`、`.gradle/history-order-1215/`、`.gradle/contact-bio-1215/`、`.gradle/group-relationships/`、`.gradle/manual-contacts/`、`.gradle/relations-picker/`、`.gradle/relations-1214/`、`.gradle/slim-sliders/`、`.gradle/persona-compact/`、`.gradle/persona-1214/`、`.gradle/twilight/`。校验值见[安装文档 §2.1](docs/03-installation.md#21-交付物与-sha256-校验)。
 - 插件、备份规则和隔离 E2E 的离线验收见 [测试报告 §18.17](docs/06-testing.md#1817-12-06-插件-144-与已提交-app-桥接的离线回归)、[§18.18](docs/06-testing.md#1818-12-06-备份排除离线回归)、[§18.19](docs/06-testing.md#1819-12-06-隔离-e2e-主机验证) 和 [§18.20](docs/06-testing.md#1820-12-06-隔离-e2e-主机测试纳入仓库)。
 - git：Phase C3：`95cd20c`、`84d73e0`、`23b1900`、`fe04eb5`、`4736a7c`；C4.1/C4.3：`9af4cc3`、`2bfe8eb`、`4a36bc3`；C4.2/C4.4：`c4067ab`（代码+单测）、`fe7337e`（文档+dist App 1.5.0）；交接/审查提示词：`4a9cccb`；**模型页改版（语言模型配置库 + 思考参数自主配置，App 1.7.6）：`5258e3a`（2026-11-28，26 文件 +1895/-118；中间版本 APK 1.6.0~1.7.5 已清理未保留）**；**视觉改版（合并开关 + 复用语言模型二级编辑页，App 1.7.7）：`db32150`（7 文件 +357/-79）+ `23eab31`（docs）**；**Snackbar 白底黑字修复（App 1.7.8）：`37cb027` + `ecef063`（docs）**；**Typography 固定颜色清理（App 1.7.9）：`b69e2a4`（14 文件）+ `ae47aa1`（dist）**；**弃置产物清理：见 git log**；**P1/P2 修复（2026-11-27 晚）：`961d41f`（P1-1 掩码）、`59cc599`（P1-2 重定向）、`89ce86a`（P1-4 kv）、`999e61d`（P2-1 去重前移）、`b8fa7a7`（P2-2 截断）、`dddf4d1`（P2-5 413）、`c95c85e`（P2-6 鉴权）、`ec5d5cf`（P2-7 唤醒）、`5fce868`（P3-9/P3-13）、`99abb67`（docs）、`a9af18e`（1.5.1 + dist APK）**；**审查遗留补齐（2026-11-28，§17.15）：`cf9cc80`（G1 e2e debug 路由）、`0480154`（G2 plugin_version）、`2bd9705`（G3 harness 解码超限）、`251f11b`（G4 桥接并发/慢客户端）、`d39baba`（G5 onDowngrade）、`e325638`（G6/P3-8 部署版本）+ 1.5.6/文档收尾 commit**；**2026-11-29 会话（UI 四轮 + 重启微信撤销 + 语音 ASR）**：`692f88b`（排版修复 1.7.10）→ `c491ea0`/`c6dd1d2`（docs+dist）→ `1e0e95f`（启用视觉开关 1.7.11）→ `c5b8178`/`aea8786` → `9b534c6`（按钮宽度对齐 1.7.12）→ `8a45cab`/`dfcd00a` → `b6fa7f1`/`84655d6`/`1a9feda`（撤销 1.7.13 重启微信）→ `7793c24`（撤销教训）→ `abc01bc`…（1.7.13 已撤）→ `c7d6f2c`（语音 ASR 1.8.0）→ `be83ba5`/`9fa1549` → `79b1174`（ASR 改 WAV 修复）→ `4d2bd4e`/`954822d`（回退定位 1.4.1 真实语音端到端）（见 `git log --oneline`；新会话先 `git status` 确认工作区干净）；**2026-12-03 会话（分身适配 + 两个修复）**：`6331c62`（插件 1.4.2 多用户 + bufid 回归）、`10ab413`（App 1.8.1 时间戳归一化 + 当前消息去重）、`ada0fc7`（dist）、`0ca775f`（docs）、`27b1c76`（gitignore reports/）+ 交接文档刷写；**2026-12-03/04 会话（代码审查 P1 修复）**：`ca2fd2b`（批次1：P1-N1 语音跨会话 + P1-N2 media_path 信任边界 + P1-N4 记忆范围固定，插件 1.4.3）、`163c24e`（批次2：P1-N3 VoiceWav MediaCodec 加固；P1-R1 用户决定不做）、`f8c83f3`（VoiceWavInstrumentedTest 9/9 真机 + dist 插件 1.4.3 + 数据清空事故记录）、`da86067`（真机验证收尾记录）+ 本次交接文档刷写（真实账号验证 PASS）。
 - **交付说明与历史记录**
-  1. `dist/` 中当前 12-16 原签名 APK 内置插件 **1.4.11 / `20261215b`**，与 `dist/WeChatAI-Plugin-1.4.11.zip` 及源码 9 个文件逐字节一致。当前及历史交付物、校验值和插件来源见 [安装文档 §2.1](docs/03-installation.md#21-交付物与-sha256-校验)。12-04 旧 APK 内置的 **1.4.3** 为历史版本。
+  1. `dist/` 中当前 12-17 原签名 APK 内置插件 **1.4.12 / `20261217a`**，与 `dist/WeChatAI-Plugin-1.4.12.zip` 及源码 9 个文件逐字节一致。当前及历史交付物、校验值和插件来源见 [安装文档 §2.1](docs/03-installation.md#21-交付物与-sha256-校验)。12-15 的 `1.4.11` 与 12-04 的 `1.4.3` 均已保留为历史版本。
   2. 安装脚本的默认 APK 和覆盖方式见 [安装文档 §4.1](docs/03-installation.md#41-目标设备快速安装adb)。
   3. 11-28 旧脚本真机 36/36 与 12-07 新版模拟器隔离流程 30/0 分属不同批次。后者的恢复结果见 [测试报告 §18.29](docs/06-testing.md#1829-12-07-待办全量收口dist-刷新--p2-b-停读真机复现--设备-e2e-新合同--语音夹具)。Windows 下 APK 路径及安装脚本边界见 [安装文档 §4.1](docs/03-installation.md#41-目标设备快速安装adb)。
   4. C1 的 `Service.java` 重复 helper 清理已完成（`564234d`）；C4 系列未改插件；

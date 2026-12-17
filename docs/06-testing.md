@@ -1890,3 +1890,19 @@ JVM 427、插件仿真 209、主机测试 22 项通过，App 和测试 APK 已�
 2. **验证结果**：
    - `./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon`：`BUILD SUCCESSFUL`，App JVM 单测 **491/491**（43 suites，0 失败 0 跳过；新增 `MemorySubjectTest` 5 项、`ConsolidatorTest` 5 项、`MemoryPolicyTest` 2 项、`PromptBuilderTest` 1 项、`AgentEngineTest` 1 项），`:app:assembleDebug` 编译通过。
 3. **部署状态**：本轮为源码基线提交，尚未刷新 `dist/` 或覆盖安装到真机 PJZ110（真机与 `dist/` 仍为 §18.43 的 `9a5a3c4e…` 包）。
+
+### 18.45 12-17 代码审查（d444658）24 项全量修复、回归验证与真机部署验收
+
+1. **修复与配对入口补全**：针对 `reports/code-review-20261217.md` 完成全量 24 项（P0–P3）及测试/文档/超时一致性修复，并补齐预升级遗留数据库（`LEGACY_UNBOUND`）的显式配对确认入口：`AppContainer` 冷启动预加载已配对状态并在 `resetAllData()` 清零、`HomeScreens`「连接详情」展示配对状态/告警与「确认绑定当前账号」按钮、`MainViewModel.confirmLegacyPairing` 与 debug 接口 `POST /v1/debug/pair`（受 token 鉴权且 Release 隐藏）。
+2. **全量自动化验证**：
+   - `./gradlew :app:testDebugUnitTest --rerun-tasks :app:assembleDebug :app:compileDebugAndroidTestKotlin --no-daemon`：`BUILD SUCCESSFUL`，App JVM 单测 **515/515**（48 suites，0 失败 0 跳过，覆盖 `AgentEngineAccountIsolationTest`、`ToolWritePolicyTest`、`EndpointAndRedactionTest`、`ContactDetailCoordinatorTest`、`AgentStoreContractTest` 及扩充的 12 个测试套件）；`:app:assembleDebug` 与 Android 测试源码均编译通过。
+   - `bash test/plugin-harness/run.sh mock`：插件仿真 **237/237** 全部通过（0 失败）。
+3. **原签名打包与 9 文件逐字节校对**：
+   - 原签名证书 SHA-256 为 `a49d3249df5d979b5503835c5ba77df887a0f5a252a7a96acd87837740f85aee`。
+   - `dist/WeChatAI-App-1.8.2-debug.apk`（`10,377,846` B）SHA-256 为 `264e5636d671a87c636cf0f20b8667fe854204f53b4aeac707567431c4d40d2f`；`dist/WeChatAI-Plugin-1.4.12.zip`（`37,487` B）SHA-256 为 `3772686264eac7af5a5bd1005d745922b09d74e20ef6f43b6374f3cca542844a`。
+   - 核对插件 9 个源文件、App `assets/waplugin/WeChatAI/`、APK 内置 `assets/waplugin/WeChatAI/` 与 `WeChatAI-Plugin-1.4.12.zip` 四方 SHA-256 逐文件完全一致。
+4. **PJZ110（`8d70e509`）真机保留数据部署与迁移验收**：
+   - 部署前运行 `snapshot.py before` 备份 `rollback.apk`（12-16 版 `9a5a3c4e…`）及全套 user 999 插件 `1.4.11` 备份（含 `config.prop`）。
+   - 执行 `adb install -r` 覆盖安装新 APK（`Success`），user 999 `AgentService` 自动恢复并监听 `127.0.0.1:18766`；随后仅推送 9 个插件文件更新分身插件至 `1.4.12 / 20261217a`（不覆盖 `config.prop`）并仅重启 user 999 微信，`plugin.log` 记录 `WeChatAI 微信智能体 v1.4.12 已加载 · 构建 20261217a` 及「已从 App 同步配置」。
+   - **桥接鉴权与遗留账号确认**：无令牌请求 `/v1/ping` 返回 `401 unauthorized`，带令牌返回 `200`（`version=1.8.2`、`engine=ready`、`paused=false`、`token_required=true`）；确认绑定前 `/v1/debug/state` 正确拦截 `LEGACY_UNBOUND`（`paired_login_wxid=""`、`account_mismatch=true`），调用带令牌 `POST /v1/debug/pair` 返回 `200 ok=true` 后复查 `paired_login_wxid` 非空、`account_mismatch=false`、`plugin_ver=1.4.12`，全部密钥/令牌字段保持掩码脱敏。
+   - **部署前后状态核对**：installed APK 与 `dist/WeChatAI-App-1.8.2-debug.apk` 逐字节一致；user 0 设置（`a6701ed9137d`）、DB 表数据（升级至 v4，全表 0 行）、后台停止态（`RemoteDisconnected`）及机主微信主/push 进程 PID（`9486` / `25219`）全部未动；user 999 设置（`db5a0e502794`）、DB v4 全部业务表行数与内容 SHA-256（`messages=161`、`memories=20`、`summaries=1`、`attitudes=4`、`contacts=4`）安装前后逐字节完全一致，`config.prop` 全文 28 键除插件运行时写入的 `wcai_last_sync_at` 外无任何改动。本轮证据与回退包保存在 `.gradle/review-fix-1217/`。

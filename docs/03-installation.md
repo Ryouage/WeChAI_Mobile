@@ -36,7 +36,8 @@ export ANDROID_HOME="${ANDROID_HOME:-$PWD/toolchain/android-sdk}"
 
 ## 2. 安装 App
 
-> 当前交付为 App **1.8.2**（versionCode 32，debug，DB v4）和插件 **1.4.9 / 20261214a**。协议 v1 不变。完整的通讯录首批保护与手动通讯录同步需要同时更新 App 和插件。安装 APK 不会替换微信已加载的插件。
+> 当前交付为 App **1.8.2**（versionCode 32，debug，DB v4，12-17 代码审查全量修复原签名版）和插件 **1.4.12 / `20261217a`**。协议 v1 不变。完整的账号固定配对、全链路隔离与本地安全加固需要同时更新 App 和插件。安装 APK 不会替换微信已加载的插件；若在**已有旧数据（升级安装）**的实例上首次启用新版本，触发 `LEGACY_UNBOUND` 保护时需在 App「首页 → 连接详情 → 确认绑定当前账号」或 debug 接口 `POST /v1/debug/pair` 确认归属账号后方可恢复自动回复与同步。
+>
 > App 1.5.0 支持 Phase B（图片消息本地缩略图 Base64 上报、私有媒体缓存、视觉两段式识别与失败降级）、**Phase C1「表情包语义」**（插件从原始 XML 解析表情 `md5`/`cdnurl` 上报，App 仅对白名单腾讯 CDN 下载表情图片 → 私有缓存 → 视觉模型识别图案含义 → 主模型自然回应；下载/识别失败回落占位；插件全程不下载、不联网、不调用 WA `downloadImg`）与 **Phase C3「AI 主动重发媒体」**：用户明确要求「再发一遍/重发刚才那张图或表情」时，App 把本会话最近一次缓存的图片/表情随回复 `reply.media` 下发给插件，插件写缓存后调用 WA `sendImage` 再发一次（一次最多 1 张、源文件 ≤500KB；失败只记日志、不影响文字回复）。App 1.4.0 另新增 **Phase C4.1「视觉描述缓存」与 C4.3「成本/延迟统计」**：按 `image_md5`（缺失时用本地文件内容 SHA-256）把视觉识别结果缓存到 DB `kv`（key `vision_desc_*`，含 provider/model/耗时/token/时间；换 provider/model/BaseURL 自动失效；命中不调视觉 API、失败不缓存），并在 `/v1/debug/state.vision` 暴露 requests/cache_hits/api_calls/failures/latency/tokens 统计；**DB 仍为 v1，插件零改动**。App 1.5.0 再新增 **Phase C4.2「媒体落库（DB v2）」与 C4.4「历史媒体重识别」**：messages 表增加 `msg_type/media_path/media_md5`（`onUpgrade` v1→v2 只做 ADD COLUMN，旧数据默认 `text`/NULL，不丢数据；**降级说明**：≤1.4.0 旧版 App 遇到 v2 数据库会因版本降级抛错，需清除 App 数据才能回退；1.5.0 起新增 `onDowngrade` 保留数据，未来回退到 ≥1.5.0 可安全共存）；带媒体的历史消息可按需通过 debug 接口 `POST /v1/debug/media/reanalyze`（body `{"talker":"可选","limit":5,"force":false}`，仅 debug）重跑视觉链路、刷新 C4.1 描述缓存（`force=true` 强制重新识别），`GET /v1/debug/media/history` 可查看已落库媒体。
 > Phase A/B/C1 的早期产物与测试记录见 Git 历史及 `docs/06-testing.md` §10–§12。当前保留的产物见下表。
 
@@ -50,8 +51,9 @@ adb install -r dist/WeChatAI-App-1.8.2-debug.apk
 
 | 交付物 | sha256 | 说明 |
 |---|---|---|
-| `dist/WeChatAI-App-1.8.2-debug.apk` | `9a5a3c4ebef444ceb87c9fd9dda1f0399433d18bdda0bedad716fc628f4ee75e` | **当前交付（12-16 原签名）**，包含 12-16 初始人设省略默认名「小满」修复，以及 12-15 原生联网/读链接、非 2xx 脱敏日志与 429/5xx 单次重试、历史首条 `assistant` 修复与联系人独立简介，内置插件 1.4.11/20261215b，DB v4（已在 PJZ110 覆盖安装验收） |
-| `dist/WeChatAI-Plugin-1.4.11.zip` | `122acd9d48de271c8831ce55b910bc0ca103670b8582ed30bd7a2edadd0b4280` | **当前插件（12-15）**，支持微信链接卡片解析、移除后台 `notify()` 崩溃并增加 worker 异常兜底，构建 20261215b，与当前 1.8.2 APK 内置 9 个文件逐字节一致 |
+| `dist/WeChatAI-App-1.8.2-debug.apk` | `264e5636d671a87c636cf0f20b8667fe854204f53b4aeac707567431c4d40d2f` | **当前交付（12-17 原签名，10,377,846 B）**，包含 12-17 代码审查（`d444658`）24 项全量修复、遗留账号绑定确认 UI / `POST /v1/debug/pair` 与 12-16 L1/L2 确定主语，内置插件 1.4.12 / `20261217a`，DB v4（已在 PJZ110 覆盖安装验收） |
+| `dist/WeChatAI-Plugin-1.4.12.zip` | `3772686264eac7af5a5bd1005d745922b09d74e20ef6f43b6374f3cca542844a` | **当前插件（12-17，37,487 B）**，支持登录态实时校验与代次防倒退、群展示名私密备注防御、`127.0.0.1`/`::1` 回环强制、`/ai test` 改走对话回复与严格 DOM 卡片解析，构建 `20261217a`，与当前 1.8.2 APK 内置 9 个文件及源码逐字节一致 |
+| `dist/WeChatAI-Plugin-1.4.11.zip` | `122acd9d48de271c8831ce55b910bc0ca103670b8582ed30bd7a2edadd0b4280` | **历史插件（12-15）**，支持微信链接卡片解析、移除后台 `notify()` 崩溃并增加 worker 异常兜底，构建 `20261215b` |
 | `dist/WeChatAI-Plugin-1.4.9.zip` | `7d05ffad6f22b8ac9417dc18220675dbd7ce79272c3137a8202398cd98767895` | **历史插件（12-14）**，支持手动通讯录同步，构建 20261214a |
 | `dist/WeChatAI-Plugin-1.4.8.zip` | `346bc161065b7a5d9bf45329dd11729daa4aa47b6cf6ec592ca34f4608805f49` | **历史插件（12-13）**，含分段计时，构建 20261213a |
 | `dist/WeChatAI-App-1.8.1-debug.apk` | `0530802e6f08f2a288dc806c63e01eac35d1116bebaaf969d65ca564acfe18fb` | **历史交付（12-12 原签名）**，内置插件 1.4.7/20261207c，DB v3，含插件在线状态优化 |
@@ -63,12 +65,12 @@ adb install -r dist/WeChatAI-App-1.8.2-debug.apk
 
 ```bash
 # Git Bash / Linux / macOS
-sha256sum dist/WeChatAI-App-1.8.2-debug.apk dist/WeChatAI-Plugin-1.4.11.zip
+sha256sum dist/WeChatAI-App-1.8.2-debug.apk dist/WeChatAI-Plugin-1.4.12.zip
 # Windows PowerShell
-Get-FileHash dist\WeChatAI-App-1.8.2-debug.apk, dist\WeChatAI-Plugin-1.4.11.zip -Algorithm SHA256
+Get-FileHash dist\WeChatAI-App-1.8.2-debug.apk, dist\WeChatAI-Plugin-1.4.12.zip -Algorithm SHA256
 ```
 
-> 安装前核对 SHA-256。当前 12-16 真机安装包与上表 1.8.2 APK 逐字节一致，内置的 9 个文件与插件 1.4.11 ZIP 及源码完全一致，已在 PJZ110 完成覆盖安装验收，详见[测试 §18.43](06-testing.md#1843-12-16-初始人设省略默认名小满修复与真机覆盖安装)、[§18.42](06-testing.md#1842-12-15-deepseek-原生联网读链接微信链接卡片与真机稳定性验收) 与 [§18.41](06-testing.md#1841-12-14-跨群个人关系非好友转好友继承与私聊闭环真机验收)。
+> 安装前核对 SHA-256。当前 12-17 真机安装包与上表 1.8.2 APK 逐字节一致，内置的 9 个文件与插件 1.4.12 ZIP 及源码完全一致，已在 PJZ110 完成覆盖安装与分身插件升级验收，详见[测试 §18.45](06-testing.md#1845-12-17-代码审查d44465824-项全量修复回归验证与真机部署验收)、[§18.43](06-testing.md#1843-12-16-初始人设省略默认名小满修复与真机覆盖安装)、[§18.42](06-testing.md#1842-12-15-deepseek-原生联网读链接微信链接卡片与真机稳定性验收) 与 [§18.41](06-testing.md#1841-12-14-跨群个人关系非好友转好友继承与私聊闭环真机验收)。
 >
 > **App 1.8.1 + 插件 1.4.7（2026-12-08 同步功能验收）**：**账号好友通讯录同步**——插件经 WAuxiliary `getFriendList()` 读好友（过滤群/公众号/系统账号/本人），≤200 条分批 POST `/v1/contacts`（令牌鉴权+限频+2MiB）；App DB v2→v3 新增 contacts 表（迁移只增表不丢数据，真机逐行验证），联系人列表=互动档案∪通讯录（「通讯录」徽标，备注优先）；清空数据代次护栏作废在途批次（409）；404/401 退避 1h/6h/24h。每次插件加载后首次心跳全量、同账号每 24h 一次；本地键 `wcai_contacts_sync_enabled` 默认开。真机验收见 [测试报告 §18.31](06-testing.md#1831-12-08-通讯录同步真机验收用户确认-pass) 和 [归档 §0.0-29](handover/history-2026-11-to-12.md#29-12-08-通讯录同步真机验收-pass用户确认-dist-刷新--合并-master)，离线交付见 [归档 §0.0-28](handover/history-2026-11-to-12.md#28-12-07-账号好友通讯录同步featcontact-sync-20261207离线交付真机验收已于-00-29-完成)。
 >
@@ -97,7 +99,7 @@ Get-FileHash dist\WeChatAI-App-1.8.2-debug.apk, dist\WeChatAI-Plugin-1.4.11.zip 
 >
 > **App 1.5.5（2026-11-28）**：**P2-8 慢请求保护**——视觉识别读超时**只收紧到 30s**（配置更大时按 30s、配置更小时尊重配置），超时按既有路径回落占位，文字照常回复；主模型超时不受影响。真机实测：慢视觉服务需 35s 返回，App 在 **30.2s** 即放弃并正常回文字。详见 `docs/06-testing.md` §17.12。
 >
-> **App 1.5.4（2026-11-28）**：**P2-4 记忆写入默认关闭 + 按会话单独控制**，无协议/DB 变更。`memory_save` 全局默认 **off**（防记忆投毒；`memory_search` 仍开启）；打开后仍可在「联系人档案 → 记忆权限」对单个联系人或群设为「允许/禁止/跟随全局」——禁止时该会话既不写入 `memory_save`、也不做自动巩固（对话与回复不受影响），已存记忆保留。群聊按会话独立设置。详见 `docs/06-testing.md` §17.11。
+> **App 1.5.4（2026-11-28）→ 12-17 统一加固**：`memory_save` 全局默认 **off**；在「联系人档案 → 记忆权限」把某个会话设为「禁止写入（`memory_policy_<talker>=1`）」时，该会话将**统一阻止 `memory_save`、`note_add`、`persona_note` 及自动巩固**（读取策略异常同样按拒写 fail-closed），且仅在当前配对账号下生效。详见 `docs/06-testing.md` §17.11。
 >
 > **App 1.5.3（2026-11-27）**：**P1-3 备份加固**，无功能/协议/DB 变更。保留 `allowBackup=true`，但新增两套备份排除规则（Android 12+ 的 `dataExtractionRules` 与 Android 11 及以下的 `fullBackupContent`），把**含 4 类密钥的 settings prefs**、数据库与缓存排除在云备份与设备迁移之外。**这不是 release 打包**（release/签名/关闭 debug 接口仍暂缓）；从 1.5.2 直接覆盖安装即可。详见 `docs/06-testing.md` §17.8。源码补齐的旁路文件排除及 OEM 验证状态见 §18.18。
 >
@@ -281,7 +283,7 @@ bash tools/install_on_target.sh   # 安装 App 1.8.2 并推送插件（脚本默
 - **触发后仍受静默时段、限频、会话静音、去重约束**；图片/表情包仍以占位文本写 L0、不进入 L1 记忆提取，视觉描述不落库。
 - **隐私**：表情包下载是**设备直接向腾讯 CDN 取图**（不经第三方视觉 API）；视觉识别仍受「启用视觉」+「同意上传图片」双开关约束，未同意不会上传任何图片。
 - **AI 主动重发最近媒体（Phase C3）**：App 成功缓存图片/表情后，把本会话最近一次媒体的指针（路径/kind/mime/md5/时间，不含字节）写入 DB `kv` 的 `media_last_<talker>`。用户明确要求重发时，系统提示词要求模型在 reply JSON 输出 `resend_last_media: true`；App 命中且本地缓存文件有效（`isFile`、0 < size ≤ 500KB）就把该文件 Base64 编入回复 `reply.media`（最多 1 项）。**意图兜底**：模型漏输出标记、但用户文本含「再发/重发/复读/再来一次/再来一张」时，App 也会自动附加最近媒体（日志 `命中重发意图（模型未加标记，兜底附加媒体）`）。插件（v1.3.2 起）解析 `reply.media` → Base64 解码写插件 `cacheDir/wcai_send_<md5>.<ext>`（b64 ≤900,000 字符、解码后 ≤700,000 字节）→ 调用 WA `sendImage(talker, path)`；**文字先发，间隔 300ms 再发媒体**，一次最多 1 张。
-- **重发只限本会话最近一张**：只重发当前会话最近一次成功缓存的图片/表情；`cache/media/` 被 trim（40 文件/32MB）或系统清理后无法重发，回落纯文字；不会重发未缓存或更早的历史媒体。重发内容来自本机私有缓存，不经第三方、不新增上传渠道。插件写文件/`sendImage` 失败只记日志、**不重试、不影响文字回复**；trace 埋点保留但默认关闭（`config.prop` 的 `wcai_trace_enabled=false`），开启会增加 sdcard I/O。
+- **重发只限本会话最近一张（12-17 账号隔离加固）**：只重发当前配对账号下、当前会话最近一次成功缓存的图片/表情，且校验指针 `ownerWxid` 与文件归属 `MediaOwner.scoped(login_wxid, talker)`；`cache/media/` 被 trim（40 文件/32MB）或系统清理后无法重发，回落纯文字；不会跨账号/跨会话取图。插件写文件/`sendImage` 失败只记日志、**不重试、不影响文字回复**；trace 埋点保留但默认关闭。
 - **插件大响应修复（v1.3.2）**：`Http.java` 原实现对 HTTP 响应逐字符解释执行，遇到约 188KB 的含媒体响应会卡死 worker（真实微信侧表现为完全不回复）；v1.3.2 改为分块字节读取（局部 `byte[16KB]`）+ 一次性 UTF-8 解码，188,439 字节响应约 90ms 读完，4MB 上限不变。
 
 ## 6. 微信内命令（仅本人发送有效）

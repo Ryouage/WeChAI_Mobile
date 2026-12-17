@@ -78,7 +78,7 @@
 
 `info.prop` + `main.java` + `src/*.java`（通过 `loadJava` 加载），兼容 WA 插件 API 的最新文档（v1.2.7 插件体系）。不依赖 loadDex/loadJar，最大兼容性；只使用文档公开接口（sendText、queryHistoryMsg、getFriend*、getGroup*、get/post 不用，改用原生 Socket HTTP，避免明文策略限制）。
 
-`Service.java` 使用容量 64 的队列和单个 BeanShell worker。`poll` 最长等待 60 秒，队列空闲或到达周期时，在同一个 worker 中做配置刷新、心跳及通讯录同步。禁止再起脚本线程或定时器。微信媒体目录由 `wcaiMicroMsgRoot()` 从宿主 Context 的私有目录定位。另有仅供无 Context 的 JVM 仿真使用的目录注入入口。
+`Service.java` 使用容量 64 的队列和单个 BeanShell worker。`poll` 最长等待 60 秒，队列空闲或到达周期时，在同一个 worker 中做配置刷新、心跳及通讯录同步。除 `Bridge.java` 发送唤醒广播时限时 ≤1.2s 的单次辅助线程（`wcaiWakeThread`）外，禁止再起脚本线程或定时器。微信媒体目录由 `wcaiMicroMsgRoot()` 从宿主 Context 的私有目录定位。另有仅供无 Context 的 JVM 仿真使用的目录注入入口。
 
 **按改动定位实现**
 
@@ -128,7 +128,7 @@ App Kotlin 源码入口以 `app/src/main/java/com/wechatai/app/` 为根。用户
 | `time_now` | 当前时间/星期 | 允许 |
 | `web_search` | 联网搜索（需配置搜索 API） | 关闭 |
 | `note_add` / `note_list` | 个人笔记 | 关闭 |
-| `persona_note` | 聊天中的自我观察，供演化参考 | 关闭 |
+| `persona_note` | 仅限当前会话的关系/相处觉察（不进全局反思） | 关闭 |
 
 - 权限级别：`off` / `auto`（静默执行）；后台场景不提供 `confirm` 交互，需要确认的工具直接视为 off 并记录。
 - 全局限制：每轮最多 2 次工具调用、每工具每小时限频、参数长度限制、超时。
@@ -137,17 +137,17 @@ App Kotlin 源码入口以 `app/src/main/java/com/wechatai/app/` 为根。用户
 
 ## 6. 数据模型（SQLite 摘要）
 
-当前数据库版本为 **v3**，由 `DbMigrations` 和 `DbSchema` 定义。
+当前数据库版本为 **v4**，由 `DbMigrations` 和 `DbSchema` 定义。
 
-- `messages` 保存 L0 消息。v1→v2 增加 `msg_type`、`media_path` 和 `media_md5`，媒体字节仍在私有缓存。
-- `memories`、`summaries`、`persona`、`attitudes` 和 `evolutions` 分别保存长期记忆、摘要、人格、联系人态度及演化记录。
-- v2→v3 新增 `contacts` 保存好友通讯录。联系人界面合并通讯录与互动档案。`AppContainer.directorySync` 独立于引擎状态，每批提交后只刷新联系人列表和联系人计数。记忆关闭标记通过一次 `kv` 前缀查询批量读取，列表行直接显示标记。搜索时连续空白统一为单个空格，显示和排序保留原文。
+- `messages` 保存 L0 消息。v1→v2 增加 `msg_type`、`media_path` 和 `media_md5`（增量探测跳过已存在列），媒体字节仍在私有缓存。
+- `memories`、`summaries`、`persona`、`attitudes` 和 `evolutions` 分别保存长期记忆、摘要、人格、联系人态度及演化记录；v3→v4 在 `attitudes` 增加 `loyalty`、`special_state`、`last_private_owner`。
+- v2→v3 新增 `contacts` 保存好友通讯录。联系人界面合并通讯录与互动档案，并按配对账号隔离；引擎热路径通过 `findContact(ownerWxid, wxid)` 定点查询。`AppContainer.directorySync` 独立于引擎状态，每批提交后只刷新联系人列表和联系人计数。
 - `tool_audit` 保留工具审计。会话设置和缓存指针等用 `kv` 保存，生命周期见 [记忆与人格 §6](04-memory-persona.md#6-数据管理)。
 
 ## 7. 安全与隐私
 
 - LLM API Key 仅保存在 App 私有目录（SQLite/SharedPreferences），不上传第三方。
-- 桥接服务器只绑定 127.0.0.1，默认要求令牌（首次启动自动生成，可在设置中关闭/重置）；仅本机应用可连接。
+- 桥接服务器只绑定 `127.0.0.1`，所有路由强制要求非空 `X-WCAI-Token` 令牌且不可关闭；插件侧强制仅连接数值回环地址（`127.0.0.1`/`::1`）和合法端口（`1..65535`）；App 远端模型、视觉、ASR、搜索与模型列表接口强制 HTTPS，仅本机回环（`127.0.0.1`/`localhost`/`::1`）允许 HTTP。
 - 私聊默认触发模式为 `all`，配置了非空白名单后仅匹配其中的发送者。群聊默认仅 @ 我时回复，且受群聊开关、限频、静默和会话暂停约束。现有手机的保护性配置见 [交接首页](../HANDOVER_NEXT.md)。
 - 所有记忆/人格数据可导出/清空；提供"停止自动回复"和"全局 Kill Switch"。
 - 日志脱敏：不记录 API Key；消息内容默认只在本地数据库。
