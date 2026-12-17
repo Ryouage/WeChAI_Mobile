@@ -108,6 +108,7 @@ object BridgeJson {
             groupName = if (extra != null && extra.has("group_name")) extra.optString("group_name") else null,
             memberCount = extra?.optInt("member_count", 0) ?: 0,
             loginWxid = if (host != null && host.has("login_wxid")) host.optString("login_wxid") else null,
+            loginGeneration = host?.optLong("login_generation", 0L)?.takeIf { it > 0L },
             msgType = msgType,
             imageMd5 = imageMd5,
             imageUrl = imageUrl,

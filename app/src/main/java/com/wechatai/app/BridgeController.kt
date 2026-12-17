@@ -1,6 +1,7 @@
 package com.wechatai.app
 
 import com.wechatai.app.BuildConfig
+import com.wechatai.app.core.bridge.AccountPairing
 import com.wechatai.app.core.bridge.BridgeJson
 import com.wechatai.app.core.bridge.BridgeAuth
 import com.wechatai.app.core.bridge.ContactsSyncRoute
@@ -80,6 +81,7 @@ class BridgeController internal constructor(
             // C4.4/C4.2：历史媒体重识别 + 带媒体历史消息查询（仅 debug）
             BuildConfig.DEBUG && request.method == "POST" && request.path == "/v1/debug/media/reanalyze" -> debugMediaReanalyze(request.body)
             BuildConfig.DEBUG && request.method == "GET" && request.path == "/v1/debug/media/history" -> json(200, debugMediaHistory(request.query))
+            BuildConfig.DEBUG && request.method == "POST" && request.path == "/v1/debug/pair" -> debugPair(request.body)
             BuildConfig.DEBUG && request.method == "POST" && request.path == "/v1/debug/reset" -> debugSettings.reset(request.body)
             else -> json(404, BridgeJson.errorResponse("not_found", "未知接口"))
         }
@@ -102,7 +104,7 @@ class BridgeController internal constructor(
             version = BuildConfig.VERSION_NAME,
             engineState = engineState,
             paused = cfg.paused || !cfg.agent.autoReplyEnabled,
-            tokenRequired = cfg.bridge.authEnabled && cfg.bridge.token.isNotBlank(),
+            tokenRequired = true,
             now = System.currentTimeMillis(),
             stats = statsObj,
         )
@@ -111,7 +113,9 @@ class BridgeController internal constructor(
     private fun pluginConfig(): JSONObject {
         val cfg = container.settings.current()
         val t = cfg.triggers
-        val owner = t.ownerWxid.ifBlank { container.db.meta("plugin_login_wxid") ?: "" }
+        val owner = AccountPairing.pairedAccount(container.db)
+            .ifBlank { t.ownerWxid }
+            .ifBlank { container.db.meta("plugin_login_wxid") ?: "" }
         val merged = PluginTriggerConfig(
             enabled = t.enabled && cfg.agent.autoReplyEnabled && !cfg.paused,
             triggerMode = t.triggerMode,
@@ -160,8 +164,15 @@ class BridgeController internal constructor(
             container.withContact(talker) {
                 timing.record("app_contact_lock", contactWait)
                 RequestBudget.checkCurrent()
+                val pairing = AccountPairing.checkAndBind(container.db, event.loginWxid, event.loginGeneration)
+                if (pairing != AccountPairing.Status.PAIRED_MATCH) {
+                    return@withContact skip(AccountPairing.skipReason(pairing))
+                }
                 val cfg = container.settings.current()
                 if (cfg.paused || !cfg.agent.autoReplyEnabled || !cfg.triggers.enabled) return@withContact skip("paused")
+                if (!triggerPolicyAllows(event, cfg.triggers)) {
+                    return@withContact skip("trigger_filtered")
+                }
                 if (event.isGroup && (!cfg.agent.groupReplyEnabled || !cfg.triggers.groupEnabled)) {
                     return@withContact skip("group_disabled")
                 }
@@ -271,7 +282,7 @@ class BridgeController internal constructor(
         val persona = container.db.getPersona()
         val attitudes = org.json.JSONArray()
         val rules = container.settings.current().relationships
-        val owner = container.db.meta("plugin_login_wxid")
+        val owner = AccountPairing.pairedAccount(container.db)
         container.db.listAttitudes().forEach { base ->
             val a = rules.effective(base, owner)
             attitudes.put(JSONObject().put("contact_id", a.contactId).put("display_name", a.displayName)
@@ -315,7 +326,11 @@ class BridgeController internal constructor(
             .put("state", JSONObject()
                 .put("bridge_running", state.bridgeRunning)
                 .put("port", state.port)
-                .put("plugin_last_seen", state.pluginLastSeenAt))
+                .put("plugin_last_seen", state.pluginLastSeenAt)
+                .put("plugin_ver", state.pluginVer)
+                .put("plugin_host_ver", state.pluginHostVer)
+                .put("paired_login_wxid", AccountPairing.pairedAccount(container.db))
+                .put("account_mismatch", state.accountMismatch))
             .put("media", JSONObject()
                 .put("last_at", state.lastMediaAt)
                 .put("last_path", state.lastMediaPath)
@@ -367,6 +382,24 @@ class BridgeController internal constructor(
         } catch (e: Exception) {
             json(500, BridgeJson.errorResponse("internal_error", "反思失败"))
         }
+    }
+
+    private fun debugPair(body: String): HttpResponseData {
+        val o = Json.obj(body)
+        val login = (o?.optString("login_wxid", "") ?: "")
+            .ifBlank {
+                container.stateSnapshot().pluginLoginWxid
+                    .ifBlank { container.db.meta("plugin_login_wxid").orEmpty() }
+            }
+            .trim()
+        if (login.isEmpty()) {
+            return json(400, BridgeJson.errorResponse("bad_request", "login_wxid required"))
+        }
+        if (!container.confirmLegacyPairing(login)) {
+            return json(409, BridgeJson.errorResponse("account_mismatch", "已与其他账号配对，请先清空数据"))
+        }
+        container.log("INFO", "已确认绑定历史数据账号")
+        return json(200, JSONObject().put("ok", true).put("paired_login_wxid", login))
     }
 
     /**
@@ -435,6 +468,19 @@ class BridgeController internal constructor(
             )
         }
         return JSONObject().put("ok", true).put("total", msgs.size).put("media", arr)
+    }
+
+    private fun triggerPolicyAllows(event: com.wechatai.app.core.model.ChatEvent, triggers: PluginTriggerConfig): Boolean {
+        val sender = event.sender.ifBlank { event.talker }
+        if (sender in triggers.blacklistUsers) return false
+        if (event.isGroup) {
+            if (event.talker in triggers.blacklistGroups) return false
+            if (triggers.whitelistGroups.isNotEmpty() && event.talker !in triggers.whitelistGroups) return false
+            return true
+        }
+        if (triggers.whitelistUsers.isNotEmpty() && sender !in triggers.whitelistUsers) return false
+        if (triggers.triggerMode == "whitelist" && sender !in triggers.whitelistUsers) return false
+        return true
     }
 
     private fun skip(reason: String): JSONObject = JSONObject()

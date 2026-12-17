@@ -63,6 +63,7 @@ internal fun <T> withHttpConnection(
     readTimeoutMs: Long,
     work: (HttpURLConnection) -> T,
 ): T {
+    EndpointPolicy.requireAllowedEndpoint(url, "请求地址")
     val connection = URL(url).openConnection() as HttpURLConnection
     try {
         val left = budget.remainingMillis()

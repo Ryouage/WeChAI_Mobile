@@ -5,6 +5,11 @@ import java.security.MessageDigest
 internal object MediaOwner {
     private val unsafe = Regex("[^A-Za-z0-9_-]")
 
+    fun scoped(loginWxid: String?, talker: String): String {
+        val login = loginWxid?.trim().orEmpty()
+        return if (login.isEmpty()) talker else "$login::$talker"
+    }
+
     fun key(owner: String?): String? {
         if (owner.isNullOrBlank()) return null
         val safe = owner.replace(unsafe, "_")

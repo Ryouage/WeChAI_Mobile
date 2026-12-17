@@ -11,22 +11,35 @@ object DbMigrations {
 
     const val VERSION = 4
 
+    private val messageV2Columns = listOf(
+        "msg_type" to "TEXT DEFAULT 'text'",
+        "media_path" to "TEXT",
+        "media_md5" to "TEXT",
+    )
+
     private val attitudeColumns = mapOf(
         "loyalty" to "REAL NOT NULL DEFAULT 0",
         "special_state" to "TEXT NOT NULL DEFAULT ''",
         "last_private_owner" to "TEXT NOT NULL DEFAULT ''",
     )
 
-    val V1_TO_V2: List<String> = listOf(
-        "ALTER TABLE messages ADD COLUMN msg_type TEXT DEFAULT 'text'",
-        "ALTER TABLE messages ADD COLUMN media_path TEXT",
-        "ALTER TABLE messages ADD COLUMN media_md5 TEXT",
-    )
+    val V1_TO_V2: List<String> = messageV2Columns.map { (name, type) ->
+        "ALTER TABLE messages ADD COLUMN $name $type"
+    }
 
-    fun sqlFor(oldVersion: Int, newVersion: Int, existingAttitudeColumns: Set<String> = emptySet()): List<String> {
+    fun sqlFor(
+        oldVersion: Int,
+        newVersion: Int,
+        existingAttitudeColumns: Set<String> = emptySet(),
+        existingMessageColumns: Set<String> = emptySet(),
+    ): List<String> {
         if (newVersion <= oldVersion) return emptyList()
         val out = ArrayList<String>()
-        if (oldVersion < 2 && newVersion >= 2) out.addAll(V1_TO_V2)
+        if (oldVersion < 2 && newVersion >= 2) {
+            for ((name, type) in messageV2Columns) {
+                if (name !in existingMessageColumns) out.add("ALTER TABLE messages ADD COLUMN $name $type")
+            }
+        }
         if (oldVersion < 3 && newVersion >= 3) out.add(DbSchema.CONTACTS)
         if (oldVersion < 4 && newVersion >= 4) {
             for ((name, type) in attitudeColumns) {

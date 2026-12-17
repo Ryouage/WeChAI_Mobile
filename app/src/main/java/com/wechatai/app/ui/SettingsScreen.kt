@@ -136,11 +136,9 @@ fun SettingsScreen(
                         vm.showToast("令牌已重新生成，请同步更新插件配置")
                     }, Modifier.weight(1f))
                 }
-                SwitchRow(
-                    "要求令牌鉴权",
-                    settings.bridge.authEnabled,
-                    { on -> vm.updateSettings { it.copy(bridge = it.bridge.copy(authEnabled = on)) } },
-                    subtitle = "关闭后本机应用可调用常规桥接接口。调试接口始终需要令牌",
+                Text(
+                    "令牌鉴权已强制开启：所有桥接接口（含 /v1/event、/v1/heartbeat、/v1/contacts 等）均需校验有效令牌。",
+                    style = MaterialTheme.typography.bodySmall, color = WcaiMuted,
                 )
                 Spacer(Modifier.height(6.dp))
                 PrimaryButton("保存并重启桥接", {
@@ -173,6 +171,14 @@ fun SettingsScreen(
                 AppTextField("接口地址", search.endpoint, {
                     vm.updateSettings { s -> s.copy(search = s.search.copy(endpoint = it)) }
                 }, placeholder = "https://api.tavily.com/search")
+                if (search.provider != "none" && search.endpoint.isNotBlank() &&
+                    !com.wechatai.app.core.llm.EndpointPolicy.isAllowedEndpointUrl(search.endpoint)
+                ) {
+                    Text(
+                        "搜索接口必须使用 HTTPS（仅本机回环地址允许 HTTP），否则搜索工具将被拒绝执行。",
+                        style = MaterialTheme.typography.bodySmall, color = WcaiRed,
+                    )
+                }
                 AppTextField("API Key", search.apiKey, {
                     vm.updateSettings { s -> s.copy(search = s.search.copy(apiKey = it)) }
                 }, isPassword = true)

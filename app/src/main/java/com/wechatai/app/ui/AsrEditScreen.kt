@@ -49,8 +49,13 @@ fun AsrEditScreen(vm: MainViewModel, onBack: () -> Unit) {
     )
 
     fun saveIfValid(): Boolean {
-        if (baseUrl.trim().isBlank()) {
+        val trimmedUrl = baseUrl.trim()
+        if (trimmedUrl.isBlank()) {
             vm.showToast("请先填写接口地址 (Base URL)")
+            return false
+        }
+        if (!com.wechatai.app.core.llm.EndpointPolicy.isAllowedEndpointUrl(trimmedUrl)) {
+            vm.showToast("接口地址必须使用 HTTPS（仅本机回环地址允许 HTTP）")
             return false
         }
         if (model.trim().isBlank()) {

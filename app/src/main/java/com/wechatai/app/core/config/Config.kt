@@ -1,7 +1,10 @@
 package com.wechatai.app.core.config
 
+import com.wechatai.app.core.llm.EndpointPolicy
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
+import java.util.Locale
 
 /** LLM 提供商配置 */
 data class ProviderConfig(
@@ -25,9 +28,19 @@ data class ProviderConfig(
 ) {
     fun isConfigured(): Boolean = apiKey.isNotBlank() && model.isNotBlank() && baseUrl.isNotBlank()
 
-    fun hasNativeWebSearch(): Boolean = type == TYPE_OPENAI && webSearch
+    fun supportsNativeDeepSeekTools(): Boolean {
+        if (type != TYPE_OPENAI || !EndpointPolicy.isAllowedEndpointUrl(baseUrl)) return false
+        val host = try {
+            URI(baseUrl.trim()).host?.lowercase(Locale.ROOT).orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        return host == "api.deepseek.com" || host.endsWith(".deepseek.com") || EndpointPolicy.isLoopbackHost(host)
+    }
 
-    fun hasNativeReadUrl(): Boolean = type == TYPE_OPENAI && readUrl
+    fun hasNativeWebSearch(): Boolean = supportsNativeDeepSeekTools() && webSearch
+
+    fun hasNativeReadUrl(): Boolean = supportsNativeDeepSeekTools() && readUrl
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("type", type); put("name", name); put("baseUrl", baseUrl); put("apiKey", apiKey)
@@ -179,15 +192,15 @@ data class AgentConfig(
             basePersona = o.optString("basePersona", ""),
             autoReplyEnabled = o.optBoolean("autoReplyEnabled", true),
             evolutionEnabled = o.optBoolean("evolutionEnabled", true),
-            maxHistoryMessages = o.optInt("maxHistoryMessages", 16),
+            maxHistoryMessages = o.optInt("maxHistoryMessages", 16).coerceIn(0, 120),
             maxPromptChars = o.optInt("maxPromptChars", 12000),
-            maxReplyChars = o.optInt("maxReplyChars", 400),
-            maxReplyParts = o.optInt("maxReplyParts", 2),
+            maxReplyChars = o.optInt("maxReplyChars", 400).coerceIn(1, 4000),
+            maxReplyParts = o.optInt("maxReplyParts", 2).coerceIn(1, 10),
             quietHours = o.optString("quietHours", ""),
-            consolidationEveryMessages = o.optInt("consolidationEveryMessages", 8),
-            reflectionEveryTurns = o.optInt("reflectionEveryTurns", 20),
-            maxToolRounds = o.optInt("maxToolRounds", 2),
-            memoryTopK = o.optInt("memoryTopK", 8),
+            consolidationEveryMessages = o.optInt("consolidationEveryMessages", 8).coerceIn(2, 200),
+            reflectionEveryTurns = o.optInt("reflectionEveryTurns", 20).coerceIn(3, 200),
+            maxToolRounds = o.optInt("maxToolRounds", 2).coerceIn(0, 10),
+            memoryTopK = o.optInt("memoryTopK", 8).coerceIn(0, 50),
             evolutionRate = o.optDouble("evolutionRate", 1.0).coerceIn(0.0, 2.0),
             groupReplyEnabled = o.optBoolean("groupReplyEnabled", true),
             proactiveEnabled = o.optBoolean("proactiveEnabled", false),

@@ -5,6 +5,7 @@ import com.wechatai.app.core.agent.Clock
 import com.wechatai.app.core.agent.Consolidator
 import com.wechatai.app.core.agent.MediaReanalysisItem
 import com.wechatai.app.core.agent.VisionOutcome
+import com.wechatai.app.core.bridge.AccountPairing
 
 import com.wechatai.app.core.config.AgentConfig
 import com.wechatai.app.core.config.AppSettings
@@ -17,6 +18,7 @@ import com.wechatai.app.core.media.CachedMedia
 import com.wechatai.app.core.media.DetailedImageDescriber
 import com.wechatai.app.core.media.ImageDescriber
 import com.wechatai.app.core.media.MediaCache
+import com.wechatai.app.core.media.MediaOwner
 import com.wechatai.app.core.media.VisionDescCache
 import com.wechatai.app.core.media.VisionDescResult
 import com.wechatai.app.core.media.VisionDescStore
@@ -64,7 +66,7 @@ class AgentEngineTest {
         provider: ProviderConfig = ProviderConfig(
             type = ProviderConfig.TYPE_OPENAI,
             name = "Test",
-            baseUrl = "http://test.local/v1",
+            baseUrl = "https://test.local/v1",
             apiKey = "test-key",
             model = "test-model",
         ),
@@ -113,6 +115,7 @@ class AgentEngineTest {
     @Test
     fun committedReflectionCannotCarryContactAIntoContactB() {
         val store = InMemoryAgentStore()
+        AccountPairing.confirmLegacyPairing(store, "wxid_me")
         val a = "wxid_reflection_a"
         val marker = "private_reflection_a"
         store.insertMemory(MemoryItem(contactId = a, text = marker))
@@ -199,6 +202,7 @@ class AgentEngineTest {
     @Test
     fun notesBelongToTheConversationThatSavedThem() {
         val store = InMemoryAgentStore()
+        AccountPairing.confirmLegacyPairing(store, "wxid_me")
         val transport = ScriptedTransport()
         val now = 1_700_000_100_000L
         val engine = AgentEngine(store, Clock { now }, transport)
@@ -296,6 +300,7 @@ class AgentEngineTest {
     @Test
     fun memorySearchCannotWidenGroupConversationToGlobal() {
         val store = InMemoryAgentStore()
+        AccountPairing.confirmLegacyPairing(store, "wxid_me")
         val current = event("回忆这件事").copy(talker = "group@chatroom", isGroup = true, isAtMe = true)
         val now = 1_700_000_100_000L
         store.insertMemory(MemoryItem(contactId = current.talker, text = "group fact", createdAt = now))
@@ -434,7 +439,7 @@ class AgentEngineTest {
             provider = ProviderConfig(
                 type = ProviderConfig.TYPE_OPENAI,
                 name = "Vision",
-                baseUrl = "http://vision.local/v1",
+                baseUrl = "https://vision.local/v1",
                 apiKey = "vk",
                 model = "vl",
             ),
@@ -619,9 +624,9 @@ class AgentEngineTest {
         transport.responder = ScriptedTransport.Responder { _, _ ->
             ScriptedTransport.openAiText("好，再发一次～")
         }
-        val f = Files.createTempFile(mediaDir.toPath(), "resend-", ".png")
-        java.nio.file.Files.write(f, byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 0, 0, 0, 0, 0, 0, 0, 0))
-        val cached = com.wechatai.app.core.media.CachedMedia(f.toAbsolutePath().toString(), "emoji", "image/png", "m1", 1L)
+        val pngBytes = byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0)
+        val stored = requireNotNull(mediaCache.storeBytes(pngBytes, owner = MediaOwner.scoped("wxid_me", "wxid_friend")))
+        val cached = com.wechatai.app.core.media.CachedMedia(stored.path, "emoji", "image/png", "m1", 1L, ownerWxid = "wxid_me")
         val engine = AgentEngine(
             store, Clock { 1_700_000_100_000L }, transport,
             null, null, { cached },
@@ -630,6 +635,7 @@ class AgentEngineTest {
         val ev = ChatEvent(
             eventId = "evt-resend-intent-" + System.nanoTime(), msgId = 3003, talker = "wxid_friend",
             sender = "wxid_friend", senderName = "张三", text = "再发一遍刚才那个表情", createTime = 1_700_000_000_000L,
+            loginWxid = "wxid_me",
         )
         val reply = engine.handleEvent(ev, settings())
         assertEquals("reply", reply.action)
@@ -701,6 +707,7 @@ class AgentEngineTest {
         val outside = File(sibling, "legacy.jpg").apply { writeBytes(File(fixtureImagePath).readBytes()) }
         val traversal = File(mediaDir, "../media-other/legacy.jpg").path
         val store = InMemoryAgentStore()
+        AccountPairing.confirmLegacyPairing(store, "wxid_me")
         store.appendMessages(listOf(
             storedMediaMsg(6301, outside.absolutePath, null),
             storedMediaMsg(6302, traversal, null),
@@ -711,7 +718,7 @@ class AgentEngineTest {
             store = store,
             transport = mainReplyTransport(),
             visionDescriber = describer,
-            lastMediaProvider = { CachedMedia(path = traversal, kind = "image", mime = "image/jpeg") },
+            lastMediaProvider = { CachedMedia(path = traversal, kind = "image", mime = "image/jpeg", ownerWxid = "wxid_me") },
             mediaCache = mediaCache,
         )
 
@@ -727,12 +734,11 @@ class AgentEngineTest {
 
     // ---------- Phase C3：AI 主动发图/表情（重发最近媒体） ----------
 
-    /** 生成一个小的临时 JPEG 文件并返回 CachedMedia（调用方负责在 finally 中删除文件） */
+    /** 生成一个归属当前账号与会话的缓存 JPEG 文件并返回 CachedMedia（调用方负责在 finally 中删除文件） */
     private fun tempCachedMedia(bytes: ByteArray, kind: String = "image", md5: String = "md5-test"): Pair<CachedMedia, File> {
-        val temp = Files.createTempFile(mediaDir.toPath(), "wcai_resend_", ".jpg")
-        Files.write(temp, bytes)
-        val file = temp.toFile()
-        val cached = CachedMedia(path = file.absolutePath, kind = kind, mime = "image/jpeg", md5 = md5, at = 1_700_000_000_000L)
+        val stored = requireNotNull(mediaCache.storeBytes(bytes, owner = MediaOwner.scoped("wxid_me", "wxid_friend")))
+        val file = File(stored.path)
+        val cached = CachedMedia(path = file.absolutePath, kind = kind, mime = "image/jpeg", md5 = md5, at = 1_700_000_000_000L, ownerWxid = "wxid_me")
         return cached to file
     }
 
@@ -787,6 +793,7 @@ class AgentEngineTest {
             kind = "emoji",
             mime = "image/png",
             md5 = "",
+            ownerWxid = "wxid_me",
         )
         var loggedFailure = false
         val engine = AgentEngine(
@@ -1533,6 +1540,7 @@ class AgentEngineTest {
     fun currentMessageNotDuplicatedWhenAlsoInStoredHistory() {
         // 复现真机路径：入站消息先落库，再读 recentMessages → 当前消息会同时出现在 stored 里。
         val store = InMemoryAgentStore()
+        AccountPairing.confirmLegacyPairing(store, "wxid_me")
         store.appendMessages(
             listOf(
                 StoredMessage(
@@ -1564,6 +1572,7 @@ class AgentEngineTest {
         val time = 1_700_000_000_000L
         val sameText = "重复占位文本"
         val store = InMemoryAgentStore()
+        AccountPairing.confirmLegacyPairing(store, "wxid_me")
         store.appendMessages(listOf(
             StoredMessage(msgId = 101, talker = talker, sender = "first", senderName = "甲", isSelf = false, text = sameText, createTime = time),
             StoredMessage(msgId = 102, talker = talker, sender = "second", senderName = "乙", isSelf = false, text = sameText, createTime = time + 200),
@@ -1573,7 +1582,7 @@ class AgentEngineTest {
         engine.handleEvent(
             ChatEvent(
                 eventId = "current", msgId = 103, talker = talker, sender = "first", senderName = "甲",
-                isGroup = true, text = sameText, createTime = time + 400,
+                isGroup = true, text = sameText, createTime = time + 400, loginWxid = "wxid_me",
                 history = listOf(
                     HistoryItem(sender = "first", text = sameText, createTime = time, msgId = 101),
                     HistoryItem(sender = "second", text = sameText, createTime = time, msgId = 102),
@@ -1590,7 +1599,7 @@ class AgentEngineTest {
         val transport = mainReplyTransport()
         val store = InMemoryAgentStore()
         val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, transport)
-        val event = ChatEvent(eventId = "", talker = "contact", text = "当前零时间消息")
+        val event = ChatEvent(eventId = "", talker = "contact", text = "当前零时间消息", loginWxid = "wxid_me")
         assertEquals("reply", engine.handleEvent(event, settings()).action)
         assertEquals(1, Regex(event.text).findAll(transport.requests.single()).count())
         assertTrue(store.recentMessages(event.talker, 5).any { !it.isSelf && it.createTime > 0 })
@@ -1610,7 +1619,7 @@ class AgentEngineTest {
         val cfg = settings()
         val asr = AsrConfig(enabled = true, consent = true, provider = cfg.provider)
         engine.handleEvent(
-            ChatEvent(eventId = "voice-privacy", talker = "contact", text = "[语音]", msgType = ChatEvent.MSG_TYPE_VOICE, mediaPath = path),
+            ChatEvent(eventId = "voice-privacy", talker = "contact", text = "[语音]", msgType = ChatEvent.MSG_TYPE_VOICE, mediaPath = path, loginWxid = "wxid_me"),
             cfg.copy(asr = asr),
         )
         val messages = org.json.JSONObject(transport.requests.single()).getJSONArray("messages")
@@ -1634,7 +1643,7 @@ class AgentEngineTest {
         val messages = org.json.JSONObject(transport.requests.single()).getJSONArray("messages")
         val texts = (0 until messages.length()).map { messages.getJSONObject(it).getString("content") }
         assertTrue(texts.sumOf { it.length } <= max)
-        assertTrue(texts.first().contains("只输出一个 JSON"))
+        assertTrue(texts.first().contains("只输出 JSON"))
         assertTrue(texts.first().contains("当前时间"))
         assertTrue(texts.first().contains("隐私"))
         assertTrue(texts.last().contains(event.text))
@@ -1653,8 +1662,8 @@ class AgentEngineTest {
         val user = messages.getJSONObject(messages.length() - 1)
         assertEquals("user", user.getString("role"))
         assertTrue(user.getString("content").startsWith(event.text.take(80)))
-        assertTrue(system.contains("只输出一个 JSON 对象"))
-        assertTrue(system.contains("{\"type\":\"reply\",\"text\":\"你的回复\"}"))
+        assertTrue(system.contains("只输出 JSON"))
+        assertTrue(system.contains("{\"type\":\"reply\",\"text\":\"回复\"}"))
     }
 
     @Test
@@ -1705,6 +1714,7 @@ class AgentEngineTest {
     @Test
     fun privatePromptIncludesDirectoryAndFormerAliasesWhileGroupAndOtherAccountsStayIsolated() {
         val store = InMemoryAgentStore()
+        AccountPairing.confirmLegacyPairing(store, "wxid_me")
         store.saveAttitude(
             ContactAttitude(
                 contactId = "wxid_friend",
@@ -1739,8 +1749,8 @@ class AgentEngineTest {
             loginWxid = "wxid_me",
         )
         engine.handleEvent(privateEvent, settings())
-        val privateReq = transport.requests.last()
-        assertTrue(privateReq.contains("又名/微信昵称：Leo、旧昵称阿文"))
+        val privateSys = JSONObject(transport.requests.last()).getJSONArray("messages").getJSONObject(0).getString("content")
+        assertTrue(privateSys.contains("又名/微信昵称：<data source=\"aliases\">Leo、旧昵称阿文</data>"))
 
         // 群聊不注入任何私聊备注或昵称别名
         engine.handleEvent(

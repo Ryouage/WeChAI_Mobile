@@ -28,6 +28,9 @@ class ModelListClient(private val transport: LlmTransport) {
     fun fetch(apiFormat: String, baseUrl: String, apiKey: String): Result {
         val base = baseUrl.trim().trimEnd('/')
         if (base.isBlank()) return Result(emptyList(), "请先填写接口地址 (Base URL)")
+        if (!EndpointPolicy.isAllowedEndpointUrl(base)) {
+            return Result(emptyList(), "接口地址必须使用 HTTPS（仅本机回环地址允许 HTTP）")
+        }
         return try {
             when (apiFormat) {
                 ProviderConfig.TYPE_ANTHROPIC -> fetchAnthropic(base, apiKey.trim())

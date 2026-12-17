@@ -461,4 +461,28 @@ class DbMigrationSqliteTest {
             assertFalse("onDowngrade 不得出现破坏性操作（含注释也不写这些词）：$bad", lower.contains(bad))
         }
     }
+
+    @Test
+    fun idempotentMigrationsSkipAlreadyPresentColumnsAcrossV1V3AndV4() {
+        // v1 已预先带有部分/全部媒体列，及 v3 已带 v4 attitudes 列时均可幂等升级到 v4
+        openMemoryDb().use { conn ->
+            exec(
+                conn,
+                "CREATE TABLE messages (_id INTEGER PRIMARY KEY AUTOINCREMENT, msg_id INTEGER, talker TEXT NOT NULL, sender TEXT, sender_name TEXT, is_self INTEGER, text TEXT, create_time INTEGER, event_id TEXT, msg_type TEXT DEFAULT 'text', media_path TEXT, media_md5 TEXT)",
+            )
+            exec(conn, "CREATE TABLE attitudes (contact_id TEXT PRIMARY KEY, display_name TEXT, affinity REAL, trust REAL, familiarity REAL, patience REAL, stance TEXT, narrative TEXT, interaction_count INTEGER, updated_at INTEGER, loyalty REAL NOT NULL DEFAULT 0)")
+            val msgCols = tableColumns(conn, "messages").toSet()
+            val attCols = tableColumns(conn, "attitudes").toSet()
+            val sqls = DbMigrations.sqlFor(1, DbMigrations.VERSION, existingAttitudeColumns = attCols, existingMessageColumns = msgCols)
+            for (sql in sqls) exec(conn, sql)
+            assertEquals(DbSchema.MESSAGES_V2_COLUMNS, tableColumns(conn, "messages"))
+            val finalAttCols = tableColumns(conn, "attitudes").toSet()
+            assertTrue("loyalty" in finalAttCols)
+            assertTrue("special_state" in finalAttCols)
+            assertTrue("last_private_owner" in finalAttCols)
+            assertTrue(conn.createStatement().use { st ->
+                st.executeQuery("SELECT name FROM sqlite_master WHERE type='table' AND name='contacts'").use { it.next() }
+            })
+        }
+    }
 }

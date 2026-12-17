@@ -88,7 +88,10 @@ void wcaiShowTextInput(Activity activity, String title, String current, boolean 
             public void onClick(DialogInterface dialog, int which) {
                 String value = input.getText().toString().trim();
                 if (kind == 1) {
-                    wcaiSetBridgeAddress(value);
+                    if (!wcaiSetBridgeAddress(value)) {
+                        toast("仅允许本机回环地址 (127.0.0.1 或 ::1) 且端口为 1..65535");
+                        return;
+                    }
                 } else if (kind == 2) {
                     wcaiBridgeToken = value;
                     wcaiSaveConfig();

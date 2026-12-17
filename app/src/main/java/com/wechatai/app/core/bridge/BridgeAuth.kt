@@ -20,9 +20,7 @@ internal object BridgeAuth {
     }
 
     fun accepts(config: BridgeConfig, request: HttpRequest, debugBuild: Boolean): Boolean {
-        val requiresToken = config.authEnabled && config.token.isNotBlank()
-        val debugRoute = debugBuild && request.path.startsWith(DEBUG_PREFIX)
-        if (!requiresToken && !debugRoute) return true
+        // #09：全部敏感/常规桥接路由强制令牌鉴权，拒绝空凭证与关闭鉴权
         return config.token.isNotBlank() &&
             tokenEquals(request.headers["x-wcai-token"].orEmpty(), config.token)
     }

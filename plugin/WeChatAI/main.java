@@ -1,4 +1,4 @@
-// build 20261215b
+// build 20261217a
 // WeChatAI - WAuxiliary 插件入口
 // 只保留模块加载与宿主回调；业务逻辑在 src/ 下的模块中。
 

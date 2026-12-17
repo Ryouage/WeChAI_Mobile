@@ -72,7 +72,7 @@ class RelationshipsTest {
         val basePersona = "你很依赖主人，平时叫主人"
         val boundCfg = AppSettings(
             agent = AgentConfig(basePersona = basePersona),
-            provider = ProviderConfig(type = ProviderConfig.TYPE_OPENAI, baseUrl = "http://test.local/v1", apiKey = "k", model = "m"),
+            provider = ProviderConfig(type = ProviderConfig.TYPE_OPENAI, baseUrl = "https://test.local/v1", apiKey = "k", model = "m"),
             relationships = rules,
         )
         val unboundCfg = boundCfg.copy(relationships = Relationships())

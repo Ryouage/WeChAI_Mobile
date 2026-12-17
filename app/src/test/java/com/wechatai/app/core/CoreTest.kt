@@ -4,6 +4,7 @@ import com.wechatai.app.core.agent.ReplySanitizer
 import com.wechatai.app.core.agent.ToolProtocol
 import com.wechatai.app.core.agent.ParsedOutput
 import com.wechatai.app.core.bridge.BridgeJson
+import com.wechatai.app.core.config.AgentConfig
 import com.wechatai.app.core.media.CachedMedia
 import com.wechatai.app.core.memory.InMemoryAgentStore
 import com.wechatai.app.core.memory.MemoryRetrieval
@@ -497,5 +498,23 @@ class CoreTest {
         """.trimIndent()
         val ev = BridgeJson.parseEvent(body)
         assertEquals(1_795_965_776_000L, ev.createTime)
+    }
+
+    @Test
+    fun sanitizerAndAgentConfigHandleExtremeAndNegativeBoundsSafely() {
+        val fences = "\u0060\u0060\u0060\n".repeat(400) + "你好呀" + "\n\u0060\u0060\u0060"
+        assertEquals(listOf("你"), ReplySanitizer.sanitize(fences, maxChars = 0, maxParts = 0))
+        assertEquals(listOf("你"), ReplySanitizer.sanitize("你好世界", maxChars = -5, maxParts = -2))
+        val clipped = ReplySanitizer.sanitize("一|||二|||三|||四", maxChars = 1, maxParts = 1)
+        assertEquals(1, clipped.size)
+        assertEquals(1, clipped.single().length)
+
+        val clamped = AgentConfig.fromJson(
+            JSONObject("""{"maxReplyChars":-10,"maxReplyParts":-3,"memoryTopK":-7,"maxHistoryMessages":-1}""")
+        )
+        assertEquals(1, clamped.maxReplyChars)
+        assertEquals(1, clamped.maxReplyParts)
+        assertEquals(0, clamped.memoryTopK)
+        assertEquals(0, clamped.maxHistoryMessages)
     }
 }

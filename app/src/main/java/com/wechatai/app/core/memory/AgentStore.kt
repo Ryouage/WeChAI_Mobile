@@ -24,6 +24,8 @@ interface AgentStore {
     // L0 工作记忆
     fun appendMessages(messages: List<StoredMessage>)
     fun recentMessages(talker: String, limit: Int): List<StoredMessage>
+    fun messagesAfterId(talker: String, afterId: Long, limit: Int): List<StoredMessage>
+    fun countMessagesAfterId(talker: String, afterId: Long): Int
     fun lastMessageTime(talker: String): Long
     fun clearMessages(talker: String)
 
@@ -65,7 +67,9 @@ interface AgentStore {
     fun listAttitudes(): List<ContactAttitude>
 
     fun listContacts(): List<DirectoryContact>
-    fun listContactsWithOwner(): List<DirectoryContact> = listContacts()
+    fun listContactsWithOwner(): List<DirectoryContact>
+    fun listContactsForOwner(ownerWxid: String): List<DirectoryContact>
+    fun findContact(ownerWxid: String, wxid: String): DirectoryContact?
     /** Applies one directory batch and returns the resulting directory size. */
     fun upsertContacts(batch: ContactsBatch, syncedAt: Long): Int
 
@@ -110,5 +114,6 @@ interface AgentStore {
     fun trimVisionDescs(keep: Int): Int = 0
 
     fun stats(): StoreStats
+    fun hasExistingUserData(): Boolean
     fun clearContactData(contactId: String)
 }

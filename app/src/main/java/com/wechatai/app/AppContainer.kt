@@ -7,6 +7,7 @@ import com.wechatai.app.core.agent.Clock
 import com.wechatai.app.core.agent.ConsolidationReport
 import com.wechatai.app.core.agent.MemoryWorkGuard
 import com.wechatai.app.core.agent.VisionOutcome
+import com.wechatai.app.core.bridge.AccountPairing
 import com.wechatai.app.core.bridge.HttpRequest
 import com.wechatai.app.core.bridge.HttpResponseData
 import com.wechatai.app.core.bridge.LocalHttpServer
@@ -64,6 +65,8 @@ data class EngineState(
     val port: Int = 0,
     val pluginLastSeenAt: Long = 0L,
     val pluginLoginWxid: String = "",
+    val pairedLoginWxid: String = "",
+    val accountMismatch: Boolean = false,
     val pluginHostVer: String = "",
     val pluginVer: String = "",
     val lastEventAt: Long = 0L,
@@ -149,6 +152,9 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
                 if (db.hasMediaMessage(message)) work()
             }
         },
+        writeGuard = { talker, toolName, write ->
+            commitToolWrite(talker, toolName, write)
+        },
         // 语音 ASR（2026-11-29）：AsrClient 适配（读落盘 mp3 → MediaCodec 解码转 WAV → 上传；
         // 实测 SiliconFlow 对 WA silkToMp3 产出的低采样率 mp3 服务端解码 500，WAV 正常）
         asrTranscriber = transcribe@{ mp3Path, provider, maxSeconds ->
@@ -179,7 +185,14 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
     val mediaResolver = ImageMediaResolver(mediaCache, HttpMediaFetcher())
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val _state = MutableStateFlow(EngineState())
+    private val _state = MutableStateFlow(
+        EngineState(
+            pluginLoginWxid = db.meta("plugin_login_wxid").orEmpty(),
+            pairedLoginWxid = AccountPairing.pairedAccount(db),
+            pluginHostVer = db.meta("plugin_host_ver").orEmpty(),
+            pluginVer = db.meta("plugin_ver").orEmpty(),
+        )
+    )
     val state: StateFlow<EngineState> = _state.asStateFlow()
 
     // 独立于引擎状态，避免每次收信都触发 MainViewModel 的整库刷新。
@@ -255,6 +268,11 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
     internal val manualSyncStatus get() = contactsSync.manualStatus
 
     internal fun requestContactSync(login: String) {
+        val status = AccountPairing.checkAndBind(db, login)
+        if (status != AccountPairing.Status.PAIRED_MATCH) {
+            log("WARN", "拒绝通讯录同步：账号状态=${AccountPairing.skipReason(status)}")
+            return
+        }
         scope.launch {
             val id = contactsSync.request(login) ?: return@launch
             kotlinx.coroutines.delay(150_000L)
@@ -267,12 +285,18 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
             contactsSync.fail(failedId, "同步失败，原通讯录已保留，请稍后重试")
             return JSONObject().put("ok", true)
         }
+        val status = AccountPairing.checkAndBind(db, login)
+        if (status != AccountPairing.Status.PAIRED_MATCH) {
+            return JSONObject().put("ok", false).put("reason", AccountPairing.skipReason(status))
+        }
         return contactsSync.poll(login, enabled)
     }
 
     internal val contactsGeneration: Long get() = contactsSync.generation
 
     internal fun storeContactsBatch(batch: ContactsBatch): StoredContactsBatch? = dataLock.read {
+        val status = AccountPairing.checkAndBind(db, batch.ownerWxid)
+        if (status != AccountPairing.Status.PAIRED_MATCH) return@read null
         contactsSync.storeBatch(batch)
     }
 
@@ -344,12 +368,13 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
      *  失败返回 null（回落占位）。与图片通道同构：字节只在 App 私有 cacheDir，不落库。 */
     fun resolveVoice(event: ChatEvent): String? {
         if (event.msgType != ChatEvent.MSG_TYPE_VOICE) return null
-        val stored = mediaCache.storeBase64(event.voiceB64, voice = true, owner = event.talker)
+        val owner = com.wechatai.app.core.media.MediaOwner.scoped(event.loginWxid, event.talker)
+        val stored = mediaCache.storeBase64(event.voiceB64, voice = true, owner = owner)
         if (stored != null) log("INFO", "语音缓存成功: ${stored.bytes}B")
         return stored?.path
     }
 
-    /** Phase C3：把最近一次成功缓存的媒体写入 DB kv（key = media_last_<talker>；失败忽略） */
+    /** Phase C3：把最近一次成功缓存的媒体写入 DB kv（key = media_last_<talker>；附带当前账号归属） */
     private fun rememberLastMedia(event: ChatEvent, stored: MediaCache.Stored) {
         try {
             val cached = CachedMedia(
@@ -358,6 +383,7 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
                 mime = event.imageMime ?: "image/jpeg",
                 md5 = event.imageMd5 ?: File(stored.path).name,
                 at = System.currentTimeMillis(),
+                ownerWxid = event.loginWxid?.trim().orEmpty(),
             )
             db.setMeta(KvRetention.MEDIA_LAST_PREFIX + event.talker, cached.toJson().toString())
         } catch (e: Exception) {
@@ -534,6 +560,19 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
         }.invokeOnCompletion { finishMemoryWork(job) }
     }
 
+    private fun commitToolWrite(talker: String, toolName: String, write: () -> Unit): Boolean =
+        synchronized(memoryWorkLock) {
+            settings.withMemoryWorkSettings { cfg, _ ->
+                if (cfg.paused || !cfg.tools.isAllowed(toolName)) return@withMemoryWorkSettings false
+                if (!engine.sessionWriteAllowed(talker)) return@withMemoryWorkSettings false
+                if (toolName == com.wechatai.app.core.tools.MemorySaveTool.NAME &&
+                    !engine.memoryWritingAllowed(talker, cfg)
+                ) return@withMemoryWorkSettings false
+                db.inTransaction { write() }
+                true
+            }
+        }
+
     fun setMemoryState(talker: String, state: String) = synchronized(memoryWorkLock) {
         val key = MemoryPolicy.keyFor(talker)
         val value = MemoryPolicy.valueFor(state)
@@ -546,18 +585,36 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
         ContactBio.save(db, talker, bio)
     }
 
+    fun saveContactBioVisibility(
+        talker: String,
+        visibility: String,
+        allowedGroups: Collection<String>,
+    ): String = withContact(talker) {
+        ContactBio.saveVisibility(db, talker, visibility, allowedGroups)
+    }
+
     fun clearContactData(talker: String) = withContact(talker) {
         synchronized(memoryWorkLock) {
+            val paired = AccountPairing.pairedAccount(db)
             contactsSync.clearContactData(talker)
-            // 先作废在途作业：文件删除即使抛异常，也不得让已清空联系人的记忆写回。
+            // 先作废在途作业，同时覆盖包含该成员的群任务（在群事务中逐人校验清除代次）。
             memoryJobs[talker]?.invalidated = true
             memoryJobs[null]?.invalidated = true
             // 文件删除独立于 SQLite 事务。共享临界区使记忆作业看不到中间态。
             // 锁序：memoryWorkLock → MediaCache 的 FILE_LOCK。
             mediaCache.deleteForOwner(talker)
+            if (paired.isNotBlank()) {
+                mediaCache.deleteForOwner(com.wechatai.app.core.media.MediaOwner.scoped(paired, talker))
+            }
         }
         updateState {
-            if (mediaCache.isOwnedPath(it.lastMediaPath, talker)) {
+            val paired = AccountPairing.pairedAccount(db)
+            val owned = mediaCache.isOwnedPath(it.lastMediaPath, talker) ||
+                (paired.isNotBlank() && mediaCache.isOwnedPath(
+                    it.lastMediaPath,
+                    com.wechatai.app.core.media.MediaOwner.scoped(paired, talker),
+                ))
+            if (owned) {
                 it.copy(lastMediaAt = 0L, lastMediaPath = "", lastMediaBytes = 0, lastMediaOk = false)
             } else it
         }
@@ -573,15 +630,34 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
 
     fun markPluginSeen(loginWxid: String, hostVer: String, pluginVer: String) {
         _pluginActivity.update { it.record(SystemClock.elapsedRealtime(), heartbeat = true) }
+        val pairingStatus = AccountPairing.checkAndBind(db, loginWxid, allowBindFresh = true)
+        val paired = AccountPairing.pairedAccount(db)
+        val mismatch = loginWxid.isNotBlank() && pairingStatus != AccountPairing.Status.PAIRED_MATCH
+        if (mismatch) {
+            log("WARN", "插件账号状态异常(${AccountPairing.skipReason(pairingStatus)}): 已配对=$paired, 上报=$loginWxid")
+        }
         updateState { it.copy(
             pluginLastSeenAt = System.currentTimeMillis(),
             pluginLoginWxid = loginWxid,
+            pairedLoginWxid = paired,
+            accountMismatch = mismatch,
             pluginHostVer = hostVer,
             pluginVer = pluginVer,
         ) }
-        loginWxid.takeIf { it.isNotBlank() }?.let { db.setMeta("plugin_login_wxid", it) }
+        if (pairingStatus == AccountPairing.Status.PAIRED_MATCH) {
+            loginWxid.takeIf { it.isNotBlank() }?.let { db.setMeta("plugin_login_wxid", it) }
+        }
         hostVer.takeIf { it.isNotBlank() }?.let { db.setMeta("plugin_host_ver", it) }
         pluginVer.takeIf { it.isNotBlank() }?.let { db.setMeta("plugin_ver", it) }
+    }
+
+    fun confirmLegacyPairing(loginWxid: String): Boolean {
+        val ok = AccountPairing.confirmLegacyPairing(db, loginWxid)
+        if (ok) {
+            db.setMeta("plugin_login_wxid", loginWxid.trim())
+            updateState { it.copy(pairedLoginWxid = loginWxid.trim(), accountMismatch = false) }
+        }
+        return ok
     }
 
     fun resetAllData() = dataLock.write {
@@ -592,7 +668,14 @@ class AppContainer(val context: Context, val transport: LlmTransport = UrlConnec
         }
         mediaCache.clearAll()
         updateState {
-            it.copy(lastMediaAt = 0L, lastMediaPath = "", lastMediaBytes = 0, lastMediaOk = false)
+            it.copy(
+                pairedLoginWxid = "",
+                accountMismatch = false,
+                lastMediaAt = 0L,
+                lastMediaPath = "",
+                lastMediaBytes = 0,
+                lastMediaOk = false,
+            )
         }
         log("WARN", "全部记忆/人格数据已清空")
     }

@@ -41,7 +41,7 @@ class BridgeAuthTest {
     @Test
     fun allDebugRoutesRequireTokenAndAreHiddenInRelease() {
         val gets = listOf("logs", "state", "media/history")
-        val posts = listOf("reset", "settings", "consolidate", "reflect", "media/reanalyze")
+        val posts = listOf("reset", "settings", "consolidate", "reflect", "pair", "media/reanalyze")
         for ((method, routes) in mapOf("GET" to gets, "POST" to posts)) {
             for (route in routes) {
                 val path = "/v1/debug/$route"
@@ -64,7 +64,7 @@ class BridgeAuthTest {
     }
 
     @Test
-    fun ordinaryRoutesRetainCompatibilitySwitch() {
+    fun ordinaryRoutesRequireTokenRegardlessOfAuthEnabledSwitch() {
         val gets = listOf("/", "/health", "/v1/ping", "/v1/plugin/config")
         val posts = listOf("/v1/event", "/v1/heartbeat")
         for ((method, paths) in mapOf("GET" to gets, "POST" to posts)) {
@@ -72,8 +72,13 @@ class BridgeAuthTest {
                 val request = HttpRequest(method, path, "", emptyMap(), "", "127.0.0.1")
                 for (debug in listOf(false, true)) {
                     assertTrue(path, BridgeAuth.visible(path, debug))
-                    assertTrue(path, BridgeAuth.accepts(BridgeConfig(authEnabled = false, token = token), request, debug))
-                    assertFalse(path, BridgeAuth.accepts(BridgeConfig(authEnabled = true, token = token), request, debug))
+                    for (enabled in listOf(false, true)) {
+                        val cfg = BridgeConfig(authEnabled = enabled, token = token)
+                        assertFalse(path, BridgeAuth.accepts(cfg, request, debug))
+                        assertFalse(path, BridgeAuth.accepts(cfg, request.copy(headers = mapOf("x-wcai-token" to "wrong")), debug))
+                        assertTrue(path, BridgeAuth.accepts(cfg, request.copy(headers = mapOf("x-wcai-token" to token)), debug))
+                    }
+                    assertFalse(path, BridgeAuth.accepts(BridgeConfig(authEnabled = true, token = " "), request.copy(headers = mapOf("x-wcai-token" to " ")), debug))
                 }
             }
         }
@@ -141,15 +146,17 @@ class BridgeAuthTest {
     }
 
     @Test
-    fun authDisabledAllowsRequestWithoutToken() {
+    fun authDisabledStillRequiresTokenOnAllRoutes() {
         settings = settings.copy(bridge = settings.bridge.copy(authEnabled = false))
-        assertEquals("关闭鉴权后放行", "HTTP/1.1 200 OK", status(get("/v1/ping", null)))
+        assertEquals("即使 authEnabled=false 仍强制鉴权", "HTTP/1.1 401 Unauthorized", status(get("/v1/ping", null)))
+        assertEquals("HTTP/1.1 200 OK", status(get("/v1/ping", token)))
     }
 
     @Test
-    fun blankConfiguredTokenMeansNoAuthRequired() {
+    fun blankConfiguredTokenStillRejectsUnauthenticatedRequests() {
         settings = settings.copy(bridge = settings.bridge.copy(token = ""))
-        assertEquals("未配置 token 时不做鉴权（与现有行为一致）", "HTTP/1.1 200 OK", status(get("/v1/ping", null)))
+        assertEquals("未配置有效 token 时拒绝一切请求", "HTTP/1.1 401 Unauthorized", status(get("/v1/ping", null)))
+        assertEquals("HTTP/1.1 401 Unauthorized", status(get("/v1/ping", "")))
     }
 
     // ---------- P2-6：删除 allowRemote 死字段后 JSON 兼容 ----------

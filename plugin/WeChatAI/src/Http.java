@@ -21,8 +21,12 @@ String wcaiHttpRequest(String method, String path, String body, int timeoutMs) {
     String result = null;
     String error = "";
     String bridgeHost = wcaiBridgeHost;
-    if (path.startsWith("/v1/contacts") && !"127.0.0.1".equals(bridgeHost)) {
+    if (!wcaiIsValidLoopbackHost(bridgeHost)) {
         wcaiHttpLastError = "loopback_required";
+        return null;
+    }
+    if (!wcaiIsValidPort(wcaiBridgePort)) {
+        wcaiHttpLastError = "invalid_port";
         return null;
     }
     String bodyText = (body == null) ? "" : body;

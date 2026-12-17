@@ -14,6 +14,7 @@ data class CachedMedia(
     val mime: String,
     val md5: String = "",
     val at: Long = 0L,
+    val ownerWxid: String = "",
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("path", path)
@@ -21,6 +22,7 @@ data class CachedMedia(
         .put("mime", mime)
         .put("md5", md5)
         .put("at", at)
+        .put("owner_wxid", ownerWxid)
 
     companion object {
         /** 容错解析：空白 / 非法 JSON / 缺 path 均返回 null（不抛出） */
@@ -38,6 +40,7 @@ data class CachedMedia(
                         mime = o.optString("mime", "").trim().ifEmpty { "image/jpeg" },
                         md5 = o.optString("md5", ""),
                         at = o.optLong("at", 0L),
+                        ownerWxid = o.optString("owner_wxid", "").trim(),
                     )
                 }
             } catch (e: Exception) {

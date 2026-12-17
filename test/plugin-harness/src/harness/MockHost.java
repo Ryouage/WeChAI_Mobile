@@ -30,8 +30,11 @@ public class MockHost {
     public final List<JSONObject> contactsPosts = Collections.synchronizedList(new ArrayList<>());
     public final List<MockGroup> groups = new ArrayList<>();
     public final List<String> logs = Collections.synchronizedList(new ArrayList<>());
+    public final List<String> toasts = Collections.synchronizedList(new ArrayList<>());
     public final List<String> notifications = Collections.synchronizedList(new ArrayList<>());
     public final List<String> systemMsgs = Collections.synchronizedList(new ArrayList<>());
+    public final Map<String, String> groupDisplayNames = new ConcurrentHashMap<>();
+    public volatile RuntimeException groupDisplayError = null;
 
     public volatile String replyMode = "reply";
     /** P3-1 夹具：下发的媒体 md5（可设成带路径分隔符的恶意值，验证插件文件名清洗） */
@@ -287,6 +290,7 @@ public class MockHost {
     }
 
     public void toast(String text) {
+        toasts.add(text);
         logs.add("TOAST: " + text);
     }
 
@@ -356,7 +360,7 @@ public class MockHost {
     public List<MockGroup> getGroupList() { return groups; }
 
     public String getFriendRemark(String wxid) {
-        for (MockFriend f : friends) if (f.wxid.equals(wxid)) return f.name;
+        for (MockFriend f : friends) if (f.wxid.equals(wxid)) return f.getRemark();
         return "";
     }
 
@@ -366,7 +370,15 @@ public class MockHost {
     }
 
     public String getFriendDisplay(String wxid, String room) {
-        return getFriendRemark(wxid);
+        RuntimeException err = groupDisplayError;
+        if (err != null) throw err;
+        if (room != null && !room.isEmpty()) {
+            String key = room + "\u0000" + wxid;
+            if (groupDisplayNames.containsKey(key)) return groupDisplayNames.get(key);
+            return getFriendNick(wxid);
+        }
+        String r = getFriendRemark(wxid);
+        return (r != null && !r.isEmpty()) ? r : getFriendNick(wxid);
     }
 
     public int getGroupMemberCount(String room) { return 42; }

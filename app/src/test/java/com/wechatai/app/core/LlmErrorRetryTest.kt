@@ -14,6 +14,7 @@ import com.wechatai.app.core.llm.LlmTransport
 import com.wechatai.app.core.llm.RequestBudget
 import com.wechatai.app.core.llm.UrlConnectionTransport
 import com.wechatai.app.core.llm.errorFromHttp
+import com.wechatai.app.core.bridge.AccountPairing
 import com.wechatai.app.core.memory.InMemoryAgentStore
 import com.wechatai.app.core.model.ChatEvent
 import com.wechatai.app.core.model.StoredMessage
@@ -52,6 +53,7 @@ class LlmErrorRetryTest {
         msgType = "text",
         text = text,
         createTime = 1_700_000_100_000L,
+        loginWxid = "wxid_me",
     )
 
     // ---------- 1. UrlConnectionTransport 读取有界 errorStream ----------
@@ -383,6 +385,7 @@ class LlmErrorRetryTest {
     @Test
     fun agentEngineDropsLeadingAssistantHistoryAndOrdersReplyAfterInbound() {
         val store = InMemoryAgentStore()
+        AccountPairing.confirmLegacyPairing(store, "wxid_me")
         // 模拟窗口起点恰好落在两条 assistant 上
         store.appendMessages(
             listOf(
@@ -426,5 +429,26 @@ class LlmErrorRetryTest {
         val tightMsgs = JSONObject(transport.requests.last()).getJSONArray("messages")
         assertEquals("system", tightMsgs.getJSONObject(0).getString("role"))
         assertEquals("user", tightMsgs.getJSONObject(1).getString("role"))
+    }
+
+    @Test
+    fun clientForCacheKeyIncludesTimeoutMs() {
+        val observedReadTimeouts = ArrayList<Long>()
+        val spy = object : LlmTransport {
+            override fun post(url: String, headers: Map<String, String>, jsonBody: String, connectTimeoutMs: Long, readTimeoutMs: Long): HttpResponse {
+                observedReadTimeouts.add(readTimeoutMs)
+                return HttpResponse(200, """{"choices":[{"message":{"content":"{\"type\":\"reply\",\"text\":\"ok\"}"}}]}""")
+            }
+
+            override fun get(url: String, headers: Map<String, String>, connectTimeoutMs: Long, readTimeoutMs: Long): HttpResponse =
+                HttpResponse(200, "{}")
+        }
+        val store = InMemoryAgentStore()
+        val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, spy)
+        val cfg1 = settings().let { it.copy(provider = it.provider.copy(timeoutMs = 15_000L)) }
+        val cfg2 = settings().let { it.copy(provider = it.provider.copy(timeoutMs = 45_000L)) }
+        assertEquals("reply", engine.handleEvent(event(id = "evt-to-1"), cfg1).action)
+        assertEquals("reply", engine.handleEvent(event(id = "evt-to-2"), cfg2).action)
+        assertEquals(listOf(15_000L, 45_000L), observedReadTimeouts)
     }
 }

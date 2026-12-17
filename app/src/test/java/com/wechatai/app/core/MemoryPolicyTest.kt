@@ -213,7 +213,7 @@ class MemoryPolicyTest {
         val stored = store.memoriesFor("wxid_x", 10).map { it.source to it.text }.toSet()
         assertEquals(
             setOf(
-                "note" to "提醒张三明天带伞",
+                "note" to "提醒对方明天带伞",
                 "note" to "周六去买咖啡豆",
                 "persona_note" to "张三最近说话更放松了",
                 "persona_note" to "自己有时回复太快了",

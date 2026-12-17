@@ -44,6 +44,16 @@ class InMemoryAgentStore : AgentStore {
         messages.filter { it.talker == talker }.sortedBy { it.createTime }.takeLast(limit)
     }
 
+    override fun messagesAfterId(talker: String, afterId: Long, limit: Int): List<StoredMessage> = synchronized(messages) {
+        messages.filter { it.talker == talker && it.id > afterId }
+            .sortedBy { it.id }
+            .take(limit.coerceAtLeast(1))
+    }
+
+    override fun countMessagesAfterId(talker: String, afterId: Long): Int = synchronized(messages) {
+        messages.count { it.talker == talker && it.id > afterId }
+    }
+
     override fun lastMessageTime(talker: String): Long = synchronized(messages) {
         messages.filter { it.talker == talker }.maxOfOrNull { it.createTime } ?: 0L
     }
@@ -135,7 +145,7 @@ class InMemoryAgentStore : AgentStore {
     override fun listAttitudes(): List<ContactAttitude> = attitudes.values.toList()
 
     override fun listContacts(): List<DirectoryContact> = synchronized(contacts) {
-        contacts.values.sortedBy { it.wxid }
+        contacts.values.sortedBy { it.wxid }.map { it.copy(ownerWxid = "") }
     }
 
     override fun listContactsWithOwner(): List<DirectoryContact> = synchronized(contacts) {
@@ -144,10 +154,25 @@ class InMemoryAgentStore : AgentStore {
         }
     }
 
+    override fun listContactsForOwner(ownerWxid: String): List<DirectoryContact> = synchronized(contacts) {
+        if (ownerWxid.isBlank()) return@synchronized emptyList()
+        contacts.values.filter { it.ownerWxid == ownerWxid }.sortedBy { it.wxid }
+    }
+
+    override fun findContact(ownerWxid: String, wxid: String): DirectoryContact? = synchronized(contacts) {
+        if (ownerWxid.isBlank() || wxid.isBlank()) return@synchronized null
+        contacts[wxid]?.takeIf { it.ownerWxid == ownerWxid }
+    }
+
     override fun upsertContacts(batch: ContactsBatch, syncedAt: Long): Int = synchronized(contacts) {
+        for (contact in batch.contacts) {
+            require(contact.ownerWxid.isBlank() || contact.ownerWxid == batch.ownerWxid) {
+                "conflicting contact owner: ${contact.ownerWxid} != ${batch.ownerWxid}"
+            }
+        }
         if (contactsOwner != batch.ownerWxid || batch.startsSnapshot) contacts.clear()
         contactsOwner = batch.ownerWxid
-        for (contact in batch.contacts) contacts[contact.wxid] = contact
+        for (contact in batch.contacts) contacts[contact.wxid] = contact.copy(ownerWxid = batch.ownerWxid)
         contacts.size
     }
 
@@ -178,13 +203,27 @@ class InMemoryAgentStore : AgentStore {
         lastEventAt = messages.maxOfOrNull { it.createTime } ?: 0L,
     )
 
+    override fun hasExistingUserData(): Boolean = synchronized(messages) {
+        messages.isNotEmpty() ||
+            synchronized(memories) { memories.isNotEmpty() } ||
+            summaries.isNotEmpty() ||
+            attitudes.isNotEmpty() ||
+            synchronized(contacts) { contacts.isNotEmpty() } ||
+            metas.keys.any { it.startsWith(KvRetention.MEDIA_LAST_PREFIX) }
+    }
+
     override fun clearContactData(contactId: String) {
         synchronized(messages) { messages.removeAll { it.talker == contactId } }
         synchronized(memories) { memories.removeAll { it.contactId == contactId } }
         summaries.remove(contactId)
         attitudes.remove(contactId)
         synchronized(contacts) { contacts.remove(contactId) }
+        evolutions.removeAll { it.target == "attitude:$contactId" }
         metas.keys.removeAll { KvRetention.isContactKey(it, contactId) }
+        val genKey = KvRetention.MEMBER_CLEAR_GEN_PREFIX + contactId
+        val nextGen = (metas[genKey]?.toLongOrNull() ?: 0L) + 1L
+        metas[genKey] = nextGen.toString()
+        metas[KvRetention.MEMBER_CLEARED_AT_PREFIX + contactId] = System.currentTimeMillis().toString()
     }
 
     fun clearAll() {

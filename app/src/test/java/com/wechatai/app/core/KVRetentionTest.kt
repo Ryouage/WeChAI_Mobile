@@ -47,11 +47,17 @@ class KVRetentionTest {
     @Test
     fun contactKeysAreExactAndParameterFriendly() {
         val keys = KvRetention.contactKeys(talker)
-        assertEquals("P2-4 起为 4 项（新增记忆开关键）", 4, keys.size)
+        assertEquals("包含 4 个基础联系人键 + 4 个分阶段巩固游标键", 8, keys.size)
         assertEquals(KvRetention.MEDIA_LAST_PREFIX + talker, keys[0])
         assertEquals(KvRetention.LAST_CONSOLIDATED_PREFIX + talker, keys[1])
-        assertEquals(KvRetention.MUTE_PREFIX + talker, keys[2])
-        assertEquals("P2-4：记忆开关键也必须随联系人清空", com.wechatai.app.core.memory.MemoryPolicy.keyFor(talker), keys[3])
+        assertEquals(KvRetention.LAST_CONSOLIDATED_ID_PREFIX + talker, keys[2])
+        assertEquals(KvRetention.LAST_SUMMARY_ID_PREFIX + talker, keys[3])
+        assertEquals(KvRetention.LAST_EXTRACT_ID_PREFIX + talker, keys[4])
+        assertEquals(KvRetention.LAST_ATTITUDE_ID_PREFIX + talker, keys[5])
+        assertEquals(KvRetention.MUTE_PREFIX + talker, keys[6])
+        assertEquals("P2-4：记忆开关键也必须随联系人清空", com.wechatai.app.core.memory.MemoryPolicy.keyFor(talker), keys[7])
+        assertFalse("member_clear_gen_ 用于竞态拦截，不得随清空删除", (KvRetention.MEMBER_CLEAR_GEN_PREFIX + talker) in keys)
+        assertFalse("member_cleared_at_ 用于过滤清理前消息，不得随清空删除", (KvRetention.MEMBER_CLEARED_AT_PREFIX + talker) in keys)
         assertTrue(KvRetention.isContactKey(KvRetention.MEDIA_LAST_PREFIX + talker, talker))
         assertFalse("前缀相同但不是同一联系人", KvRetention.isContactKey(KvRetention.MEDIA_LAST_PREFIX + talker + "x", talker))
         // 键名里带引号/分号也只作为绑定参数值，不影响 SQL 结构
@@ -131,6 +137,8 @@ class KVRetentionTest {
     private fun minimalStore(): AgentStore = object : AgentStore {
         override fun appendMessages(messages: List<StoredMessage>) {}
         override fun recentMessages(talker: String, limit: Int): List<StoredMessage> = emptyList()
+        override fun messagesAfterId(talker: String, afterId: Long, limit: Int): List<StoredMessage> = emptyList()
+        override fun countMessagesAfterId(talker: String, afterId: Long): Int = 0
         override fun lastMessageTime(talker: String): Long = 0L
         override fun clearMessages(talker: String) {}
         override fun insertMemory(m: MemoryItem): Long = 0L
@@ -151,12 +159,16 @@ class KVRetentionTest {
         override fun saveAttitude(a: ContactAttitude) {}
         override fun listAttitudes(): List<ContactAttitude> = emptyList()
         override fun listContacts(): List<com.wechatai.app.core.model.DirectoryContact> = emptyList()
+        override fun listContactsWithOwner(): List<com.wechatai.app.core.model.DirectoryContact> = emptyList()
+        override fun listContactsForOwner(ownerWxid: String): List<com.wechatai.app.core.model.DirectoryContact> = emptyList()
+        override fun findContact(ownerWxid: String, wxid: String): com.wechatai.app.core.model.DirectoryContact? = null
         override fun upsertContacts(batch: com.wechatai.app.core.model.ContactsBatch, syncedAt: Long): Int = 0
         override fun auditTool(t: ToolAudit) {}
         override fun listToolAudit(limit: Int): List<ToolAudit> = emptyList()
         override fun meta(key: String): String? = null
         override fun setMeta(key: String, value: String) {}
         override fun stats(): StoreStats = StoreStats()
+        override fun hasExistingUserData(): Boolean = false
         override fun clearContactData(contactId: String) {}
     }
 }

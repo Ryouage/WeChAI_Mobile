@@ -8,13 +8,11 @@ object ReplySanitizer {
     private val bracketSourceTag = Regex("""【\d+†[^】]{0,60}】""")
 
     fun sanitize(raw: String, maxChars: Int, maxParts: Int): List<String> {
+        val safeMaxChars = maxChars.coerceAtLeast(1)
+        val safeMaxParts = maxParts.coerceAtLeast(1)
         var text = raw.trim()
         if (text.isEmpty()) return emptyList()
-        val fence = "\u0060\u0060\u0060"
-        while (text.contains(fence)) {
-            val i = text.indexOf(fence)
-            if (i >= 0) text = text.removeRange(i, minOf(text.length, i + 3)) else break
-        }
+        text = text.replace("\u0060\u0060\u0060", "")
         text = text.replace("**", "").replace("__", "")
         text = text.replace(Regex("\\*([^*\\n]+)\\*"), "$1")
         text = text.replace("\u0060", "")
@@ -27,42 +25,56 @@ object ReplySanitizer {
             listOf(text)
         }
         val out = ArrayList<String>()
+        var truncated = false
         for (part in explicitParts) {
-            var p = part
-            p = p.lines().joinToString("\n") { line -> line.replace(markdownPrefix, "").trimEnd() }.trim()
-            while (p.length > maxChars) {
-                val cut = findCut(p, maxChars)
+            if (out.size >= safeMaxParts) {
+                truncated = true
+                break
+            }
+            var p = part.lines().joinToString("\n") { line -> line.replace(markdownPrefix, "").trimEnd() }.trim()
+            while (p.length > safeMaxChars) {
+                if (out.size >= safeMaxParts) {
+                    truncated = true
+                    break
+                }
+                val cut = findCut(p, safeMaxChars).coerceAtLeast(1)
                 val head = p.substring(0, cut).trim()
                 if (head.isNotEmpty()) out.add(head)
                 p = p.substring(cut).trim()
             }
-            if (p.isNotEmpty()) out.add(p)
+            if (truncated) break
+            if (p.isNotEmpty()) {
+                if (out.size >= safeMaxParts) {
+                    truncated = true
+                    break
+                }
+                out.add(p)
+            }
         }
         if (out.isEmpty()) return emptyList()
-        val safeMaxParts = maxParts.coerceAtLeast(1)
-        val limited = out.take(safeMaxParts).toMutableList()
-        if (out.size > safeMaxParts && limited.isNotEmpty()) {
-            val last = limited[limited.size - 1]
-            limited[limited.size - 1] = if (last.length + 1 <= maxChars) last + "…" else last
+        if (truncated) {
+            val last = out[out.size - 1]
+            out[out.size - 1] = if (last.length + 1 <= safeMaxChars) last + "…" else last
         }
-        return limited.map { clean(it) }.filter { it.isNotEmpty() }
+        return out.map { clean(it, safeMaxChars) }.filter { it.isNotEmpty() }
     }
 
-    private fun clean(s: String): String {
+    private fun clean(s: String, maxChars: Int): String {
         var t = s.trim()
         if (t.length >= 2 && ((t.startsWith("\"") && t.endsWith("\"")) || (t.startsWith("「") && t.endsWith("」")))) {
             t = t.substring(1, t.length - 1).trim()
         }
         t = t.replace(Regex("\\n{3,}"), "\n\n")
-        if (t.length > 2000) t = t.take(2000)
+        val limit = minOf(2000, maxChars.coerceAtLeast(1))
+        if (t.length > limit) t = t.take(limit)
         return t
     }
 
     private fun findCut(s: String, maxChars: Int): Int {
-        val end = minOf(s.length, maxChars)
+        val end = minOf(s.length, maxChars).coerceAtLeast(1)
         val punctuation = listOf('。', '！', '？', '.', '!', '?', '；', ';', '\n', '，', ',')
         for (i in end - 1 downTo maxOf(0, end - 30)) {
-            if (s[i] in punctuation) return i + 1
+            if (s[i] in punctuation) return (i + 1).coerceAtLeast(1)
         }
         return end
     }

@@ -1,5 +1,6 @@
 package com.wechatai.app.core.agent
 
+import com.wechatai.app.core.bridge.AccountPairing
 import com.wechatai.app.core.bridge.EventGate
 import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.llm.ReplyTiming
@@ -31,6 +32,7 @@ import com.wechatai.app.core.memory.MemorySubject
 import com.wechatai.app.core.model.AgentReply
 import com.wechatai.app.core.model.ChatEvent
 import com.wechatai.app.core.model.ContactAttitude
+import com.wechatai.app.core.model.DirectoryContact
 import com.wechatai.app.core.model.HistoryItem
 import com.wechatai.app.core.model.PersonaState
 import com.wechatai.app.core.model.ReplyMedia
@@ -41,6 +43,7 @@ import com.wechatai.app.core.persona.PersonaEngine
 import com.wechatai.app.core.tools.MemorySaveTool
 import com.wechatai.app.core.tools.ToolContext
 import com.wechatai.app.core.tools.ToolRegistry
+import com.wechatai.app.core.tools.WebSearchTool
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Base64
@@ -130,6 +133,7 @@ class AgentEngine(
     private val liveSettings: (() -> AppSettings)? = null,
     private val withCurrentMedia: (StoredMessage, () -> Unit) -> Unit = { _, work -> work() },
     private val pruneDanglingMediaPointers: (() -> Unit)? = null,
+    private val writeGuard: ((talker: String, toolName: String, write: () -> Unit) -> Boolean)? = null,
     private val retryBackoffMs: Long = DEFAULT_RETRY_BACKOFF_MS,
     private val retrySleep: (Long) -> Unit = { Thread.sleep(it) },
 ) {
@@ -161,6 +165,16 @@ class AgentEngine(
         val preparation = timing.start()
         val now = clock.now()
         val requestId = timing.requestId
+        val pairingStatus = AccountPairing.checkAndBind(store, event.loginWxid, event.loginGeneration)
+        if (pairingStatus != AccountPairing.Status.PAIRED_MATCH) {
+            return AgentReply(
+                requestId,
+                "skip",
+                reason = AccountPairing.skipReason(pairingStatus),
+                provider = settings.provider.name,
+                model = settings.provider.model,
+            )
+        }
         if (settings.paused || !settings.agent.autoReplyEnabled || !canReply()) {
             return AgentReply(requestId, "skip", reason = "paused", provider = settings.provider.name, model = settings.provider.model)
         }
@@ -179,11 +193,16 @@ class AgentEngine(
         maybePruneSeenEvents(now)
 
         val contactId = event.talker
-        val displayName = resolveDisplayName(event)
+        val login = event.loginWxid?.trim().orEmpty()
+        val lookupId = if (event.isGroup) event.personId.orEmpty() else event.talker
+        val directoryContact = if (login.isNotBlank() && lookupId.isNotBlank()) {
+            store.findContact(login, lookupId)
+        } else null
+        val displayName = resolveDisplayName(event, directoryContact)
         val persona = store.getPersona()
         val agentName = settings.agent.agentName.ifBlank { persona.name }
         val previousAttitude = if (event.isGroup) null else store.getAttitude(event.talker)
-        val contactAliases = resolvePrivateAliases(event, displayName, previousAttitude)
+        val contactAliases = resolvePrivateAliases(event, displayName, previousAttitude, directoryContact)
         val attitude = relationshipFor(event, settings, now, persist = true)
         val summary = store.getSummary(contactId)
         val (contactBio, groupBio) = resolveBios(event)
@@ -191,7 +210,8 @@ class AgentEngine(
         val mediaFile = mediaCache?.readableFile(event.mediaPath)
         val rowEventId = event.eventId.ifBlank { requestId }
         val eventTime = validMessageTimestamp(event.createTime, now).takeIf { it > 0 } ?: now
-        // L0：写入当前入站消息
+        // L0：写入当前入站消息（群聊使用剥离私聊备注的安全显示名）
+        val safeInboundSenderName = if (event.isGroup) displayName else event.senderName
         timing.measure("app_persist_inbound") {
             store.appendMessages(
                 listOf(
@@ -199,7 +219,7 @@ class AgentEngine(
                         msgId = event.msgId,
                         talker = event.talker,
                         sender = event.sender,
-                        senderName = event.senderName,
+                        senderName = safeInboundSenderName,
                         isSelf = false,
                         text = event.text,
                         createTime = eventTime,
@@ -214,12 +234,13 @@ class AgentEngine(
         }
 
         val historyLimit = settings.agent.maxHistoryMessages.coerceIn(0, 120)
-        val history = mergeHistory(store.recentMessages(event.talker, historyLimit + 1), event.history, historyLimit, event, rowEventId, now)
+        val history = mergeHistory(store.recentMessages(event.talker, historyLimit + 1), event.history, historyLimit, event, rowEventId, now, login)
         val memQuery = (event.text + " " + history.takeLast(3).joinToString(" ") { it.text }).take(600)
         val memories = MemoryRetrieval.retrieve(store, contactId, memQuery, settings.agent.memoryTopK, now)
         val nativeWebSearch = settings.provider.hasNativeWebSearch()
         val nativeReadUrl = settings.provider.hasNativeReadUrl()
-        val excludedTools = if (nativeWebSearch) setOf("web_search") else emptySet()
+        val excludedTools = if (nativeWebSearch) setOf(WebSearchTool.NAME) else emptySet()
+        val localWebSearchEnabled = !nativeWebSearch && settings.tools.isAllowed(WebSearchTool.NAME) && settings.search.isConfigured()
         val toolDocs = toolRegistry.toolDocs(settings.tools, false, excludedTools)
         RequestBudget.checkCurrent()
         if (!canReply()) return AgentReply(requestId, "skip", reason = "paused")
@@ -234,9 +255,10 @@ class AgentEngine(
             ?: 12_000
         val systemBudget = (promptBudget - (promptBudget / 3).coerceAtMost(3_500))
             .coerceAtLeast(PromptBuilder.MIN_PROMPT_CHARS)
-        // Phase C3：本会话最近一张已缓存媒体（仅在模型明确要求重发时使用）
+        // Phase C3：本会话最近一张已缓存媒体（需归属当前账号与会话）
         val lastMedia = lastMediaProvider?.invoke(event.talker)
-        val systemPrompt = PromptBuilder.buildSystem(
+            ?.takeIf { it.ownerWxid.isNotBlank() && it.ownerWxid == login }
+        val builtPrompt = PromptBuilder.buildSystemWithCapabilities(
             config = settings.agent.copy(maxPromptChars = systemBudget),
             agentName = agentName,
             persona = persona,
@@ -260,10 +282,16 @@ class AgentEngine(
                 groupBio = groupBio,
                 nativeWebSearch = nativeWebSearch,
                 nativeReadUrl = nativeReadUrl,
+                localWebSearchEnabled = localWebSearchEnabled,
                 contactAliases = contactAliases,
             ),
             maxToolRounds = settings.agent.maxToolRounds,
         )
+        val systemPrompt = builtPrompt.system
+        val effectiveExcludedTools = buildSet {
+            addAll(excludedTools)
+            if (!builtPrompt.localWebSearchAllowed) add(WebSearchTool.NAME)
+        }
 
         val messages = ArrayList<LlmMessage>()
         for (h in history.dropWhile { it.isSelf }) {
@@ -289,8 +317,8 @@ class AgentEngine(
                     PromptBuilder.boundMessages(messages, currentIndex, promptBudget - systemPrompt.length),
                     systemPrompt, settings.provider.temperature, settings.provider.maxTokens,
                     settings.provider.thinkingParam, settings.provider.reasoningEffort,
-                    webSearch = nativeWebSearch,
-                    readUrl = nativeReadUrl,
+                    webSearch = builtPrompt.nativeWebSearchAllowed,
+                    readUrl = builtPrompt.nativeReadUrlAllowed,
                 )
             }
             val response = try {
@@ -368,19 +396,18 @@ class AgentEngine(
                         }
                         val toolSettings = liveSettings?.invoke() ?: settings
                         val subjectName = if (event.isGroup) {
-                            MemorySubject.cleanName(event.senderName).ifBlank { MemorySubject.cleanName(event.sender) }
+                            if (event.personId == null) "" else MemorySubject.cleanName(displayName)
                         } else {
-                            val login = event.loginWxid.orEmpty()
                             MemorySubject.resolvePrivateSubject(
                                 talker = event.talker,
                                 displayName = displayName,
                                 attitudeName = attitude?.displayName.orEmpty(),
-                                directoryName = store.listContactsWithOwner().firstOrNull { it.wxid == event.talker }?.takeIf { c ->
-                                    login.isBlank() || c.ownerWxid.isBlank() || c.ownerWxid == login
-                                }?.displayName,
+                                directoryName = directoryContact?.displayName,
                                 peerMsgs = emptyList(),
                             )
                         }
+                        val sessionAllowed = sessionWriteAllowed(event.talker)
+                        val memAllowed = memoryWritingAllowed(event.talker, toolSettings)
                         val ctx = ToolContext(
                             requestId = requestId,
                             talker = event.talker,
@@ -390,12 +417,18 @@ class AgentEngine(
                             search = toolSettings.search,
                             transport = transport,
                             store = store,
-                            // P2-4：会话级记忆写入开关（全局 off 时 isAllowed 已为 false）
-                            memoryWriteAllowed = memoryWritingAllowed(event.talker, toolSettings),
+                            memoryWriteAllowed = memAllowed,
+                            sessionWriteAllowed = sessionAllowed,
                             subjectName = subjectName,
+                            senderWxid = event.personId.orEmpty(),
+                            loginWxid = login,
+                            privateRemark = directoryContact?.remark.orEmpty(),
+                            commitWrite = { toolName, write ->
+                                commitWriteWithGuard(event.talker, toolName, canReply, write)
+                            },
                         )
                         val result = timing.measure("app_tool") {
-                            toolRegistry.execute(parsed.tool, parsed.args, toolSettings.tools, ctx)
+                            toolRegistry.execute(parsed.tool, parsed.args, toolSettings.tools, ctx, effectiveExcludedTools)
                         }
                         traces.add(ToolTrace(toolRegistry.safeToolName(parsed.tool), result.ok, summary = "结果 ${result.output.length} 字"))
                         messages.add(LlmMessage(LlmMessage.ASSISTANT, resp.text))
@@ -461,7 +494,7 @@ class AgentEngine(
         val resendRequested = lastMedia != null && wantsResendMedia(voiceTranscript ?: event.text, pendingResend)
         val autoResend = resendRequested && !pendingResend
         if (autoResend) logger?.invoke("命中重发意图（模型未加标记，兜底附加媒体）")
-        val media = if (resendRequested) buildResendMedia(lastMedia) else emptyList()
+        val media = if (resendRequested) buildResendMedia(lastMedia, event.talker, login) else emptyList()
         return AgentReply(
             requestId = requestId,
             action = "reply",
@@ -476,18 +509,49 @@ class AgentEngine(
     }
 
     /**
-     * P2-4：该会话当前是否允许写入记忆（`memory_save` 工具与自动巩固共用同一判定）。
-     *
-     * 全局：`settings.tools.isAllowed("memory_save")`（默认 off）；
-     * 会话级：`kv` 的 `memory_policy_<talker>` 可显式关闭或显式开启（见 MemoryPolicy）。
+     * P2-4 / #06：该会话当前是否允许写入记忆（`memory_save` 工具与自动巩固共用同一判定）。
+     * 读取策略异常时按拒绝写入处理（fail-closed）。
      */
     fun memoryWritingAllowed(talker: String, settings: AppSettings): Boolean {
         val raw = try {
             store.meta(MemoryPolicy.keyFor(talker))
-        } catch (e: Exception) {
-            null
+        } catch (_: Exception) {
+            return false
         }
         return MemoryPolicy.writingAllowed(settings.tools.isAllowed(MemorySaveTool.NAME), raw)
+    }
+
+    /** #06：该会话是否未被显式禁止写入（对 memory_save / note_add / persona_note 统一生效；读取异常拒写）。 */
+    fun sessionWriteAllowed(talker: String): Boolean {
+        val raw = try {
+            store.meta(MemoryPolicy.keyFor(talker))
+        } catch (_: Exception) {
+            return false
+        }
+        return MemoryPolicy.stateOf(raw) != MemoryPolicy.STATE_OFF
+    }
+
+    private fun commitWriteWithGuard(
+        talker: String,
+        toolName: String,
+        canReply: () -> Boolean,
+        write: () -> Unit,
+    ): Boolean {
+        if (!canReply()) return false
+        val externalGuard = writeGuard
+        if (externalGuard != null) {
+            return externalGuard(talker, toolName, write)
+        }
+        val latest = liveSettings?.invoke()
+        if (latest != null) {
+            if (latest.paused || !latest.tools.isAllowed(toolName)) return false
+            if (!sessionWriteAllowed(talker)) return false
+            if (toolName == MemorySaveTool.NAME && !memoryWritingAllowed(talker, latest)) return false
+        } else if (!sessionWriteAllowed(talker)) {
+            return false
+        }
+        write()
+        return true
     }
 
     /** Phase C3：用户文本是否明确要求重发最近媒体（模型未输出 JSON 标记时的兜底判断） */
@@ -504,14 +568,21 @@ class AgentEngine(
      * Phase C3：把最近缓存媒体编码为 reply.media。
      * 文件不存在/为空/超过上限/读取异常都返回空列表并记日志（不影响正常回复）。
      */
-    private fun buildResendMedia(m: CachedMedia?): List<ReplyMedia> {
+    private fun buildResendMedia(m: CachedMedia?, talker: String, login: String): List<ReplyMedia> {
         if (m == null) {
             logger?.invoke("重发媒体失败或缺失（忽略）")
             return emptyList()
         }
+        if (login.isBlank() || m.ownerWxid != login) {
+            logger?.invoke("重发媒体账号归属不匹配，已跳过")
+            return emptyList()
+        }
         return try {
             val file = mediaCache?.readableFile(m.path)
-            if (file == null || file.length() <= 0L || file.length() > MAX_RESEND_BYTES) {
+            val scopedOwner = com.wechatai.app.core.media.MediaOwner.scoped(login, talker)
+            val ownerOk = file != null &&
+                (mediaCache.isOwnedPath(file.path, scopedOwner) || mediaCache.isOwnedPath(file.path, talker))
+            if (file == null || !ownerOk || file.length() <= 0L || file.length() > MAX_RESEND_BYTES) {
                 logger?.invoke("重发媒体失败或缺失（忽略）")
                 return emptyList()
             }
@@ -550,6 +621,7 @@ class AgentEngine(
         settings: AppSettings,
     ): AgentReply {
         val now = clock.now()
+        val paired = AccountPairing.pairedAccount(store).ifBlank { "wxid_simulator" }
         val event = ChatEvent(
             eventId = "sim-" + now + "-" + UUID.randomUUID().toString().take(6),
             msgId = now,
@@ -560,21 +632,29 @@ class AgentEngine(
             isAtMe = true,
             text = text,
             createTime = now,
+            loginWxid = paired,
         )
         return handleEvent(event, settings)
     }
 
     fun buildDebugPrompt(event: ChatEvent, settings: AppSettings): String {
         val persona = store.getPersona()
+        val login = event.loginWxid?.trim().orEmpty()
+        val lookupId = if (event.isGroup) event.personId.orEmpty() else event.talker
+        val dir = if (login.isNotBlank() && lookupId.isNotBlank()) store.findContact(login, lookupId) else null
+        val displayName = resolveDisplayName(event, dir)
         val previousAttitude = if (event.isGroup) null else store.getAttitude(event.talker)
-        val contactAliases = resolvePrivateAliases(event, event.senderName.ifBlank { resolveDisplayName(event) }, previousAttitude)
+        val contactAliases = resolvePrivateAliases(event, displayName, previousAttitude, dir)
         val attitude = relationshipFor(event, settings, clock.now(), persist = false)
         val summary = store.getSummary(event.talker)
         val (contactBio, groupBio) = resolveBios(event)
         val memories = MemoryRetrieval.retrieve(store, event.talker, event.text, settings.agent.memoryTopK, clock.now())
         val nativeWebSearch = settings.provider.hasNativeWebSearch()
         val nativeReadUrl = settings.provider.hasNativeReadUrl()
-        val excludedTools = if (nativeWebSearch) setOf("web_search") else emptySet()
+        val excludedTools = if (nativeWebSearch) setOf(WebSearchTool.NAME) else emptySet()
+        val localWebSearchEnabled = !nativeWebSearch && settings.tools.isAllowed(WebSearchTool.NAME) && settings.search.isConfigured()
+        val lastMedia = lastMediaProvider?.invoke(event.talker)
+            ?.takeIf { it.ownerWxid.isNotBlank() && it.ownerWxid == login }
         return PromptBuilder.buildSystem(
             settings.agent,
             settings.agent.agentName.ifBlank { persona.name },
@@ -585,13 +665,14 @@ class AgentEngine(
             toolRegistry.toolDocs(settings.tools, false, excludedTools),
             clock.now(),
             PromptContext(
-                event.senderName, event.isGroup, event.groupName, event.memberCount, event.loginWxid,
+                displayName, event.isGroup, event.groupName, event.memberCount, event.loginWxid,
                 event.msgType, event.mediaPath,
-                hasCachedMedia = lastMediaProvider?.invoke(event.talker) != null,
+                hasCachedMedia = lastMedia != null,
                 contactBio = contactBio,
                 groupBio = groupBio,
                 nativeWebSearch = nativeWebSearch,
                 nativeReadUrl = nativeReadUrl,
+                localWebSearchEnabled = localWebSearchEnabled,
                 contactAliases = contactAliases,
             ),
             settings.agent.maxToolRounds,
@@ -802,7 +883,8 @@ class AgentEngine(
 
     @Synchronized
     private fun clientFor(settings: AppSettings): LlmClient {
-        val key = settings.provider.type + "|" + settings.provider.baseUrl + "|" + settings.provider.model + "|" + settings.provider.apiKey
+        val key = settings.provider.type + "|" + settings.provider.baseUrl + "|" +
+            settings.provider.model + "|" + settings.provider.apiKey + "|" + settings.provider.timeoutMs
         val cached = warmClient
         if (cached != null && key == warmKey) return cached
         val client = LlmClientFactory.create(settings.provider, transport)
@@ -814,7 +896,7 @@ class AgentEngine(
     private fun relationshipFor(event: ChatEvent, settings: AppSettings, now: Long, persist: Boolean): ContactAttitude? {
         val rules = settings.relationships
         fun read(): ContactAttitude? {
-            val login = event.loginWxid.orEmpty()
+            val login = event.loginWxid?.trim().orEmpty()
             if (persist && event.isGroup) {
                 // 兼容 v4：群行只用于群列表、群名及本轮登录账号，不再评估整个群的分数。
                 val group = store.getAttitude(event.talker)
@@ -826,7 +908,12 @@ class AgentEngine(
             }
             val id = event.personId ?: return null
             val previous = store.getAttitude(id)
-            val initial = previous ?: PersonaEngine.initialAttitude(id, event.senderName.ifBlank { id }, now, rules.ordinary)
+            val initial = previous ?: PersonaEngine.initialAttitude(
+                id,
+                if (event.isGroup) "" else event.senderName.ifBlank { id },
+                now,
+                rules.ordinary,
+            )
             // 群昵称不能覆盖私聊名，群互动也不能授予私聊绑定资格。
             val base = if (event.isGroup) initial else initial.copy(
                 displayName = event.senderName.ifBlank { initial.displayName }, lastPrivateOwner = login)
@@ -838,28 +925,37 @@ class AgentEngine(
     }
 
     private fun resolveBios(event: ChatEvent): Pair<String, String> {
-        val contactBio = event.personId?.let { ContactBio.read(store, it) }.orEmpty()
+        val contactBio = ContactBio.readForContext(store, event.personId, event.talker, event.isGroup)
         val groupBio = if (event.isGroup) ContactBio.read(store, event.talker) else ""
         return contactBio to groupBio
     }
 
-    private fun resolveDisplayName(event: ChatEvent): String {
+    private fun resolveDisplayName(event: ChatEvent, directoryContact: DirectoryContact?): String {
+        if (event.isGroup) {
+            return MemorySubject.safeGroupMemberLabel(
+                roomId = event.talker,
+                senderWxid = event.sender,
+                rawSenderName = event.senderName,
+                privateRemark = directoryContact?.remark,
+                publicNickname = directoryContact?.nickname,
+            )
+        }
         if (event.senderName.isNotBlank()) return event.senderName
-        return if (event.isGroup) event.sender.ifBlank { "群成员" } else event.talker
+        return directoryContact?.displayName ?: event.talker
     }
 
     private fun resolvePrivateAliases(
         event: ChatEvent,
         primaryName: String,
         previousAttitude: ContactAttitude?,
+        directoryContact: DirectoryContact?,
     ): List<String> {
         if (event.isGroup) return emptyList()
-        val login = event.loginWxid.orEmpty()
-        val dir = store.listContactsWithOwner().firstOrNull { it.wxid == event.talker }?.takeIf { c ->
-            login.isBlank() || c.ownerWxid.isBlank() || c.ownerWxid == login
-        }
+        val login = event.loginWxid?.trim().orEmpty()
+        if (login.isEmpty()) return emptyList()
+        val dir = directoryContact?.takeIf { c -> c.ownerWxid == login }
         val attitudeAlias = previousAttitude?.takeIf { a ->
-            login.isBlank() || a.lastPrivateOwner.isBlank() || a.lastPrivateOwner == login
+            a.lastPrivateOwner.isNotBlank() && a.lastPrivateOwner == login
         }?.displayName
         val cleanPrimary = MemorySubject.cleanName(primaryName)
         return listOf(dir?.remark, dir?.nickname, attitudeAlias)
@@ -878,14 +974,25 @@ class AgentEngine(
         event: ChatEvent,
         rowEventId: String,
         now: Long,
+        login: String,
     ): List<StoredMessage> {
         val currentTime = validMessageTimestamp(event.createTime, now)
         val validStored = stored.filterNot { row ->
             !row.isSelf && (row.eventId == rowEventId || (event.msgId > 0 && row.msgId == event.msgId))
         }
         val pluginRows = pluginHistory.map { h ->
+            val safeName = if (event.isGroup && !h.isSelf) {
+                val memberDir = if (login.isNotBlank() && h.sender.isNotBlank()) store.findContact(login, h.sender) else null
+                MemorySubject.safeGroupMemberLabel(
+                    roomId = event.talker,
+                    senderWxid = h.sender,
+                    rawSenderName = h.senderName,
+                    privateRemark = memberDir?.remark,
+                    publicNickname = memberDir?.nickname,
+                )
+            } else h.senderName
             StoredMessage(
-                msgId = h.msgId, talker = event.talker, sender = h.sender, senderName = h.senderName,
+                msgId = h.msgId, talker = event.talker, sender = h.sender, senderName = safeName,
                 isSelf = h.isSelf, text = h.text, createTime = validMessageTimestamp(h.createTime, now),
             )
         }

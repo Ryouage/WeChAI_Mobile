@@ -20,11 +20,11 @@ class MemorySubjectTest {
             MemorySubject.normalize("对方喜欢喝美式，尤其是冰美式", "张三", ensureSubjectPrefix = true),
         )
         assertEquals(
-            "张三说张三的朋友下周来，张三很期待",
+            "张三说TA的朋友下周来，该用户很期待",
             MemorySubject.normalize("用户说TA的朋友下周来，该用户很期待", "张三", ensureSubjectPrefix = true),
         )
         assertEquals(
-            "张三周末想和张三家人一起去爬山",
+            "张三周末想和TA家人一起去爬山",
             MemorySubject.normalize("TA 周末想和TA家人一起去爬山", "张三", ensureSubjectPrefix = true),
         )
         assertEquals(
@@ -127,5 +127,45 @@ class MemorySubjectTest {
         assertNotNull(reversed)
         assertEquals("张三喜欢吃火锅，尤其是牛油锅底", reversed!!.text)
         assertTrue(MemorySubject.hasVagueSubject(oldItem.text))
+    }
+
+    @Test
+    fun handlesThirdPartyShortNameNicknameEmojiAndDedupeGuards() {
+        // #11 第三方、短名、带「对方」昵称、$ / \ 与 emoji 48 码点截断
+        assertEquals(
+            "张三和同事吵架，对方态度很差",
+            MemorySubject.normalize("用户和同事吵架，对方态度很差", "张三", ensureSubjectPrefix = true),
+        )
+        assertEquals(
+            "安喜欢安静，周末爱在公园长椅上看书",
+            MemorySubject.normalize("对方喜欢安静，周末爱在公园长椅上看书", "安", ensureSubjectPrefix = true),
+        )
+        assertEquals(
+            "对方粉丝每天都打卡",
+            MemorySubject.normalize("对方粉丝每天都打卡", "对方粉丝", ensureSubjectPrefix = true),
+        )
+        val emojis55 = "😀".repeat(55)
+        val clipped = MemorySubject.clipCodePoints(emojis55, 48)
+        assertEquals(48, clipped.codePointCount(0, clipped.length))
+        assertFalse(Character.isHighSurrogate(clipped.last()))
+
+        // #12 极性冲突不可合并
+        val likeSpicy = MemoryItem(id = 1L, contactId = "wxid_f", text = "张三喜欢吃火锅", importance = 7)
+        val dislikeSpicy = MemoryItem(id = 0L, contactId = "wxid_f", text = "张三不喜欢吃火锅", importance = 7)
+        assertNull(MemoryRetrieval.dedupe(listOf(likeSpicy), dislikeSpicy))
+
+        // note / persona_note 不得参与归并
+        val note = MemoryItem(id = 2L, contactId = "wxid_f", source = "note", text = "张三周六聚餐")
+        val extract = MemoryItem(id = 0L, contactId = "wxid_f", source = "extract", text = "张三周六聚餐")
+        assertNull(MemoryRetrieval.dedupe(listOf(note), extract))
+        assertNull(MemoryRetrieval.dedupe(listOf(extract), note.copy(id = 0L)))
+
+        // 同群不同成员不归并，且群聊默认不做模糊升级
+        val alice = MemoryItem(id = 3L, contactId = "r@chatroom", tags = listOf("subject:wxid_a"), text = "张三周六要加班写代码")
+        val bob = MemoryItem(id = 0L, contactId = "r@chatroom", tags = listOf("subject:wxid_b"), text = "张三周六要加班写代码")
+        assertNull(MemoryRetrieval.dedupe(listOf(alice), bob))
+        val groupVague = MemoryItem(id = 4L, contactId = "r@chatroom", text = "对方喜欢喝冰美式咖啡")
+        val groupNamed = MemoryItem(id = 0L, contactId = "r@chatroom", tags = listOf("subject:wxid_b"), text = "李四喜欢喝冰美式咖啡")
+        assertNull(MemoryRetrieval.dedupe(listOf(groupVague), groupNamed))
     }
 }

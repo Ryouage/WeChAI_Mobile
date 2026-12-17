@@ -7,6 +7,7 @@ import com.wechatai.app.core.config.ProviderConfig
 import com.wechatai.app.core.config.Relationships
 import com.wechatai.app.core.memory.InMemoryAgentStore
 import com.wechatai.app.core.model.*
+import com.wechatai.app.core.persona.PersonaEngine
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -16,7 +17,7 @@ class GroupRelationshipsTest {
     private var time = 1_700_000_000_000L
     private val engine = AgentEngine(store, Clock { time }, transport)
     private var cfg = AppSettings(provider = ProviderConfig(type = ProviderConfig.TYPE_OPENAI,
-        baseUrl = "http://test.local/v1", apiKey = "k", model = "m"))
+        baseUrl = "https://test.local/v1", apiKey = "k", model = "m"))
     private val roomA = "room-a@chatroom"
     private val roomB = "room-b@chatroom"
 
@@ -107,7 +108,12 @@ class GroupRelationshipsTest {
         assertTrue(send(roomB, "a", "另一群").contains("忠诚度 90%"))
         assertTrue(send("a", "a", "私聊").contains("private-label"))
         assertTrue(send(roomB, "b", "同名").contains("忠诚度 0%"))
-        assertTrue(send(roomB, "a", "另一账号", "other").contains("忠诚度 0%"))
+        time += 10000
+        val mismatchEvent = ChatEvent("e$time", talker = roomB, sender = "a", senderName = "同名",
+            loginWxid = "other", createTime = time, isGroup = true, text = "另一账号")
+        val mismatchResult = engine.handleEvent(mismatchEvent, cfg)
+        assertEquals("skip", mismatchResult.action)
+        assertEquals("account_mismatch", mismatchResult.reason)
     }
 
     @Test fun invalidSenderDoesNotGetAnIndividualProfile() {
@@ -132,5 +138,28 @@ class GroupRelationshipsTest {
         assertTrue(consolidate(roomA).attitudeUpdated)
         assertEquals(0.46, store.getAttitude("a")!!.affinity, 1e-9)
         assertNull(store.getAttitude("b"))
+    }
+
+    @Test fun clearedAndRecreatedMemberDuringLlmCallBlocksStaleWritebackWhileExcludingPreClearMsgs() {
+        send(roomA, "a", "旧a")
+        send(roomA, "b", "旧b")
+        val normal = transport.responder
+        var clearTime = 0L
+        transport.responder = ScriptedTransport.Responder { url, body ->
+            if ("独立评估本群" in body) {
+                store.clearContactData("b")
+                clearTime = time
+                // 在 LLM 调用期间该成员又被重新激活一条新消息
+                store.saveAttitude(PersonaEngine.initialAttitude("b", "", clearTime))
+            }
+            normal.respond(url, body)
+        }
+        assertTrue(consolidate(roomA).attitudeUpdated)
+        // a 正常演化，b 因 member_clear_gen_ 变化不得回写清空前的 delta
+        assertEquals(0.20, store.getAttitude("a")!!.affinity, 1e-9)
+        assertEquals(0.15, store.getAttitude("b")!!.affinity, 1e-9)
+
+        // 清空前时间之前的旧消息不会再次用于巩固 b（验证 member_cleared_at_ 过滤）
+        assertNotNull(store.meta(com.wechatai.app.core.memory.KvRetention.MEMBER_CLEARED_AT_PREFIX + "b"))
     }
 }

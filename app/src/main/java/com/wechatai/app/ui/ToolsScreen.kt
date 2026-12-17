@@ -31,9 +31,9 @@ private val TOOL_DEFS = listOf(
     ToolDef("memory_save", "写入记忆", "把重要信息主动写入长期记忆（去重合并；默认关闭，可按联系人单独开）"),
     ToolDef("time_now", "当前时间", "获取日期、时间与星期"),
     ToolDef("web_search", "联网搜索", "搜索实时信息，需要先在设置中配置搜索服务"),
-    ToolDef("note_add", "添加笔记", "给主人记录一条备忘"),
+    ToolDef("note_add", "添加笔记", "记录一条当前会话的备忘（会受会话记忆禁写限制）"),
     ToolDef("note_list", "查看笔记", "读出最近的个人笔记"),
-    ToolDef("persona_note", "自我觉察", "记录关于自己/关系的觉察，供人格反思参考（仅反思阶段）"),
+    ToolDef("persona_note", "会话觉察", "记录仅限本会话的关系/相处觉察（不进入全局人格反思，受会话禁写限制）"),
 )
 
 @Composable

@@ -66,7 +66,7 @@ class SlowRequestGuardTest {
         provider = ProviderConfig(
             type = ProviderConfig.TYPE_OPENAI,
             name = "v",
-            baseUrl = "http://vision.local/v1",
+            baseUrl = "https://vision.local/v1",
             apiKey = "k",
             model = model,
             timeoutMs = timeoutMs,

@@ -22,12 +22,25 @@ object EventGate {
     /** 事件去重键（与引擎内写入的键完全一致，共用 KvRetention.SEEN_EVENT_PREFIX 口径） */
     fun dedupeKey(eventId: String): String = KvRetention.SEEN_EVENT_PREFIX + eventId
 
-    /** 新键按规范会话身份分区，旧键继续在其保留期内生效。 */
-    fun dedupeKey(event: ChatEvent): String =
-        "${KvRetention.SCOPED_EVENT_PREFIX}${event.talker.length}:${event.talker}:${event.eventId}"
+    /** 新键按规范账号与会话身份分区，旧键继续在其保留期内生效。 */
+    fun dedupeKey(event: ChatEvent): String {
+        val owner = event.loginWxid?.trim().orEmpty()
+        return if (owner.isEmpty()) {
+            "${KvRetention.SCOPED_EVENT_PREFIX}${event.talker.length}:${event.talker}:${event.eventId}"
+        } else {
+            "${KvRetention.SCOPED_EVENT_PREFIX}${owner.length}:$owner:${event.talker.length}:${event.talker}:${event.eventId}"
+        }
+    }
 
-    fun isDuplicate(store: AgentStore, event: ChatEvent): Boolean =
-        event.eventId.isNotBlank() && (store.meta(dedupeKey(event)) != null || isDuplicate(store, event.eventId))
+    fun isDuplicate(store: AgentStore, event: ChatEvent): Boolean {
+        if (event.eventId.isBlank()) return false
+        if (store.meta(dedupeKey(event)) != null) return true
+        val owner = event.loginWxid?.trim().orEmpty()
+        val paired = AccountPairing.pairedAccount(store)
+        if (owner.isNotEmpty() && paired.isNotEmpty() && owner != paired) return false
+        val talkerScoped = "${KvRetention.SCOPED_EVENT_PREFIX}${event.talker.length}:${event.talker}:${event.eventId}"
+        return store.meta(talkerScoped) != null || isDuplicate(store, event.eventId)
+    }
 
     /** 旧版持久化标记。 */
     fun isDuplicate(store: AgentStore, eventId: String): Boolean {

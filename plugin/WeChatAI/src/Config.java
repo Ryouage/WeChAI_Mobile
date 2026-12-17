@@ -21,6 +21,8 @@ String wcaiReplyPrefix = "";
 boolean wcaiTypingHint = false;
 int wcaiMaxParts = 2;
 String wcaiOwnerWxid = "";
+String wcaiTrackedLogin = "";
+java.util.concurrent.atomic.AtomicLong wcaiLoginGen = new java.util.concurrent.atomic.AtomicLong(0L);
 String wcaiMutedTalkers = "";
 boolean wcaiSyncFromApp = true;
 boolean wcaiGroupAtReply = true;
@@ -101,25 +103,49 @@ void wcaiSaveConfig() {
     putBoolean("wcai_contacts_sync_enabled", wcaiContactsSyncEnabled);
 }
 
+boolean wcaiIsValidLoopbackHost(String host) {
+    return "127.0.0.1".equals(host) || "::1".equals(host);
+}
+
+boolean wcaiIsValidPort(int port) {
+    return port >= 1 && port <= 65535;
+}
+
 String wcaiBridgeAddress() {
     return wcaiBridgeHost + ":" + wcaiBridgePort;
 }
 
-void wcaiSetBridgeAddress(String address) {
-    if (address == null) return;
+boolean wcaiSetBridgeAddress(String address) {
+    if (address == null) return false;
     String a = address.trim();
     if (a.startsWith("http://")) a = a.substring(7);
-    if (a.endsWith("/")) a = a.substring(0, a.length() - 1);
-    int idx = a.indexOf(":");
-    if (idx > 0) {
-        wcaiBridgeHost = a.substring(0, idx).trim();
-        String portStr = a.substring(idx + 1).trim();
-        try { wcaiBridgePort = Integer.parseInt(portStr); } catch (Throwable t) {}
-    } else if (a.length() > 0) {
-        wcaiBridgeHost = a;
+    if (a.startsWith("https://")) return false;
+    int slash = a.indexOf("/");
+    if (slash >= 0) a = a.substring(0, slash);
+    String newHost = "";
+    int newPort = wcaiBridgePort;
+    if (a.startsWith("[")) {
+        int close = a.indexOf("]");
+        if (close <= 1) return false;
+        newHost = a.substring(1, close).trim();
+        if (close + 1 < a.length()) {
+            if (a.charAt(close + 1) != ':') return false;
+            try { newPort = Integer.parseInt(a.substring(close + 2).trim()); } catch (Throwable t) { return false; }
+        }
+    } else {
+        int idx = a.indexOf(":");
+        if (idx > 0) {
+            newHost = a.substring(0, idx).trim();
+            try { newPort = Integer.parseInt(a.substring(idx + 1).trim()); } catch (Throwable t) { return false; }
+        } else if (a.length() > 0) {
+            newHost = a;
+        }
     }
-    if (wcaiBridgeHost.length() == 0) wcaiBridgeHost = "127.0.0.1";
+    if (!wcaiIsValidLoopbackHost(newHost) || !wcaiIsValidPort(newPort)) return false;
+    wcaiBridgeHost = newHost;
+    wcaiBridgePort = newPort;
     wcaiSaveConfig();
+    return true;
 }
 
 boolean wcaiCsvContains(String csv, String id) {
@@ -164,12 +190,12 @@ boolean wcaiToggleMuteConversation(String talker) {
     if (wcaiIsMuted(talker)) {
         wcaiMutedTalkers = wcaiCsvRemove(wcaiMutedTalkers, talker);
         wcaiSaveConfig();
-        toast("本会话 AI 已恢复");
+        wcaiSafeToast("本会话 AI 已恢复");
         return false;
     } else {
         wcaiMutedTalkers = wcaiCsvAdd(wcaiMutedTalkers, talker);
         wcaiSaveConfig();
-        toast("本会话 AI 已暂停");
+        wcaiSafeToast("本会话 AI 已暂停");
         return true;
     }
 }

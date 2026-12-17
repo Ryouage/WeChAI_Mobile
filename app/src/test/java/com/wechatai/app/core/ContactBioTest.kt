@@ -8,6 +8,7 @@ import com.wechatai.app.core.agent.PromptContext
 import com.wechatai.app.core.config.AgentConfig
 import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.config.ProviderConfig
+import com.wechatai.app.core.bridge.AccountPairing
 import com.wechatai.app.core.memory.ContactBio
 import com.wechatai.app.core.memory.InMemoryAgentStore
 import com.wechatai.app.core.memory.KvRetention
@@ -241,11 +242,11 @@ class ContactBioTest {
             maxToolRounds = 2,
         )
         assertTrue(tight.length <= 700)
-        assertTrue(tight.contains("输出格式"))
+        assertTrue(tight.contains("只输出 JSON"))
     }
 
     @Test
-    fun agentEngineInjectsBioForPreChatFriendSharesAcrossGroupsAndBlocksInvalidSenders() {
+    fun agentEngineInjectsBioForPreChatFriendSharesAcrossGroupsWhenVisibleAndBlocksInvalidSenders() {
         val store = InMemoryAgentStore()
         val transport = ScriptedTransport().apply {
             responder = ScriptedTransport.Responder { _, _ ->
@@ -257,13 +258,14 @@ class ContactBioTest {
         val cfg = AppSettings(
             provider = ProviderConfig(
                 type = ProviderConfig.TYPE_OPENAI,
-                baseUrl = "http://test.local/v1",
+                baseUrl = "https://test.local/v1",
                 apiKey = "k",
                 model = "m",
             )
         )
 
         // 尚未聊过天的通讯录好友预设简介，不会提前产生 attitudes 记录
+        AccountPairing.confirmLegacyPairing(store, "self")
         store.upsertContacts(ContactsBatch("self", complete = true, offset = 0, contacts = listOf(DirectoryContact("wxid_alice", "Alice", ownerWxid = "self"))), time)
         ContactBio.save(store, "wxid_alice", "产品经理，偏爱简洁回答")
         ContactBio.save(store, "room_a@chatroom", "产品需求评审群")
@@ -277,21 +279,38 @@ class ContactBioTest {
         assertTrue(privPrompt.contains("产品经理，偏爱简洁回答"))
         assertNotNull(store.getAttitude("wxid_alice"))
 
-        // 跨群发言时同时注入群简介和个人简介，且不包含私聊未隔离内容
+        // #08 默认可见性为 private：群聊不泄露个人简介
+        time += 1000
+        val groupEventDefault = ChatEvent("e2-priv", talker = "room_a@chatroom", sender = "wxid_alice", senderName = "Alice", isGroup = true, isAtMe = true, loginWxid = "self", createTime = time, text = "先看看")
+        assertEquals("reply", engine.handleEvent(groupEventDefault, cfg).action)
+        val defaultGroupPrompt = transport.requests.last()
+        assertTrue(defaultGroupPrompt.contains("产品需求评审群"))
+        assertFalse("默认仅私聊可见时，群聊不得注入个人简介", defaultGroupPrompt.contains("产品经理，偏爱简洁回答"))
+
+        // 开启指定群授权后，授权群可见而未授权群仍不可见
+        ContactBio.saveVisibility(store, "wxid_alice", ContactBio.VIS_SELECTED_GROUPS, listOf("room_a@chatroom"))
         time += 1000
         val groupEvent = ChatEvent("e2", talker = "room_a@chatroom", sender = "wxid_alice", senderName = "Alice", isGroup = true, isAtMe = true, loginWxid = "self", createTime = time, text = "看下这个需求")
         assertEquals("reply", engine.handleEvent(groupEvent, cfg).action)
         val groupPrompt = transport.requests.last()
         assertTrue(groupPrompt.contains("产品需求评审群"))
         assertTrue(groupPrompt.contains("产品经理，偏爱简洁回答"))
+        assertTrue(groupPrompt.contains("不要主动泄露私密背景"))
 
         val debugPrompt = engine.buildDebugPrompt(groupEvent, cfg)
         assertTrue(debugPrompt.contains("产品需求评审群"))
         assertTrue(debugPrompt.contains("产品经理，偏爱简洁回答"))
 
+        time += 1000
+        val otherGroup = ChatEvent("e3-unauth", talker = "room_other@chatroom", sender = "wxid_alice", senderName = "Alice", isGroup = true, isAtMe = true, loginWxid = "self", createTime = time, text = "另一个群")
+        assertEquals("reply", engine.handleEvent(otherGroup, cfg).action)
+        assertFalse("未授权群不得注入个人简介", transport.requests.last().contains("产品经理，偏爱简洁回答"))
+
         // 无效发言者（空/群ID/本人/"null"）只带群简介，绝不带任何个人简介
         ContactBio.save(store, "self", "本人保密简介")
+        ContactBio.saveVisibility(store, "self", ContactBio.VIS_ALL_GROUPS)
         ContactBio.save(store, "null", "异常ID简介")
+        ContactBio.saveVisibility(store, "null", ContactBio.VIS_ALL_GROUPS)
         for ((idx, invalid) in listOf("", "room_a@chatroom", "self", "null").withIndex()) {
             time += 1000
             val bad = ChatEvent("bad-$idx", talker = "room_a@chatroom", sender = invalid, senderName = "匿名", isGroup = true, isAtMe = true, loginWxid = "self", createTime = time, text = "你好")
@@ -325,7 +344,7 @@ class ContactBioTest {
         val cfg = AppSettings(
             provider = ProviderConfig(
                 type = ProviderConfig.TYPE_OPENAI,
-                baseUrl = "http://test.local/v1",
+                baseUrl = "https://test.local/v1",
                 apiKey = "k",
                 model = "m",
             )

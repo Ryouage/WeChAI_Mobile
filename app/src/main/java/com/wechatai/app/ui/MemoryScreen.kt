@@ -195,21 +195,35 @@ fun MemoryScreen(vm: MainViewModel, onOpenContact: (String) -> Unit) {
 @Composable
 private fun MemoryRow(m: MemoryItem, ownerLabel: String, onDelete: () -> Unit) {
     SectionCard {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        val header = buildString {
+            append(kindLabel(m.kind))
+            if (ownerLabel.isNotBlank()) append(" · ").append(ownerLabel)
+            val src = sourceLabel(m.source)
+            if (src.isNotBlank()) append(" · ").append(src)
+        }
+        Text(
+            header,
+            style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+            color = WcaiAccent,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(m.text, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium)
+        Spacer(Modifier.height(4.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
-                kindLabel(m.kind) + if (ownerLabel.isNotBlank()) " · $ownerLabel" else "",
+                "重要度 " + m.importance + "/10 · " + android.text.format.DateFormat.format("MM-dd", m.createdAt),
                 style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
-                color = WcaiAccent,
+                color = WcaiMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Spacer(Modifier.width(8.dp))
-            Text("重要度 " + m.importance + "/10 · " + android.text.format.DateFormat.format("MM-dd", m.createdAt), style = androidx.compose.material3.MaterialTheme.typography.labelSmall, color = WcaiMuted)
-        }
-        Spacer(Modifier.height(4.dp))
-        Text(m.text, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(onClick = onDelete) { Text("删除", color = WcaiRed) }
         }
     }
@@ -297,7 +311,11 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
                 talker = talker,
                 isGroup = isGroup,
                 savedBio = d.userBio,
+                savedVisibility = d.userBioVisibility,
+                savedAllowedGroups = d.userBioAllowedGroups,
+                availableGroups = d.availableGroups,
                 onSave = { vm.saveContactBio(talker, it) },
+                onSaveVisibility = { vis, groups -> vm.saveContactBioVisibility(talker, vis, groups) },
             )
         }
         item {
@@ -332,7 +350,7 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "关闭后：AI 不再把此人的信息写入记忆（含自动巩固），也不会更新关系摘要；已存的记忆保留，聊天照常回复。",
+                    "禁止后：AI 不再把此会话信息写入记忆（含自动巩固、memory_save、note_add、persona_note），也不会更新关系摘要；已存的记忆保留，聊天照常回复。",
                     style = androidx.compose.material3.MaterialTheme.typography.bodySmall,
                     color = WcaiMuted,
                 )
@@ -372,7 +390,9 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
                     Text("暂无", style = androidx.compose.material3.MaterialTheme.typography.bodySmall, color = WcaiMuted)
                 }
                 d.memories.take(30).forEach { m ->
-                    Text("· [" + kindLabel(m.kind) + "] " + m.text, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 2.dp), color = WcaiMuted)
+                    val src = sourceLabel(m.source)
+                    val prefix = if (src.isNotBlank()) "· [" + kindLabel(m.kind) + " · $src] " else "· [" + kindLabel(m.kind) + "] "
+                    Text(prefix + m.text, style = androidx.compose.material3.MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 2.dp), color = WcaiMuted)
                 }
             }
         }
@@ -412,7 +432,11 @@ private fun ContactBioCard(
     talker: String,
     isGroup: Boolean,
     savedBio: String,
+    savedVisibility: String,
+    savedAllowedGroups: Set<String>,
+    availableGroups: List<Pair<String, String>>,
     onSave: (String) -> Unit,
+    onSaveVisibility: (String, Set<String>) -> Unit,
 ) {
     var editing by rememberSaveable(talker) { mutableStateOf(false) }
     var draft by rememberSaveable(talker) { mutableStateOf(savedBio) }
@@ -441,10 +465,56 @@ private fun ContactBioCard(
                 Spacer(Modifier.height(6.dp))
                 Text(
                     if (isGroup) "由你手动维护，不会被 AI 自动改写；仅在本群生效，清空本群数据时保留。"
-                    else "由你手动维护，不会被 AI 自动改写；跨私聊和群聊生效，清空此联系人数据时保留。",
+                    else "由你手动维护，不会被 AI 自动改写；清空此联系人数据时保留。",
                     style = MaterialTheme.typography.bodySmall,
                     color = WcaiMuted,
                 )
+                if (!isGroup) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("群聊可见范围", style = MaterialTheme.typography.labelSmall, color = WcaiMuted)
+                    Spacer(Modifier.height(4.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            ContactBio.VIS_PRIVATE to "仅私聊",
+                            ContactBio.VIS_SELECTED_GROUPS to "指定群聊",
+                            ContactBio.VIS_ALL_GROUPS to "所有群公开",
+                        ).forEach { (vis, label) ->
+                            OptionButton(
+                                label,
+                                selected = savedVisibility == vis,
+                                onClick = { onSaveVisibility(vis, savedAllowedGroups) },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    if (savedVisibility == ContactBio.VIS_SELECTED_GROUPS) {
+                        Spacer(Modifier.height(6.dp))
+                        if (availableGroups.isEmpty()) {
+                            Text("暂无已记录的群聊。进入群聊触发一次对话后即可在这里勾选授权群。", style = MaterialTheme.typography.bodySmall, color = WcaiMuted)
+                        } else {
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                availableGroups.forEach { (groupId, groupTitle) ->
+                                    val selected = groupId in savedAllowedGroups
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            val next = if (selected) savedAllowedGroups - groupId else savedAllowedGroups + groupId
+                                            onSaveVisibility(ContactBio.VIS_SELECTED_GROUPS, next)
+                                        },
+                                        label = { Text(groupTitle.ifBlank { groupId }, style = MaterialTheme.typography.labelSmall) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = WcaiAccent,
+                                            selectedLabelColor = WcaiOnAccent,
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = { confirmClearBio = true }) { Text("清空简介", color = WcaiRed) }
                 }
@@ -487,7 +557,7 @@ private fun ContactBioCard(
             Spacer(Modifier.height(6.dp))
             Text(
                 if (isGroup) "与 AI 的群摘要并行存在，AI 不会改写它。留空保存即可清空。"
-                else "与 AI 对 TA 的印象并行存在，AI 不会改写它。群聊中也会作为你的背景认知参考，并注意公开场合分寸。",
+                else "与 AI 对 TA 的印象并行存在，AI 不会改写它。默认仅私聊可见，可在保存后按需授权特定群聊。",
                 style = MaterialTheme.typography.bodySmall,
                 color = WcaiMuted,
             )
@@ -506,6 +576,14 @@ private fun ContactBioCard(
 }
 
 private fun pct(v: Double): String = Math.round(v * 100).toString() + "%"
+
+private fun sourceLabel(source: String): String = when (source) {
+    "extract" -> "自动提取"
+    "agent" -> "AI 写入"
+    "note" -> "个人笔记"
+    "persona_note" -> "会话觉察"
+    else -> ""
+}
 
 private fun kindLabel(kind: String): String = when (kind) {
     "fact" -> "事实"

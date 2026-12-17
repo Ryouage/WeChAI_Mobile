@@ -67,8 +67,14 @@ class SettingsRepository internal constructor(private val prefs: SharedPreferenc
         return token
     }
 
-    private fun ensureToken(s: AppSettings): AppSettings =
-        if (s.bridge.token.isBlank()) s.copy(bridge = s.bridge.copy(token = randomToken())) else s
+    private fun ensureToken(s: AppSettings): AppSettings {
+        val token = if (s.bridge.token.isBlank()) randomToken() else s.bridge.token
+        return if (s.bridge.token != token || !s.bridge.authEnabled) {
+            s.copy(bridge = s.bridge.copy(token = token, authEnabled = true))
+        } else {
+            s
+        }
+    }
 
     private fun randomToken(): String {
         val bytes = ByteArray(16)

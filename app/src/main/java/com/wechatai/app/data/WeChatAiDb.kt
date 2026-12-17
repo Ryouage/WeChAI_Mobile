@@ -40,11 +40,18 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         // v1 → v2 仅用 ALTER TABLE ADD COLUMN 增加 messages 媒体列，旧数据的 msg_type 默认为 'text'，media_* 为 NULL。
         // v2 → v3 仅用 CREATE TABLE 新增 contacts 表。两步均不重建表、不丢旧数据，SQL 清单在 DbMigrations 中。
-        // 降级到 v3 后再升级时，v4 的列可能仍然存在。
-        val columns = db.rawQuery("SELECT * FROM attitudes LIMIT 0", null).use { it.columnNames.toSet() }
-        for (sql in DbMigrations.sqlFor(oldVersion, newVersion, columns)) {
+        // 降级后再升级时，messages / attitudes 的新增列可能仍然存在，均需先探测再补齐。
+        val attitudeCols = tableColumns(db, "attitudes")
+        val messageCols = tableColumns(db, "messages")
+        for (sql in DbMigrations.sqlFor(oldVersion, newVersion, attitudeCols, messageCols)) {
             db.execSQL(sql)
         }
+    }
+
+    private fun tableColumns(db: SQLiteDatabase, table: String): Set<String> = try {
+        db.rawQuery("SELECT * FROM $table LIMIT 0", null).use { it.columnNames.toSet() }
+    } catch (_: Exception) {
+        emptySet()
     }
 
     override fun onDowngrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -99,6 +106,23 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
         out.reverse()
         return out
     }
+
+    override fun messagesAfterId(talker: String, afterId: Long, limit: Int): List<StoredMessage> {
+        val out = ArrayList<StoredMessage>()
+        readableDatabase.rawQuery(
+            "SELECT _id,msg_id,talker,sender,sender_name,is_self,text,${DbSchema.MESSAGE_TIME},event_id,msg_type,media_path,media_md5 FROM messages WHERE talker=? AND _id>? ORDER BY _id ASC LIMIT ?",
+            arrayOf(talker, afterId.toString(), limit.coerceAtLeast(1).toString())
+        ).use { c ->
+            while (c.moveToNext()) out.add(readMessage(c))
+        }
+        return out
+    }
+
+    override fun countMessagesAfterId(talker: String, afterId: Long): Int =
+        readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM messages WHERE talker=? AND _id>?",
+            arrayOf(talker, afterId.toString())
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
 
     /** C4.2（DB v2）：带本地媒体的历史消息（msg_type=image|emoji 且 media_path 非空），供 C4.4 历史媒体重识别 */
     override fun messagesWithMedia(talker: String?, limit: Int): List<StoredMessage> {
@@ -515,6 +539,26 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
 
     override fun listContactsWithOwner(): List<DirectoryContact> = readContacts(includeOwner = true)
 
+    override fun listContactsForOwner(ownerWxid: String): List<DirectoryContact> {
+        if (ownerWxid.isBlank()) return emptyList()
+        return readableDatabase.rawQuery(
+            "SELECT wxid, nickname, remark, owner_wxid FROM contacts WHERE owner_wxid=? ORDER BY wxid",
+            arrayOf(ownerWxid),
+        ).use { c ->
+            buildList { while (c.moveToNext()) add(DirectoryContact(c.getString(0), c.getString(1), c.getString(2), c.getString(3))) }
+        }
+    }
+
+    override fun findContact(ownerWxid: String, wxid: String): DirectoryContact? {
+        if (ownerWxid.isBlank() || wxid.isBlank()) return null
+        return readableDatabase.rawQuery(
+            "SELECT wxid, nickname, remark, owner_wxid FROM contacts WHERE wxid=? AND owner_wxid=? LIMIT 1",
+            arrayOf(wxid, ownerWxid),
+        ).use { c ->
+            if (c.moveToFirst()) DirectoryContact(c.getString(0), c.getString(1), c.getString(2), c.getString(3)) else null
+        }
+    }
+
     fun readContacts(includeOwner: Boolean): List<DirectoryContact> =
         readableDatabase.rawQuery("SELECT wxid, nickname, remark, owner_wxid FROM contacts ORDER BY wxid", null).use { c ->
             buildList { while (c.moveToNext()) add(DirectoryContact(c.getString(0), c.getString(1), c.getString(2), if (includeOwner) c.getString(3) else "")) }
@@ -634,6 +678,16 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
         )
     }
 
+    override fun hasExistingUserData(): Boolean {
+        val db = readableDatabase
+        return db.rawQuery(
+            "SELECT EXISTS(SELECT 1 FROM messages) OR EXISTS(SELECT 1 FROM memories) OR " +
+                "EXISTS(SELECT 1 FROM summaries) OR EXISTS(SELECT 1 FROM attitudes) OR " +
+                "EXISTS(SELECT 1 FROM contacts) OR EXISTS(SELECT 1 FROM kv WHERE key GLOB ?)",
+            arrayOf(KvRetention.MEDIA_LAST_PREFIX + "*"),
+        ).use { c -> c.moveToFirst() && c.getInt(0) == 1 }
+    }
+
     override fun clearContactData(contactId: String): Unit = inTransaction { db ->
         db.delete("messages", "talker=?", arrayOf(contactId))
         db.delete("memories", "contact_id=?", arrayOf(contactId))
@@ -650,6 +704,10 @@ class WeChatAiDb(context: Context) : SQLiteOpenHelper(context, DB_NAME, null, DB
                 arrayOf(prefix + "?*", (prefix.length + 1).toString()),
             )
         }
+        val genKey = KvRetention.MEMBER_CLEAR_GEN_PREFIX + contactId
+        val nextGen = (meta(genKey)?.toLongOrNull() ?: 0L) + 1L
+        setMeta(genKey, nextGen.toString())
+        setMeta(KvRetention.MEMBER_CLEARED_AT_PREFIX + contactId, System.currentTimeMillis().toString())
         Unit
     }
 

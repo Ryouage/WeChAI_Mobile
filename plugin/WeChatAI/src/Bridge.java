@@ -91,16 +91,39 @@ boolean wcaiEnsureAppAwake() {
     return false;
 }
 
+void wcaiSafeToast(String text) {
+    try {
+        boolean isMain = false;
+        try {
+            android.os.Looper mainLooper = android.os.Looper.getMainLooper();
+            isMain = mainLooper != null && mainLooper.getThread() == Thread.currentThread();
+        } catch (Throwable ignored) {}
+        if (isMain) {
+            toast(text);
+        } else {
+            log("WeChatAI 提示: " + text);
+        }
+    } catch (Throwable t) {
+        try { log("WeChatAI 提示: " + text); } catch (Throwable ignored) {}
+    }
+}
+
 boolean wcaiTestConnection() {
+    return wcaiTestConnection(true);
+}
+
+boolean wcaiTestConnection(boolean allowToast) {
     JSONObject ping = wcaiPingApp();
     if (ping == null) {
-        toast("连接失败: " + (wcaiHttpLastError == null ? "无响应" : wcaiHttpLastError));
-        log("WeChatAI 连接失败: " + wcaiHttpLastError);
+        String msg = "连接失败: " + (wcaiHttpLastError == null ? "无响应" : wcaiHttpLastError);
+        if (allowToast) wcaiSafeToast(msg);
+        log("WeChatAI " + msg);
         return false;
     }
     String engine = ping.optString("engine", "?");
     String version = ping.optString("version", "?");
-    toast("连接成功 · WeChatAI " + version + " · 引擎 " + engine);
+    String msg = "连接成功 · WeChatAI " + version + " · 引擎 " + engine;
+    if (allowToast) wcaiSafeToast(msg);
     log("WeChatAI 连接成功, engine=" + engine);
     return true;
 }
@@ -189,7 +212,43 @@ void wcaiSendHeartbeat() {
 }
 
 String wcaiSafeLoginWxid() {
-    try { return getLoginWxid(); } catch (Throwable t) { return ""; }
+    try {
+        String v = getLoginWxid();
+        return v == null ? "" : v.trim();
+    } catch (Throwable t) {
+        return "";
+    }
+}
+
+final Object wcaiLoginLock = new Object();
+
+long wcaiCurrentLoginGen(String login) {
+    synchronized (wcaiLoginLock) {
+        String clean = login == null ? "" : login.trim();
+        if (!clean.equals(wcaiTrackedLogin)) {
+            wcaiTrackedLogin = clean;
+            long next = wcaiLoginGen.incrementAndGet();
+            wcaiGroupNameCache.clear();
+            wcaiGroupCountCache.clear();
+            if (wcaiSeenMsgs != null) wcaiSeenMsgs.clear();
+            wcaiContactsSyncedOwner = "";
+            wcaiContactsAttemptOwner = "";
+            wcaiResetContactsBackoff();
+            return next;
+        }
+        if (wcaiLoginGen.get() <= 0L && clean.length() > 0) {
+            return wcaiLoginGen.incrementAndGet();
+        }
+        return wcaiLoginGen.get();
+    }
+}
+
+boolean wcaiIsSameLoginSession(String expectedOwner, long expectedGen) {
+    if (expectedOwner == null || expectedOwner.length() == 0 || expectedGen <= 0L) return false;
+    String current = wcaiSafeLoginWxid();
+    if (!expectedOwner.equals(current)) return false;
+    long gen = wcaiCurrentLoginGen(current);
+    return gen == expectedGen;
 }
 
 void wcaiResetContactsBackoff() {
@@ -213,9 +272,10 @@ void wcaiContactsFailed(long now, String failure) {
 
 // 沿用 worker 空闲检查，不唤醒 App，不启动新线程。
 void wcaiPollManualContacts() {
-    if (wcaiWorkerStop || !"127.0.0.1".equals(wcaiBridgeHost)) return;
+    if (wcaiWorkerStop || !wcaiIsValidLoopbackHost(wcaiBridgeHost)) return;
     String login = wcaiSafeLoginWxid();
     if (login == null || login.trim().length() == 0) return;
+    long gen = wcaiCurrentLoginGen(login);
     JSONObject poll = new JSONObject();
     poll.put("login_wxid", login);
     poll.put("enabled", wcaiContactsSyncEnabled && wcaiRepliesEnabled());
@@ -225,15 +285,13 @@ void wcaiPollManualContacts() {
     String id = reply.optString("manual_id", "");
     Object generation = reply.opt("contacts_generation");
     if (!reply.optBoolean("ok", false) || id.length() == 0 || !(generation instanceof Integer || generation instanceof Long)) return;
-    try {
-        if (!login.equals(wcaiSafeLoginWxid())) return;
-        wcaiUploadContacts(System.currentTimeMillis(), generation, id, login);
-    } finally {
-        // 最后一批提交已完成时 App 会忽略同一请求的失败通知。
-        if (!id.equals(wcaiCompletedManualId)) {
-            poll.put("failed_id", id);
-            wcaiHttpRequest("POST", "/v1/contacts/request", poll.toString(), 1000);
-        }
+    boolean ok = false;
+    if (wcaiIsSameLoginSession(login, gen)) {
+        ok = wcaiUploadContacts(System.currentTimeMillis(), generation, id, login);
+    }
+    if (!ok && !id.equals(wcaiCompletedManualId)) {
+        poll.put("failed_id", id);
+        wcaiHttpRequest("POST", "/v1/contacts/request", poll.toString(), 1000);
     }
 }
 
@@ -243,120 +301,125 @@ void wcaiSyncContactsAt(long now, Object initialGeneration) {
     wcaiUploadContacts(now, initialGeneration, "", "");
 }
 
-void wcaiUploadContacts(long now, Object initialGeneration, String manualId, String expectedOwner) {
+boolean wcaiUploadContacts(long now, Object initialGeneration, String manualId, String expectedOwner) {
     boolean manual = manualId.length() > 0;
-    if (!wcaiContactsSyncEnabled || !wcaiRepliesEnabled() || !"127.0.0.1".equals(wcaiBridgeHost)) return;
+    if (!wcaiContactsSyncEnabled || !wcaiRepliesEnabled() || !wcaiIsValidLoopbackHost(wcaiBridgeHost)) return false;
     String owner = wcaiSafeLoginWxid();
-    if (owner == null || owner.trim().length() == 0) return;
-    if (manual && !owner.equals(expectedOwner)) return;
+    if (owner == null || owner.trim().length() == 0) return false;
+    if (manual && !owner.equals(expectedOwner)) return false;
+    long sessionGen = wcaiCurrentLoginGen(owner);
     if (!owner.equals(wcaiContactsAttemptOwner)) {
         wcaiResetContactsBackoff();
         wcaiContactsAttemptOwner = owner;
         wcaiContactsSyncedOwner = "";
     }
-    if (!manual && now < wcaiContactsBackoffUntil) return;
+    if (!manual && now < wcaiContactsBackoffUntil) return false;
     if (!manual && owner.equals(wcaiContactsSyncedOwner) && now >= wcaiContactsSyncedAt
-        && now - wcaiContactsSyncedAt < 86400000L) return;
+        && now - wcaiContactsSyncedAt < 86400000L) return true;
 
     long start = System.nanoTime();
     ArrayList contacts = new ArrayList();
     int batches = 0;
     int succeeded = 0;
     String failure = "";
+    boolean completed = false;
     try {
         List friends = getFriendList();
         if (friends == null) {
             failure = "friend_list_unavailable";
-            return;
-        }
-        for (int i = 0; i < friends.size(); i++) {
-            try {
-                Object friend = friends.get(i);
-                String wxid = friend.getWxid();
-                if (wxid == null || !wcaiIsDirectoryFriend(wxid.trim(), owner)) continue;
-                wxid = wxid.trim();
-                String nickname = friend.getNickname();
-                String remark = friend.getRemark();
-                if (nickname == null || nickname.trim().length() == 0) nickname = "";
-                if (remark == null || remark.trim().length() == 0) remark = "";
-                if (nickname.length() == 0 && remark.length() == 0) {
-                    String fallback = wcaiDisplayName(wxid, null);
-                    if (fallback != null && fallback.trim().length() > 0 && !wxid.equals(fallback)) nickname = fallback;
+        } else {
+            for (int i = 0; i < friends.size(); i++) {
+                try {
+                    Object friend = friends.get(i);
+                    String wxid = friend.getWxid();
+                    if (wxid == null || !wcaiIsDirectoryFriend(wxid.trim(), owner)) continue;
+                    wxid = wxid.trim();
+                    String nickname = friend.getNickname();
+                    String remark = friend.getRemark();
+                    if (nickname == null || nickname.trim().length() == 0) nickname = "";
+                    if (remark == null || remark.trim().length() == 0) remark = "";
+                    if (nickname.length() == 0 && remark.length() == 0) {
+                        String fallback = wcaiDisplayName(wxid, null);
+                        if (fallback != null && fallback.trim().length() > 0 && !wxid.equals(fallback)) nickname = fallback;
+                    }
+                    JSONObject contact = new JSONObject();
+                    contact.put("wxid", wcaiClipContactField(wxid, 128));
+                    contact.put("nickname", wcaiClipContactField(nickname, 256));
+                    contact.put("remark", wcaiClipContactField(remark, 256));
+                    contacts.add(contact);
+                } catch (Throwable t) {
+                    // 单项读取失败时继续处理其余好友。
                 }
-                JSONObject contact = new JSONObject();
-                contact.put("wxid", wcaiClipContactField(wxid, 128));
-                contact.put("nickname", wcaiClipContactField(nickname, 256));
-                contact.put("remark", wcaiClipContactField(remark, 256));
-                contacts.add(contact);
-            } catch (Throwable t) {
-                // 单项读取失败时继续处理其余好友。
             }
-        }
 
-        int total = contacts.size();
-        batches = Math.max(1, (total + 199) / 200);
-        Object generation = initialGeneration;
-        for (int batch = 0; batch < batches; batch++) {
-            int offset = batch * 200;
-            JSONArray rows = new JSONArray();
-            for (int i = offset; i < Math.min(offset + 200, total); i++) rows.put(contacts.get(i));
-            JSONObject body = new JSONObject();
-            body.put("protocol", 1);
-            body.put("login_wxid", wcaiClipContactField(owner, 128));
-            body.put("plugin_version", pluginVersion);
-            body.put("complete", true);
-            body.put("offset", offset);
-            body.put("total", total);
-            body.put("contacts", rows);
-            if (manual) body.put("manual_id", manualId);
-            if (generation != null) body.put("sync_generation", generation);
-            if (!owner.equals(wcaiSafeLoginWxid())) {
-                failure = "account_changed";
-                return;
-            }
-            if (!wcaiContactsSyncEnabled || !wcaiRepliesEnabled() || wcaiWorkerStop) {
-                failure = "disabled";
-                return;
-            }
-            String response = wcaiHttpPost("/v1/contacts", body.toString(), 8000);
-            if (!owner.equals(wcaiSafeLoginWxid())) {
-                failure = "account_changed";
-                return;
-            }
-            if (wcaiHttpLastError.length() > 0) {
-                failure = "HTTP 409".equals(wcaiHttpLastError) ? "stale_generation" : wcaiHttpLastError;
-                return;
-            }
-            JSONObject reply = response == null ? null : new JSONObject(response);
-            if (reply == null || !reply.optBoolean("ok", false)) {
-                failure = "bad_response";
-                return;
-            }
-            if (offset == 0) {
-                Object value = reply.opt("generation");
-                if (value instanceof Integer || value instanceof Long) generation = value;
-                else if (initialGeneration != null) {
-                    failure = "bad_response";
-                    return;
+            int total = contacts.size();
+            batches = Math.max(1, (total + 199) / 200);
+            Object generation = initialGeneration;
+            for (int batch = 0; batch < batches; batch++) {
+                int offset = batch * 200;
+                JSONArray rows = new JSONArray();
+                for (int i = offset; i < Math.min(offset + 200, total); i++) rows.put(contacts.get(i));
+                JSONObject body = new JSONObject();
+                body.put("protocol", 1);
+                body.put("login_wxid", wcaiClipContactField(owner, 128));
+                body.put("plugin_version", pluginVersion);
+                body.put("complete", true);
+                body.put("offset", offset);
+                body.put("total", total);
+                body.put("contacts", rows);
+                if (manual) body.put("manual_id", manualId);
+                if (generation != null) body.put("sync_generation", generation);
+                if (!wcaiIsSameLoginSession(owner, sessionGen)) {
+                    failure = "account_changed";
+                    break;
                 }
+                if (!wcaiContactsSyncEnabled || !wcaiRepliesEnabled() || wcaiWorkerStop) {
+                    failure = "disabled";
+                    break;
+                }
+                String response = wcaiHttpPost("/v1/contacts", body.toString(), 8000);
+                if (!wcaiIsSameLoginSession(owner, sessionGen)) {
+                    failure = "account_changed";
+                    break;
+                }
+                if (wcaiHttpLastError.length() > 0) {
+                    failure = "HTTP 409".equals(wcaiHttpLastError) ? "stale_generation" : wcaiHttpLastError;
+                    break;
+                }
+                JSONObject reply = response == null ? null : new JSONObject(response);
+                if (reply == null || !reply.optBoolean("ok", false)) {
+                    failure = "bad_response";
+                    break;
+                }
+                if (offset == 0) {
+                    Object value = reply.opt("generation");
+                    if (value instanceof Integer || value instanceof Long) generation = value;
+                    else if (initialGeneration != null) {
+                        failure = "bad_response";
+                        break;
+                    }
+                }
+                succeeded++;
             }
-            succeeded++;
+            if (failure.length() == 0 && succeeded == batches) {
+                if (manual) wcaiCompletedManualId = manualId;
+                putLong("wcai_contacts_synced_at", now);
+                wcaiContactsSyncedAt = now;
+                wcaiContactsSyncedOwner = owner;
+                wcaiResetContactsBackoff();
+                completed = true;
+            }
         }
-        if (manual) wcaiCompletedManualId = manualId;
-        putLong("wcai_contacts_synced_at", now);
-        wcaiContactsSyncedAt = now;
-        wcaiContactsSyncedOwner = owner;
-        wcaiResetContactsBackoff();
     } catch (Throwable t) {
         failure = t.getClass().getSimpleName();
-    } finally {
-        if (failure.length() > 0) {
-            wcaiContactsFailed(now, failure);
-            log("WARN 联系人同步失败: " + failure);
-        }
-        log("联系人同步: n=" + contacts.size() + " batches=" + batches + " ok=" + succeeded
-            + " cost=" + ((System.nanoTime() - start) / 1000000L));
     }
+    if (failure.length() > 0) {
+        wcaiContactsFailed(now, failure);
+        log("WARN 联系人同步失败: " + failure);
+    }
+    log("联系人同步: n=" + contacts.size() + " batches=" + batches + " ok=" + succeeded
+        + " cost=" + ((System.nanoTime() - start) / 1000000L));
+    return completed;
 }
 
 boolean wcaiIsDirectoryFriend(String wxid, String owner) {
@@ -371,8 +434,51 @@ String wcaiClipContactField(String value, int limit) {
     return value.substring(0, end);
 }
 
+String wcaiShortGroupAlias(String roomId, String wxid) {
+    try {
+        java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+        byte[] d = md.digest((String.valueOf(roomId) + "\u0000" + String.valueOf(wxid)).getBytes("UTF-8"));
+        StringBuilder sb = new StringBuilder("成员");
+        for (int i = 0; i < 3; i++) {
+            sb.append(Integer.toString((d[i] & 0xff) + 0x100, 16).substring(1));
+        }
+        return sb.toString();
+    } catch (Throwable t) {
+        return "成员";
+    }
+}
+
+/** #02：群聊严格仅取公开群名片，禁止回退好友备注、私聊昵称或原始 wxid。 */
+String wcaiGroupMemberDisplayName(String wxid, String roomId) {
+    if (wxid == null || wxid.length() == 0) return "";
+    String display = "";
+    try {
+        String n = getFriendDisplayName(wxid, roomId);
+        if (n != null) display = n.trim();
+    } catch (Throwable t) {
+        display = "";
+    }
+    if (display.length() == 0 || display.equals(wxid)) {
+        return wcaiShortGroupAlias(roomId, wxid);
+    }
+    // 防御宿主 getFriendDisplayName 在无群名片时偷偷回退到私人备注
+    try {
+        String remark = getFriendRemarkName(wxid);
+        String nick = getFriendNickName(wxid);
+        String r = remark == null ? "" : remark.trim();
+        String nk = nick == null ? "" : nick.trim();
+        if (r.length() > 0 && display.equals(r) && !r.equals(nk)) {
+            return wcaiShortGroupAlias(roomId, wxid);
+        }
+    } catch (Throwable t) {}
+    return display;
+}
+
 String wcaiDisplayName(String wxid, String talker) {
     if (wxid == null || wxid.length() == 0) return "";
+    if (talker != null && talker.endsWith("@chatroom")) {
+        return wcaiGroupMemberDisplayName(wxid, talker);
+    }
     try {
         String n = getFriendDisplayName(wxid, talker);
         if (n != null && n.length() > 0) return n;
@@ -388,7 +494,7 @@ String wcaiDisplayName(String wxid, String talker) {
     return wxid;
 }
 
-String wcaiGroupName(String talker) {
+String wcaiGroupName(String talker, String owner) {
     if (talker == null) return "";
     long now = System.currentTimeMillis();
     if (now - wcaiGroupCacheAt > 600000L) {
@@ -396,7 +502,8 @@ String wcaiGroupName(String talker) {
         wcaiGroupCountCache.clear();
         wcaiGroupCacheAt = now;
     }
-    Object cached = wcaiGroupNameCache.get(talker);
+    String cacheKey = (owner == null ? "" : owner) + ":" + talker;
+    Object cached = wcaiGroupNameCache.get(cacheKey);
     if (cached != null) return String.valueOf(cached);
     String name = "";
     try {
@@ -408,33 +515,33 @@ String wcaiGroupName(String talker) {
                 try { id = g.getRoomId(); } catch (Throwable t) {}
                 if (id != null && id.equals(talker)) {
                     try { name = g.getName(); } catch (Throwable t) {}
-                    if (name == null || name.length() == 0) {
-                        try { name = g.getRemark(); } catch (Throwable t) {}
-                    }
                     break;
                 }
             }
         }
     } catch (Throwable t) {}
     if (name == null) name = "";
-    wcaiGroupNameCache.put(talker, name);
+    wcaiGroupNameCache.put(cacheKey, name);
     return name;
 }
 
-int wcaiGroupCount(String talker) {
+int wcaiGroupCount(String talker, String owner) {
     if (talker == null) return 0;
-    Object cached = wcaiGroupCountCache.get(talker);
+    String cacheKey = (owner == null ? "" : owner) + ":" + talker;
+    Object cached = wcaiGroupCountCache.get(cacheKey);
     if (cached != null) return Integer.parseInt(String.valueOf(cached));
     int count = 0;
     try { count = getGroupMemberCount(talker); } catch (Throwable t) {}
-    wcaiGroupCountCache.put(talker, String.valueOf(count));
+    wcaiGroupCountCache.put(cacheKey, String.valueOf(count));
     return count;
 }
 
-JSONArray wcaiHistoryArray(String talker, long currentMsgId) {
+JSONArray wcaiHistoryArray(String talker, long currentMsgId, boolean isGroup, String expectedOwner, long expectedGen) {
     JSONArray arr = new JSONArray();
     try {
+        if (!wcaiIsSameLoginSession(expectedOwner, expectedGen)) return arr;
         List list = queryHistoryMsg(talker, 0L, true, 24);
+        if (!wcaiIsSameLoginSession(expectedOwner, expectedGen)) return arr;
         if (list == null || list.size() == 0) return arr;
         int start = Math.max(0, list.size() - 20);
         for (int i = start; i < list.size(); i++) {
@@ -474,7 +581,7 @@ JSONArray wcaiHistoryArray(String talker, long currentMsgId) {
             try { self = h.isSend(); } catch (Throwable t) {}
             String hSender = "";
             try { hSender = h.getSendTalker(); } catch (Throwable t) {}
-            String hName = self ? "我" : wcaiDisplayName(hSender, talker);
+            String hName = self ? "我" : (isGroup ? wcaiGroupMemberDisplayName(hSender, talker) : wcaiDisplayName(hSender, talker));
             long ctime = 0L;
             try { ctime = h.getCreateTime(); } catch (Throwable t) {}
             JSONObject item = new JSONObject();
@@ -511,13 +618,15 @@ String wcaiEventId(long msgId, long createTime) {
     return "evt-" + msgId + "-" + createTime;
 }
 
-String wcaiBuildEvent(String requestId, String talker, String sender, String senderName, String content,
+String wcaiBuildEvent(String requestId, String expectedOwner, long expectedGen,
+                      String talker, String sender, String senderName, String content,
                       boolean isGroup, boolean isAtMe, long msgId, long createTime,
                       String msgType, String mediaPath,
                       String imageMd5, String imageUrl, String imageKey,
                       String imageB64, String imageMime,
                       String voiceB64, long voiceMs) {
     try {
+        if (!wcaiIsSameLoginSession(expectedOwner, expectedGen)) return null;
         JSONObject root = new JSONObject();
         root.put("protocol", 1);
         root.put("event_id", wcaiEventId(msgId, createTime));
@@ -526,14 +635,15 @@ String wcaiBuildEvent(String requestId, String talker, String sender, String sen
         JSONObject host = new JSONObject();
         host.put("ver_name", String.valueOf(hostVerName));
         try { host.put("ver_code", String.valueOf(hostVerCode)); } catch (Throwable t) { host.put("ver_code", ""); }
-        host.put("login_wxid", wcaiSafeLoginWxid());
+        host.put("login_wxid", expectedOwner);
+        host.put("login_generation", expectedGen);
         try { host.put("device", android.os.Build.MODEL); } catch (Throwable t) {}
         root.put("host", host);
         JSONObject message = new JSONObject();
         message.put("msg_id", msgId);
         message.put("talker", talker == null ? "" : talker);
         message.put("sender", sender == null ? "" : sender);
-        message.put("sender_name", senderName == null ? "" : senderName);
+        message.put("sender_name", isGroup ? wcaiGroupMemberDisplayName(sender, talker) : (senderName == null ? "" : senderName));
         message.put("is_group", isGroup);
         message.put("is_at_me", isAtMe);
         message.put("text", content == null ? "" : content);
@@ -551,13 +661,15 @@ String wcaiBuildEvent(String requestId, String talker, String sender, String sen
         if (voiceMs > 0) message.put("voice_ms", voiceMs);
         message.put("create_time", createTime);
         root.put("message", message);
-        root.put("history", wcaiHistoryArray(talker, msgId));
+        root.put("history", wcaiHistoryArray(talker, msgId, isGroup, expectedOwner, expectedGen));
+        if (!wcaiIsSameLoginSession(expectedOwner, expectedGen)) return null;
         JSONObject extra = new JSONObject();
         if (isGroup) {
-            extra.put("group_name", wcaiGroupName(talker));
-            extra.put("member_count", wcaiGroupCount(talker));
+            extra.put("group_name", wcaiGroupName(talker, expectedOwner));
+            extra.put("member_count", wcaiGroupCount(talker, expectedOwner));
         }
         root.put("extra", extra);
+        if (!wcaiIsSameLoginSession(expectedOwner, expectedGen)) return null;
         return wcaiBoundEvent(root, message);
     } catch (Throwable t) {
         log("WeChatAI 组装事件失败: " + t.getClass().getSimpleName());
@@ -604,19 +716,21 @@ void wcaiReleaseReplyWakeLock(android.os.PowerManager.WakeLock wl) {
     try { if (wl != null && wl.isHeld()) wl.release(); } catch (Throwable t) {}
 }
 
-boolean wcaiCanSendReply(String talker, long replyState) {
+boolean wcaiCanSendReply(String talker, long replyState, String expectedOwner, long expectedGen) {
     return Thread.currentThread() == wcaiWorkerThread && !wcaiWorkerStop
         && !wcaiIsMuted(talker) && !wcaiIsQuietNow()
-        && (replyState & 1L) == 0L && wcaiReplyState.get() == replyState;
+        && (replyState & 1L) == 0L && wcaiReplyState.get() == replyState
+        && wcaiIsSameLoginSession(expectedOwner, expectedGen);
 }
 
-void wcaiDispatchToApp(String requestId, String talker, String sender, String senderName, String content,
+void wcaiDispatchToApp(String requestId, String expectedOwner, long expectedGen,
+                       String talker, String sender, String senderName, String content,
                        boolean isGroup, boolean isAtMe, long msgId, long createTime,
                        String msgType, String mediaPath,
                        String imageMd5, String imageUrl, String imageKey,
                        String imageB64, String imageMime,
                        String voiceB64, long voiceMs, long replyState) {
-    if (!wcaiCanSendReply(talker, replyState)) return;
+    if (!wcaiCanSendReply(talker, replyState, expectedOwner, expectedGen)) return;
     // 等 App 回复期间持有 PARTIAL_WAKE_LOCK，避免 ROM 在等待窗口把微信进程冻结导致回复延迟
     android.os.PowerManager.WakeLock wcaiReplyLock = wcaiAcquireReplyWakeLock();
     long dispatchStart = System.nanoTime();
@@ -627,10 +741,11 @@ void wcaiDispatchToApp(String requestId, String talker, String sender, String se
             wcaiNotifyErrorThrottled("WeChatAI App 未运行或被系统冻结，暂时无法回复");
             return;
         }
+        if (!wcaiCanSendReply(talker, replyState, expectedOwner, expectedGen)) return;
         long buildStart = System.nanoTime();
-        String eventJson = wcaiBuildEvent(requestId, talker, sender, senderName, content, isGroup, isAtMe, msgId, createTime, msgType, mediaPath, imageMd5, imageUrl, imageKey, imageB64, imageMime, voiceB64, voiceMs);
+        String eventJson = wcaiBuildEvent(requestId, expectedOwner, expectedGen, talker, sender, senderName, content, isGroup, isAtMe, msgId, createTime, msgType, mediaPath, imageMd5, imageUrl, imageKey, imageB64, imageMime, voiceB64, voiceMs);
         wcaiLogReplyTiming(requestId, "plugin_build_event", buildStart, eventJson == null ? "build_failed" : "");
-        if (eventJson == null || !wcaiCanSendReply(talker, replyState)) return;
+        if (eventJson == null || !wcaiCanSendReply(talker, replyState, expectedOwner, expectedGen)) return;
         long bridgeStart = System.nanoTime();
         String resp = wcaiHttpPost("/v1/event", eventJson, 180000);
         wcaiLogReplyTiming(requestId, "plugin_bridge_http", bridgeStart, resp == null ? wcaiHttpLastError : "");
@@ -640,8 +755,8 @@ void wcaiDispatchToApp(String requestId, String talker, String sender, String se
         }
         wcaiLastBridgeOkAt = System.currentTimeMillis();
         wcaiTrace("event resp len=" + resp.length());
-        if (!wcaiCanSendReply(talker, replyState)) return;
-        wcaiHandleAppResponse(requestId, talker, sender, isGroup, isAtMe, resp, replyState);
+        if (!wcaiCanSendReply(talker, replyState, expectedOwner, expectedGen)) return;
+        wcaiHandleAppResponse(requestId, expectedOwner, expectedGen, talker, sender, isGroup, isAtMe, resp, replyState);
     } catch (Throwable t) {
         wcaiLogReplyTiming(requestId, "plugin_dispatch", dispatchStart, t.getClass().getSimpleName());
     } finally {
@@ -649,7 +764,7 @@ void wcaiDispatchToApp(String requestId, String talker, String sender, String se
     }
 }
 
-void wcaiHandleAppResponse(String requestId, String talker, String sender, boolean isGroup, boolean isAtMe, String resp, long replyState) {
+void wcaiHandleAppResponse(String requestId, String expectedOwner, long expectedGen, String talker, String sender, boolean isGroup, boolean isAtMe, String resp, long replyState) {
     long responseStart = System.nanoTime();
     wcaiTrace("handle resp begin");
     try {
@@ -697,7 +812,7 @@ void wcaiHandleAppResponse(String requestId, String talker, String sender, boole
                     out = "[AtWx=" + sender + "] " + out;
                 }
                 wcaiTrace("sendText begin " + i + " chars=" + out.length());
-                if (!wcaiCanSendReply(talker, replyState)) return;
+                if (!wcaiCanSendReply(talker, replyState, expectedOwner, expectedGen)) return;
                 long partStart = System.nanoTime();
                 try {
                     sendText(talker, out);
@@ -715,9 +830,9 @@ void wcaiHandleAppResponse(String requestId, String talker, String sender, boole
             // Phase C3：App 随回复下发的媒体（重发最近图片/表情包）
             if (hasMedia) {
                 try { Thread.sleep(300L); } catch (InterruptedException e) { return; }
-                if (!wcaiCanSendReply(talker, replyState)) return;
+                if (!wcaiCanSendReply(talker, replyState, expectedOwner, expectedGen)) return;
                 long mediaStart = System.nanoTime();
-                wcaiSendAppMedia(talker, mediaArr.optJSONObject(0), replyState);
+                wcaiSendAppMedia(talker, mediaArr.optJSONObject(0), replyState, expectedOwner, expectedGen);
                 wcaiLogReplyTiming(requestId, "plugin_send_media", mediaStart, "");
             }
         } else if (ok && "skip".equals(action)) {
@@ -740,7 +855,7 @@ void wcaiHandleAppResponse(String requestId, String talker, String sender, boole
 }
 
 /** Phase C3：把 App 随回复下发的媒体（base64）写入插件缓存目录，并调用 WA sendImage 发送 */
-void wcaiSendAppMedia(String talker, JSONObject media, long replyState) {
+void wcaiSendAppMedia(String talker, JSONObject media, long replyState, String expectedOwner, long expectedGen) {
     try {
         if (media == null) { wcaiTrace("media send: media null"); return; }
         String b64 = media.optString("b64", "");
@@ -781,7 +896,7 @@ void wcaiSendAppMedia(String talker, JSONObject media, long replyState) {
             log("WeChatAI 重发媒体写入失败");
             return;
         }
-        if (!wcaiCanSendReply(talker, replyState)) return;
+        if (!wcaiCanSendReply(talker, replyState, expectedOwner, expectedGen)) return;
         sendImage(talker, f.getAbsolutePath());
         wcaiTrace("media sendImage ok talker=" + talker);
         log("WeChatAI 已重发媒体: " + name + " · " + f.length() + "B · kind=" + media.optString("kind", "image"));

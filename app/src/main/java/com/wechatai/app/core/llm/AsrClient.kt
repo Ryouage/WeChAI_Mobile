@@ -88,6 +88,7 @@ class AsrClient(
         val base = provider.baseUrl.trim().trimEnd('/')
         // 标准端点：{base}/audio/transcriptions（base 通常已含 /v1）
         val url = base + "/audio/transcriptions"
+        if (!EndpointPolicy.isAllowedEndpointUrl(url)) return null
         val headers = mutableMapOf<String, String>()
         when (provider.type) {
             ProviderConfig.TYPE_OPENAI -> headers["Authorization"] = "Bearer " + provider.apiKey.trim()

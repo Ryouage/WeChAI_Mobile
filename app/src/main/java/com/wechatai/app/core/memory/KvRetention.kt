@@ -20,7 +20,15 @@ object KvRetention {
     /** 联系人级指针键前缀（清空联系人数据时必须一并删除，否则重发/巩固/沉默开关残留） */
     const val MEDIA_LAST_PREFIX = "media_last_"
     const val LAST_CONSOLIDATED_PREFIX = "last_consolidated_"
+    const val LAST_CONSOLIDATED_ID_PREFIX = "last_consolidated_id_"
+    const val LAST_SUMMARY_ID_PREFIX = "last_consolidated_summary_id_"
+    const val LAST_EXTRACT_ID_PREFIX = "last_consolidated_extract_id_"
+    const val LAST_ATTITUDE_ID_PREFIX = "last_consolidated_attitude_id_"
     const val MUTE_PREFIX = "mute_"
+
+    /** 成员清除代次与时间戳（保留跨 clearContactData，仅 clearAll() 删除） */
+    const val MEMBER_CLEAR_GEN_PREFIX = "member_clear_gen_"
+    const val MEMBER_CLEARED_AT_PREFIX = "member_cleared_at_"
 
     /** seen_event_* 保留 7 天（决策点 4 默认值） */
     const val SEEN_EVENT_TTL_MS = 7L * 24 * 60 * 60 * 1000
@@ -41,6 +49,10 @@ object KvRetention {
     fun contactKeys(contactId: String): List<String> = listOf(
         MEDIA_LAST_PREFIX + contactId,
         LAST_CONSOLIDATED_PREFIX + contactId,
+        LAST_CONSOLIDATED_ID_PREFIX + contactId,
+        LAST_SUMMARY_ID_PREFIX + contactId,
+        LAST_EXTRACT_ID_PREFIX + contactId,
+        LAST_ATTITUDE_ID_PREFIX + contactId,
         MUTE_PREFIX + contactId,
         // P2-4：清空联系人数据时一并清掉该会话的记忆开关，避免残留配置影响后续使用
         MemoryPolicy.KEY_PREFIX + contactId,

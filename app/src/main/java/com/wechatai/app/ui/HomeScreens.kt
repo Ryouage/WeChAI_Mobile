@@ -119,8 +119,28 @@ fun HomeScreen(
                 KeyValueRow("桥接地址", if (state.bridgeRunning) "127.0.0.1:${state.port}" else "未启动")
                 PluginTimingRows(presence)
                 if (state.pluginLoginWxid.isNotBlank()) KeyValueRow("上次登录微信", state.pluginLoginWxid)
+                KeyValueRow("已配对账号", state.pairedLoginWxid.ifBlank { "未配对" })
                 KeyValueRow("插件/微信版本", (state.pluginVer.ifBlank { "-" }) + " / " + (state.pluginHostVer.ifBlank { "-" }))
                 KeyValueRow("大模型", settings.provider.name + " · " + settings.provider.model)
+                if (state.pairedLoginWxid.isBlank() && state.pluginLoginWxid.isNotBlank() &&
+                    (stats.messages > 0 || stats.memories > 0 || stats.contacts > 0 || state.accountMismatch)
+                ) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "检测到历史数据尚未绑定账号，自动回复与同步已暂停。请确认当前登录微信归属该历史数据后再绑定。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = WcaiAmber,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    PrimaryButton("确认绑定当前账号", { vm.confirmLegacyPairing(state.pluginLoginWxid) }, Modifier.fillMaxWidth())
+                } else if (state.accountMismatch && state.pairedLoginWxid.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "当前登录微信与已配对账号不一致，自动回复与同步已拦截。如需切换账号，请先在设置中清空数据。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = WcaiRed,
+                    )
+                }
                 Spacer(Modifier.height(8.dp))
                 if (state.serviceRunning) {
                     SecondaryButton("停止服务", { vm.stopService() }, Modifier.fillMaxWidth())

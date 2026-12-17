@@ -49,6 +49,7 @@ data class ChatEvent(
     val groupName: String? = null,
     val memberCount: Int? = null,
     val loginWxid: String? = null,
+    val loginGeneration: Long? = null,
     /** 消息类型：text | image | emoji（协议 v1 可选字段，旧插件缺省为 text） */
     val msgType: String = MSG_TYPE_TEXT,
     /** 图片本地绝对路径：Phase B1 App 侧接收/缓存成功后写入（Phase A 为插件侧路径；不落库） */

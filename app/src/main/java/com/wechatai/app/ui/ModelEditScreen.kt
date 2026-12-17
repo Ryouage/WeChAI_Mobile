@@ -107,8 +107,13 @@ fun ModelEditScreen(vm: MainViewModel, profileId: String, onBack: () -> Unit) {
     }
 
     fun save() {
-        if (baseUrl.trim().isBlank()) {
+        val trimmedUrl = baseUrl.trim()
+        if (trimmedUrl.isBlank()) {
             vm.showToast("请先填写接口地址 (Base URL)")
+            return
+        }
+        if (!com.wechatai.app.core.llm.EndpointPolicy.isAllowedEndpointUrl(trimmedUrl)) {
+            vm.showToast("接口地址必须使用 HTTPS（仅本机回环地址允许 HTTP）")
             return
         }
         if (selected.isEmpty()) {
@@ -119,7 +124,7 @@ fun ModelEditScreen(vm: MainViewModel, profileId: String, onBack: () -> Unit) {
             id = existing?.id ?: UUID.randomUUID().toString(),
             apiFormat = apiFormat,
             note = note.trim(),
-            baseUrl = baseUrl.trim(),
+            baseUrl = trimmedUrl,
             apiKey = apiKey.trim(),
             models = selected.values.sortedBy { it.model },
         )

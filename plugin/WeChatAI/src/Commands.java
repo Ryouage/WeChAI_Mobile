@@ -25,7 +25,9 @@ void wcaiHandleCommand(String talker, String content) {
             return;
         }
         if (arg.equals("test")) {
-            wcaiTestConnection();
+            boolean ok = wcaiTestConnection(false);
+            String msg = ok ? "连接成功 · " + wcaiBridgeAddress() : ("连接失败: " + (wcaiHttpLastError == null ? "无响应" : wcaiHttpLastError));
+            sendText(talker, msg);
             return;
         }
         if (arg.equals("sync")) {
@@ -51,8 +53,10 @@ void wcaiHandleCommand(String talker, String content) {
             return;
         }
         if (arg.startsWith("bind ")) {
-            wcaiSetBridgeAddress(arg.substring(5).trim());
-            sendText(talker, "桥接地址已设置为 " + wcaiBridgeAddress());
+            boolean bound = wcaiSetBridgeAddress(arg.substring(5).trim());
+            sendText(talker, bound
+                ? ("桥接地址已设置为 " + wcaiBridgeAddress())
+                : "拒绝设置：桥接地址仅允许本机回环 (127.0.0.1 或 ::1) 且端口须为 1..65535");
             return;
         }
         if (arg.startsWith("token ")) {
@@ -94,6 +98,7 @@ void wcaiSendStatus(String talker) {
     sb.append("限频: ").append(wcaiRateLimit).append("/分钟\n");
     sb.append("本会话暂停: ").append(wcaiIsMuted(talker) ? "是" : "否").append("\n");
     sb.append("已回复: ").append(wcaiReplyCount).append(" 次\n");
+    sb.append("工作线程: ").append(wcaiWorkerAlive ? "运行中" : "已停止").append("\n");
     sb.append("最近连接: ").append(wcaiLastBridgeOkAt == 0L ? "从未" : wcaiFormatTime(wcaiLastBridgeOkAt)).append("\n");
     if (wcaiHttpLastError != null && wcaiHttpLastError.length() > 0) {
         sb.append("最近错误: ").append(wcaiHttpLastError);

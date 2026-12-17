@@ -9,6 +9,8 @@ object MemoryRetrieval {
 
     private val asciiWord = Regex("[a-zA-Z0-9_]+")
     private val cjk = Regex("[\\u4e00-\\u9fff]")
+    private val NON_MERGEABLE_SOURCES = setOf("note", "persona_note")
+    private val NEGATION_MARKERS = listOf("不再", "从不", "不会", "不能", "不是", "没有", "讨厌", "戒掉", "不喜欢", "不爱", "未", "别", "不")
 
     /** 粗粒度分词：ASCII 单词 + 中文单字/二元组 */
     fun tokenize(text: String): Set<String> {
@@ -60,28 +62,52 @@ object MemoryRetrieval {
         topK: Int,
         now: Long,
     ): List<MemoryItem> {
+        val safeTopK = topK.coerceAtLeast(0)
+        if (safeTopK == 0) return emptyList()
         val candidates = store.memoriesFor(contactId, 500)
         if (candidates.isEmpty()) return emptyList()
         val qTokens = tokenize(query)
         val scored = candidates
             .map { it to score(it, qTokens, contactId, now) }
             .sortedByDescending { it.second }
-            .take(topK)
+            .take(safeTopK)
         val picked = scored.map { it.first }
         if (picked.isNotEmpty()) store.touchMemories(picked.map { it.id }, now)
         return picked
     }
 
-    fun dedupe(existing: List<MemoryItem>, incoming: MemoryItem): MemoryItem? {
+    private fun hasNegation(text: String): Boolean = NEGATION_MARKERS.any { text.contains(it) }
+
+    fun dedupe(
+        existing: List<MemoryItem>,
+        incoming: MemoryItem,
+        allowLegacyVagueUpgrade: Boolean = (incoming.contactId != null && !incoming.contactId.endsWith("@chatroom")),
+    ): MemoryItem? {
+        if (incoming.source in NON_MERGEABLE_SOURCES) return null
+        val incomingSubject = MemorySubject.subjectKey(incoming)
+        val incomingVague = MemorySubject.hasVagueSubject(incoming.text)
+        val incomingNeg = hasNegation(incoming.text)
         for (e in existing) {
             if (e.contactId != incoming.contactId) continue
+            if (e.kind != incoming.kind) continue
+            if (e.source in NON_MERGEABLE_SOURCES) continue
+            val existingSubject = MemorySubject.subjectKey(e)
+            if (existingSubject != null && incomingSubject != null && existingSubject != incomingSubject) continue
+            if (existingSubject == null && incomingSubject != null && !allowLegacyVagueUpgrade) continue
+            if (hasNegation(e.text) != incomingNeg) continue
             if (similarity(e.text, incoming.text) >= 0.62) {
-                val preferIncoming = incoming.text.length > e.text.length ||
-                    (MemorySubject.hasVagueSubject(e.text) && !MemorySubject.hasVagueSubject(incoming.text))
+                val existingVague = MemorySubject.hasVagueSubject(e.text)
+                val upgradeVague = existingVague && !incomingVague && (allowLegacyVagueUpgrade || (existingSubject != null && existingSubject == incomingSubject))
+                val preferIncoming = when {
+                    incomingVague && !existingVague -> false
+                    upgradeVague -> true
+                    else -> incoming.text.length > e.text.length
+                }
+                val mergedTags = (e.tags + incoming.tags).distinct().take(8)
                 return e.copy(
                     importance = maxOf(e.importance, incoming.importance),
                     text = if (preferIncoming) incoming.text else e.text,
-                    tags = (e.tags + incoming.tags).distinct().take(8),
+                    tags = mergedTags,
                     confidence = maxOf(e.confidence, incoming.confidence),
                 )
             }

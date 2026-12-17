@@ -32,7 +32,7 @@ class VisionDescriberTest {
         provider = ProviderConfig(
             type = type,
             name = "Vision",
-            baseUrl = "http://vision.local/v1",
+            baseUrl = "https://vision.local/v1",
             apiKey = "k",
             model = "vl",
         ),

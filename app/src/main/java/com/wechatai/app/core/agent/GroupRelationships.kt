@@ -2,6 +2,7 @@ package com.wechatai.app.core.agent
 
 import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.memory.AgentStore
+import com.wechatai.app.core.memory.KvRetention
 import com.wechatai.app.core.model.ChatEvent
 import com.wechatai.app.core.model.ContactAttitude
 import com.wechatai.app.core.model.EvolutionRecord
@@ -10,13 +11,34 @@ import com.wechatai.app.core.persona.PersonaEngine
 import org.json.JSONObject
 
 /** 一次群巩固只调用一次关系模型。临时编号只在本轮内有效，模型不能指定微信 ID。 */
-internal class GroupRelationships(messages: List<StoredMessage>, private val login: String) {
-    private val peers = messages.filter { !it.isSelf && ChatEvent.validMember(it.sender, login) }
+internal class GroupRelationships(
+    messages: List<StoredMessage>,
+    private val login: String,
+    store: AgentStore? = null,
+) {
+    private val clearedAtByMember: Map<String, Long> = messages
+        .asSequence()
+        .filter { !it.isSelf && ChatEvent.validMember(it.sender, login) }
+        .map { it.sender }
+        .distinct()
+        .associateWith { id ->
+            store?.meta(KvRetention.MEMBER_CLEARED_AT_PREFIX + id)?.toLongOrNull() ?: 0L
+        }
+
+    private val peers = messages.filter { msg ->
+        if (msg.isSelf || !ChatEvent.validMember(msg.sender, login)) return@filter false
+        val clearedAt = clearedAtByMember[msg.sender] ?: 0L
+        clearedAt <= 0L || msg.createTime > clearedAt
+    }
     private val members = peers.map { it.sender }.distinct()
     private val ids = members.withIndex().associate { it.value to it.index }
     private val evidence = peers.groupingBy { it.sender }.eachCount()
     private val replies = messages.filter { it.isSelf && it.eventId.isNotBlank() }.mapTo(hashSetOf()) { it.eventId }
     private val answered = peers.filter { it.eventId in replies }.mapTo(hashSetOf()) { it.sender }
+    private val clearGensAtStart: Map<String, Long> = members.associateWith { id ->
+        store?.meta(KvRetention.MEMBER_CLEAR_GEN_PREFIX + id)?.toLongOrNull() ?: 0L
+    }
+
     val isEmpty get() = members.isEmpty()
     val tokenBudget get() = (members.size * 70).coerceIn(900, 4096)
 
@@ -28,7 +50,7 @@ internal class GroupRelationships(messages: List<StoredMessage>, private val log
         for (m in peers) appendLine(JSONObject().put("index", ids.getValue(m.sender)).put("text", m.text.take(cap)))
     }
 
-    // 调用方在事务内重读最新数值，合并其他群或私聊在模型等待期间的变化。
+    // 调用方在事务内重读最新数值，并校验每个成员的清除代次，避免清空重建后被旧群任务改写。
     fun apply(result: JSONObject, store: AgentStore, settings: AppSettings, now: Long): Boolean {
         val rows = result.optJSONArray("members") ?: return false
         val seen = hashSetOf<Int>()
@@ -39,6 +61,9 @@ internal class GroupRelationships(messages: List<StoredMessage>, private val log
             val id = members.getOrNull(index) ?: continue
             if (DELTA_KEYS.none { (row.opt(it) as? Number)?.toDouble()?.isFinite() == true }) continue
             if (!seen.add(index)) continue
+            val startGen = clearGensAtStart[id] ?: 0L
+            val currentGen = store.meta(KvRetention.MEMBER_CLEAR_GEN_PREFIX + id)?.toLongOrNull() ?: 0L
+            if (currentGen != startGen) continue
             val count = evidence.getValue(id) + if (id in answered) 1 else 0
             if (count < PersonaEngine.MIN_ATTITUDE_EVIDENCE) continue
             val base = store.getAttitude(id) ?: continue // 已清除的档案不从旧群记录恢复

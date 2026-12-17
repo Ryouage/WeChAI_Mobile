@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.wechatai.app.WeChatAiApp
+import com.wechatai.app.core.bridge.AccountPairing
 import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.config.ModelProviderProfile
 import com.wechatai.app.core.config.ProviderConfig
@@ -60,6 +61,9 @@ data class ContactDetailData(
     /** P2-4：该会话的记忆写入状态（inherit/on/off） */
     val memoryState: String = MemoryPolicy.STATE_INHERIT,
     val userBio: String = "",
+    val userBioVisibility: String = ContactBio.VIS_PRIVATE,
+    val userBioAllowedGroups: Set<String> = emptySet(),
+    val availableGroups: List<Pair<String, String>> = emptyList(),
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -88,8 +92,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val evolutions: StateFlow<List<EvolutionRecord>> = _evolutions.asStateFlow()
     private val _logs = MutableStateFlow<List<String>>(emptyList())
     val logs: StateFlow<List<String>> = _logs.asStateFlow()
-    private val _contactDetail = MutableStateFlow<ContactDetailData?>(null)
-    val contactDetail: StateFlow<ContactDetailData?> = _contactDetail.asStateFlow()
+    private val detailCoordinator = ContactDetailCoordinator(
+        scope = viewModelScope,
+        talkerOf = { it.talker },
+        loader = { talker -> loadDetailSnapshot(talker) },
+    )
+    val contactDetail: StateFlow<ContactDetailData?> = detailCoordinator.detail
+    private val refreshLock = Mutex()
+    @Volatile private var refreshPending = false
+    @Volatile private var refreshRunning = false
     private val _simulatorMessages = MutableStateFlow<List<SimMessage>>(emptyList())
     val simulatorMessages: StateFlow<List<SimMessage>> = _simulatorMessages.asStateFlow()
     private val _testState = MutableStateFlow<TestState>(TestState(false))
@@ -112,11 +123,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun refreshContacts(full: Boolean = false) = contactsRefreshLock.withLock {
         val db = container.db
-        val directory = db.readContacts(includeOwner = true)
+        val owner = AccountPairing.pairedAccount(db)
+            .ifBlank { db.meta("plugin_login_wxid").orEmpty() }
+            .trim()
+        val directory = if (owner.isNotBlank()) db.listContactsForOwner(owner) else emptyList()
         val attitudes = db.listAttitudes(limit = -1)
         val rules = settings.value.relationships
-        val owner = db.meta("plugin_login_wxid")
-        _directoryOwner.value = owner.orEmpty()
+        _directoryOwner.value = owner
         _contacts.value = mergeContacts(attitudes, directory, db.memoryDisabledContacts(), db.contactBios()).map { entry ->
             if (!rules.matches(owner, entry.contactId)) return@map entry
             val base = entry.attitude ?: ContactAttitude(entry.contactId, entry.displayName)
@@ -126,15 +139,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refresh() {
+        refreshPending = true
+        if (refreshRunning) return
         viewModelScope.launch(Dispatchers.IO) {
-            val db = container.db
-            refreshContacts(full = true)
-            _persona.value = db.getPersona()
-            _memories.value = db.allMemories(300)
-            _summaries.value = db.listSummaries()
-            _audit.value = db.listToolAudit(200)
-            _evolutions.value = db.listEvolutions("persona", 50)
-            _logs.value = container.logs().map { it.line() }.reversed()
+            refreshLock.withLock {
+                refreshRunning = true
+                try {
+                    while (refreshPending) {
+                        refreshPending = false
+                        val db = container.db
+                        refreshContacts(full = true)
+                        _persona.value = db.getPersona()
+                        _memories.value = db.allMemories(300)
+                        _summaries.value = db.listSummaries()
+                        _audit.value = db.listToolAudit(200)
+                        _evolutions.value = db.listEvolutions("persona", 50)
+                        _logs.value = container.logs().map { it.line() }.reversed()
+                    }
+                } finally {
+                    refreshRunning = false
+                }
+            }
         }
     }
 
@@ -172,6 +197,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         AgentService.stop(app)
         container.updateState { it.copy(serviceRunning = false) }
         showToast("后台服务已停止")
+    }
+
+    fun confirmLegacyPairing(loginWxid: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = container.confirmLegacyPairing(loginWxid)
+            refresh()
+            showToast(if (ok) "已绑定当前账号" else "绑定失败：账号为空或已与其他账号配对")
+        }
     }
 
     fun testConnection() {
@@ -453,21 +486,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun loadDetailSnapshot(talker: String): ContactDetailData {
+        val owner = AccountPairing.pairedAccount(container.db)
+            .ifBlank { container.db.meta("plugin_login_wxid").orEmpty() }
+            .trim()
+        val groups = _contacts.value
+            .filter { it.contactId.endsWith("@chatroom") }
+            .map { it.contactId to it.displayName }
+        return ContactDetailData(
+            talker = talker,
+            attitude = container.db.getAttitude(talker)?.let {
+                settings.value.relationships.effective(it, owner)
+            } ?: contacts.value.firstOrNull { it.contactId == talker }?.attitude?.takeIf { it.specialLabel.isNotBlank() },
+            summary = container.db.getSummary(talker),
+            memories = container.db.memoriesFor(talker, 100),
+            evolutions = container.db.listEvolutions("attitude:" + talker, 30),
+            messages = container.db.recentMessages(talker, 40),
+            memoryState = memoryStateOf(talker),
+            userBio = ContactBio.read(container.db, talker),
+            userBioVisibility = ContactBio.readVisibility(container.db, talker),
+            userBioAllowedGroups = ContactBio.readAllowedGroups(container.db, talker),
+            availableGroups = groups,
+        )
+    }
+
     fun loadContactDetail(talker: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            _contactDetail.value = ContactDetailData(
-                talker = talker,
-                attitude = container.db.getAttitude(talker)?.let {
-                    settings.value.relationships.effective(it, container.db.meta("plugin_login_wxid"))
-                } ?: contacts.value.firstOrNull { it.contactId == talker }?.attitude?.takeIf { it.specialLabel.isNotBlank() },
-                summary = container.db.getSummary(talker),
-                memories = container.db.memoriesFor(talker, 100),
-                evolutions = container.db.listEvolutions("attitude:" + talker, 30),
-                messages = container.db.recentMessages(talker, 40),
-                memoryState = memoryStateOf(talker),
-                userBio = ContactBio.read(container.db, talker),
-            )
-        }
+        detailCoordinator.load(talker)
     }
 
     /** P2-4：读取某会话的记忆写入状态（inherit / on / off） */
@@ -504,7 +548,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveContactBioVisibility(talker: String, visibility: String, allowedGroups: Collection<String>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                container.saveContactBioVisibility(talker, visibility, allowedGroups)
+                loadContactDetail(talker)
+                showToast("简介可见范围已更新")
+            } catch (e: Exception) {
+                showToast("保存失败: " + e.message)
+            }
+        }
+    }
+
     fun clearContact(talker: String) {
+        detailCoordinator.invalidate(talker)
         viewModelScope.launch(Dispatchers.IO) {
             container.clearContactData(talker)
             val hasBio = ContactBio.read(container.db, talker).isNotBlank()
@@ -539,6 +596,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearAllData() {
+        detailCoordinator.invalidate()
         viewModelScope.launch(Dispatchers.IO) {
             container.resetAllData()
             refresh()

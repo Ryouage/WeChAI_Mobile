@@ -691,21 +691,21 @@ public class Harness {
 
         host.sent.clear();
         String loginBeforeConversion = host.loginWxid;
+        int eventsBeforeVoiceSwitch = host.eventCount;
         host.loginWxidAfterVoiceConversion = "wxid_other_account";
-        MockMsg switchedVoice = new MockMsg(++msgIdSeq, "wxid_friend", "wxid_friend", false, "1024", System.currentTimeMillis());
+        MockMsg switchedVoice = new MockMsg(++msgIdSeq, "wxid_voice_sw", "wxid_voice_sw", false, "1024", System.currentTimeMillis());
         switchedVoice.msgType = "voice";
         switchedVoice.imgPath = hostIdA;
         try {
             deliver(switchedVoice);
-            boolean switchReplied = waitUntil(() -> host.sent.size() >= 1, 8000);
-            check("转码期间账号切换仍处理语音占位", switchReplied);
-            if (switchReplied && !realMode) {
-                JSONObject vm = new JSONObject(host.lastEventBody).getJSONObject("message");
-                check("转码期间账号切换后丢弃音频", "[语音]".equals(vm.optString("text")) && !vm.has("voice_b64"));
-            }
+            Thread.sleep(1000);
+            check("转码期间账号切换后丢弃该账号任务（0事件0回复）",
+                host.eventCount == eventsBeforeVoiceSwitch && sentTo("wxid_voice_sw") == 0);
         } finally {
             host.loginWxidAfterVoiceConversion = null;
             host.loginWxid = loginBeforeConversion;
+            // 重置账号追踪状态避免影响后续断言
+            interp.eval("wcaiCurrentLoginGen(\"" + loginBeforeConversion + "\");");
         }
 
         // 同账号双会话交错，宿主标识缺失或与 XML 冲突时保留占位。
@@ -934,6 +934,7 @@ public class Harness {
                 releaseWake.countDown();
                 context.releaseWake = null;
             }
+            checkReviewRegressions(port);
         }
 
         // 13. 卸载清理
@@ -990,7 +991,7 @@ public class Harness {
         }
         check("通讯录 v1 请求含账号、版本及完整快照分批元数据", posts.size() == 2
                 && posts.stream().allMatch(p -> p.getInt("protocol") == 1 && p.getBoolean("complete")
-                    && owner.equals(p.getString("login_wxid")) && "1.4.11".equals(p.getString("plugin_version"))
+                    && owner.equals(p.getString("login_wxid")) && "1.4.12".equals(p.getString("plugin_version"))
                     && p.getInt("total") == 204)
                 && posts.get(0).getInt("offset") == 0 && posts.get(0).getJSONArray("contacts").length() == 200
                 && posts.get(1).getInt("offset") == 200 && posts.get(1).getJSONArray("contacts").length() == 4);
@@ -1116,7 +1117,7 @@ public class Harness {
         }
 
         int bridgePort = ((Number) interp.get("wcaiBridgePort")).intValue();
-        String exception = "IllegalArgumentException";
+        String exception = "invalid_port";
         String genericLog = "WeChatAI bridge exception: " + exception;
         int genericLogsBefore = Collections.frequency(host.logs, genericLog);
         long warningsBeforeException = contactWarnings(exception);
@@ -1248,6 +1249,166 @@ public class Harness {
 
     private static void syncContactsAt(long now) throws Exception {
         interp.eval("wcaiSyncContactsAt(" + now + "L, null);");
+    }
+
+    static void checkReviewRegressions(int bridgePort) throws Exception {
+        Thread worker = (Thread) interp.get("wcaiWorkerThread");
+        // #02 群展示名缺失 / 抛异常 / 泄露私密备注 -> 退化为确定性成员别名；群名不读取私密备注
+        MockFriend gf = new MockFriend("wxid_g1", "公开群名1", "绝密备注G1");
+        host.friends.add(gf);
+        MockGroup mg = new MockGroup("grp_p2@chatroom", "公开群标题", "绝密群备注");
+        host.groups.add(mg);
+        String gRoom = "grp_p2@chatroom";
+        try {
+            host.groupDisplayNames.put(gRoom + "\u0000wxid_g1", "");
+            String emptyAlias = (String) interp.eval("wcaiGroupMemberDisplayName(\"wxid_g1\", \"" + gRoom + "\");");
+            check("#02 群展示名为空时返回确定性成员别名",
+                emptyAlias.startsWith("成员") && emptyAlias.length() == 8 && !emptyAlias.contains("绝密备注"));
+
+            host.groupDisplayError = new RuntimeException("db error");
+            String errAlias = (String) interp.eval("wcaiGroupMemberDisplayName(\"wxid_g1\", \"" + gRoom + "\");");
+            host.groupDisplayError = null;
+            check("#02 群展示名抛异常时返回相同确定性别名", emptyAlias.equals(errAlias));
+
+            host.groupDisplayNames.put(gRoom + "\u0000wxid_g1", "绝密备注G1");
+            String remarkAlias = (String) interp.eval("wcaiGroupMemberDisplayName(\"wxid_g1\", \"" + gRoom + "\");");
+            check("#02 群展示名泄露私密备注时自动剥离并退化", emptyAlias.equals(remarkAlias));
+
+            // 历史消息与入站群消息同样剥离私密备注
+            MockMsg leakHist = new MockMsg(++msgIdSeq, gRoom, "wxid_g1", false, "历史私密备注句", System.currentTimeMillis() - 5000);
+            leakHist.groupChat = true;
+            host.history.add(leakHist);
+            host.lastEventBody = "";
+            deliver(msg(gRoom, "wxid_g1", false, true, "看群消息", true));
+            boolean gReplied = waitUntil(() -> sentTo(gRoom) == 1, 8000);
+            check("#02 群入站及历史均不泄露私密备注",
+                gReplied && !host.lastEventBody.contains("绝密备注G1") && !host.lastEventBody.contains("绝密群备注"));
+            host.history.remove(leakHist);
+
+            String gNameA = (String) interp.eval("wcaiGroupName(\"" + gRoom + "\", \"wxid_self\");");
+            check("#02 群名只读公开群名且不读私密群备注", "公开群标题".equals(gNameA));
+        } finally {
+            host.groupDisplayError = null;
+            host.groupDisplayNames.clear();
+            host.friends.remove(gf);
+            host.groups.remove(mg);
+        }
+
+        // #03 账号切换中止在途请求 / 多段发送 / A->B->A 代次失效
+        String origLogin = host.loginWxid;
+        try {
+            long genA1 = ((Number) interp.eval("wcaiCurrentLoginGen(\"wxid_A\");")).longValue();
+            host.loginWxid = "wxid_B";
+            long genB = ((Number) interp.eval("wcaiCurrentLoginGen(\"wxid_B\");")).longValue();
+            host.loginWxid = "wxid_A";
+            long genA2 = ((Number) interp.eval("wcaiCurrentLoginGen(\"wxid_A\");")).longValue();
+            check("#03 A->B->A 切回必须生成新代次且旧代次失效",
+                genB > genA1 && genA2 > genB && Boolean.FALSE.equals(interp.eval("wcaiIsSameLoginSession(\"wxid_A\", " + genA1 + "L);")));
+
+            // 在途 HTTP 等待期间切号：响应到达后绝不发送回复
+            host.loginWxid = origLogin;
+            interp.eval("wcaiCurrentLoginGen(\"" + origLogin + "\");");
+            CountDownLatch holdBridge = new CountDownLatch(1);
+            host.releaseEvent = holdBridge;
+            int beforeSwHttp = host.eventCount;
+            try {
+                deliver(msg("wxid_sw_http", "wxid_sw_http", false, false, "在途切号测试", false));
+                check("#03 在途请求已到达桥接", waitUntil(() -> host.eventCount == beforeSwHttp + 1, 5000));
+                host.loginWxid = "wxid_switched_mid_http";
+            } finally {
+                host.releaseEvent = null;
+                holdBridge.countDown();
+            }
+            Thread.sleep(600);
+            check("#03 在途期间切号不得向旧会话发消息", awaitWorkerPoll(worker) && sentTo("wxid_sw_http") == 0);
+
+            // 多段发送中途切号：第 1 段发完切号后，第 2 段必须中止
+            host.loginWxid = origLogin;
+            interp.eval("wcaiCurrentLoginGen(\"" + origLogin + "\");");
+            host.replyMode = "multi";
+            host.afterSendText = t -> {
+                if ("wxid_sw_multi".equals(t)) host.loginWxid = "wxid_switched_mid_send";
+            };
+            try {
+                deliver(msg("wxid_sw_multi", "wxid_sw_multi", false, false, "多段切号测试", false));
+                check("#03 多段发送中途切号仅发首段并中止后续段",
+                    waitUntil(() -> sentTo("wxid_sw_multi") >= 1, 5000) && awaitWorkerPoll(worker) && sentTo("wxid_sw_multi") == 1);
+            } finally {
+                host.afterSendText = null;
+                host.replyMode = "reply";
+            }
+        } finally {
+            host.loginWxid = origLogin;
+            interp.eval("wcaiCurrentLoginGen(\"" + origLogin + "\");");
+        }
+
+        // #09 非回环 host 与非法端口在 connect 前拒绝，/ai bind 拒绝远程地址
+        try {
+            for (String badHost : List.of("192.168.1.5", "evil.com", "localhost")) {
+                interp.set("wcaiBridgeHost", badHost);
+                Object pingRes = interp.eval("wcaiHttpRequest(\"GET\", \"/v1/ping\", \"\", 1000);");
+                check("#09 拒绝非回环主机 " + badHost,
+                    pingRes == null && "loopback_required".equals(interp.get("wcaiHttpLastError")));
+            }
+            interp.set("wcaiBridgeHost", "127.0.0.1");
+            for (int badPort : new int[]{0, -1, 70000}) {
+                interp.set("wcaiBridgePort", badPort);
+                Object pingRes = interp.eval("wcaiHttpRequest(\"GET\", \"/v1/ping\", \"\", 1000);");
+                check("#09 拒绝非法端口 " + badPort, pingRes == null);
+            }
+            interp.set("wcaiBridgePort", bridgePort);
+            host.sent.clear();
+            deliver(msg("wxid_friend", "wxid_self", true, false, "/ai bind 192.168.1.5:18765", false));
+            boolean bindReplied = waitUntil(() -> host.sent.size() >= 1, 5000);
+            check("#09 /ai bind 拒绝远程地址并保持原地址",
+                bindReplied && host.sent.get(0).text.contains("拒绝设置") && "127.0.0.1".equals(interp.get("wcaiBridgeHost")));
+        } finally {
+            interp.set("wcaiBridgeHost", "127.0.0.1");
+            interp.set("wcaiBridgePort", bridgePort);
+        }
+
+        // #22 /ai test 仅走 sendText、后台 0 toast
+        host.toasts.clear();
+        host.sent.clear();
+        deliver(msg("wxid_friend", "wxid_self", true, false, "/ai test", false));
+        boolean testCmdReplied = waitUntil(() -> host.sent.size() >= 1, 5000);
+        check("#22 /ai test 走聊天回复且无后台 toast",
+            testCmdReplied && host.sent.get(0).text.contains("连接成功") && host.toasts.isEmpty());
+
+        // #23 XML DOM 严格解析：>16KiB CDATA、CDATA内含</appmsg>、131072/131073 边界、截断XML、Unicode 前缀
+        String bigPad = "内容".repeat(9000); // > 18,000 chars
+        String largeCdataXml = "<msg><appmsg><title><![CDATA[大图文" + bigPad + "]]></title><type>5</type><url>https://ex.com/big</url></appmsg></msg>";
+        interp.set("testLinkXml", largeCdataXml);
+        String largeRes = (String) interp.eval("wcaiExtractLinkContent(testLinkXml, true);");
+        check("#23 超过 16KiB 的合法 CDATA 链接卡片可解析", largeRes.contains("https://ex.com/big") && largeRes.contains("大图文"));
+
+        String trapCdataXml = "<msg><appmsg><title><![CDATA[标题含</appmsg>闭合标记]]></title><type>5</type><url>https://ex.com/trap</url></appmsg></msg>";
+        interp.set("testLinkXml", trapCdataXml);
+        String trapRes = (String) interp.eval("wcaiExtractLinkContent(testLinkXml, true);");
+        check("#23 CDATA 内 </appmsg> 不导致提前截断", trapRes.contains("标题含</appmsg>闭合标记") && trapRes.contains("https://ex.com/trap"));
+
+        String baseSmall = "<msg><appmsg><title>T</title><type>5</type><url>https://ex.com/b</url></appmsg></msg>";
+        int padNeeded = 131072 - baseSmall.length();
+        String exact131k = " ".repeat(padNeeded) + baseSmall;
+        String over131k = " " + exact131k;
+        interp.set("testExactXml", exact131k);
+        interp.set("testOverXml", over131k);
+        String res131k = (String) interp.eval("wcaiExtractLinkContent(testExactXml, true);");
+        String resOver = (String) interp.eval("wcaiExtractLinkContent(testOverXml, true);");
+        check("#23 严格遵守 131072 上限且超过即拒绝", res131k.contains("https://ex.com/b") && "".equals(resOver));
+
+        interp.set("testTruncatedXml", "<msg><appmsg><title>未闭合");
+        check("#23 截断 XML 拒绝（无正则兜底猜测）", "".equals(interp.eval("wcaiExtractLinkContent(testTruncatedXml, true);")));
+
+        String unicodePrefixXml = "\u0130".repeat(32) + baseSmall;
+        interp.set("testUnicodeXml", unicodePrefixXml);
+        String unicodeRes = (String) interp.eval("wcaiExtractLinkContent(testUnicodeXml, true);");
+        check("#23 Unicode 变长前缀不破坏标签偏移扫描", unicodeRes.contains("https://ex.com/b"));
+        interp.unset("testLinkXml");
+        interp.unset("testExactXml");
+        interp.unset("testOverXml");
+        interp.unset("testTruncatedXml");
+        interp.unset("testUnicodeXml");
     }
 
     static void checkQuietHoursDuringReplies() throws Exception {

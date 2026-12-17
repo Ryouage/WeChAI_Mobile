@@ -5,6 +5,7 @@ import org.json.*;
 
 Thread wcaiWorkerThread = null;
 boolean wcaiWorkerStop = false;
+volatile boolean wcaiWorkerAlive = false;
 LinkedBlockingQueue wcaiQueue = null;
 ConcurrentHashMap wcaiRateMap = null;
 HashMap wcaiSeenMsgs = null;
@@ -26,7 +27,7 @@ void wcaiInitRuntime() {
 void wcaiOnLoad() {
     wcaiLoadConfig();
     wcaiInitRuntime();
-    log(pluginName + " v" + pluginVersion + " 已加载 · 构建 20261215b · 桥接 " + wcaiBridgeAddress() + " · 登录 " + wcaiSafeLoginWxid());
+    log(pluginName + " v" + pluginVersion + " 已加载 · 构建 20261217a · 桥接 " + wcaiBridgeAddress() + " · 登录 " + wcaiSafeLoginWxid());
     if (!wcaiRepliesEnabled()) log("WeChatAI 当前为停用状态（/ai on 或在设置中开启）");
     // 所有脚本调用都集中到 worker 单线程（BeanShell 解释器锁不可重入跨线程，独立定时线程会阻塞 worker）
     wcaiWorkerThread = new Thread(new Runnable() {
@@ -37,12 +38,14 @@ void wcaiOnLoad() {
     try {
         wcaiWorkerThread.setUncaughtExceptionHandler(new Thread.UncaughtExceptionHandler() {
             public void uncaughtException(Thread t, Throwable e) {
+                wcaiWorkerAlive = false;
                 try {
                     log("WeChatAI worker 未捕获异常: " + (e == null ? "unknown" : e.getClass().getSimpleName()));
                 } catch (Throwable ignored) {}
             }
         });
     } catch (Throwable t) {}
+    wcaiWorkerAlive = true;
     wcaiWorkerThread.start();
     wcaiEnqueueSync();
 }
@@ -85,37 +88,42 @@ void wcaiRunPeriodicTick() {
 }
 
 void wcaiWorkerLoop() {
+    wcaiWorkerAlive = true;
     LinkedBlockingQueue activeQueue = wcaiQueue;
     long lastTick = System.nanoTime();
-    while (!wcaiWorkerStop && Thread.currentThread() == wcaiWorkerThread) {
-        try {
-            Object item = null;
+    try {
+        while (!wcaiWorkerStop && Thread.currentThread() == wcaiWorkerThread) {
             try {
-                item = activeQueue.poll(60000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+                Object item = null;
+                try {
+                    item = activeQueue.poll(60000L, java.util.concurrent.TimeUnit.MILLISECONDS);
+                } catch (InterruptedException ie) {
+                    break;
+                }
+                if (wcaiWorkerStop || Thread.currentThread() != wcaiWorkerThread) break;
+                long now = System.nanoTime();
+                if (item == null || now - lastTick >= 60000000000L) {
+                    lastTick = now;
+                    wcaiRunPeriodicTick();
+                }
+                if (item == null) continue;
+                JSONObject job = (JSONObject) item;
+                String kind = job.optString("kind", "");
+                if ("sync".equals(kind)) {
+                    wcaiSyncConfigFromApp();
+                    wcaiSendHeartbeat();
+                    wcaiSelfTestSend();
+                } else if ("event".equals(kind)) {
+                    wcaiWorker(job);
+                }
             } catch (InterruptedException ie) {
                 break;
+            } catch (Throwable t) {
+                log("WeChatAI worker 异常: " + t.getClass().getSimpleName());
             }
-            if (wcaiWorkerStop || Thread.currentThread() != wcaiWorkerThread) break;
-            long now = System.nanoTime();
-            if (item == null || now - lastTick >= 60000000000L) {
-                lastTick = now;
-                wcaiRunPeriodicTick();
-            }
-            if (item == null) continue;
-            JSONObject job = (JSONObject) item;
-            String kind = job.optString("kind", "");
-            if ("sync".equals(kind)) {
-                wcaiSyncConfigFromApp();
-                wcaiSendHeartbeat();
-                wcaiSelfTestSend();
-            } else if ("event".equals(kind)) {
-                wcaiWorker(job);
-            }
-        } catch (InterruptedException ie) {
-            break;
-        } catch (Throwable t) {
-            log("WeChatAI worker 异常: " + t.getClass().getSimpleName());
         }
+    } finally {
+        wcaiWorkerAlive = false;
     }
 }
 
@@ -338,11 +346,20 @@ void wcaiOnHandleMsg(Object m) {
             wcaiTrace("[VOICE] rawLen=" + voiceRaw.length() + " bufidLen=" + voiceBufid.length()
                 + " imgPathLen=" + voiceHostId.length() + " hostIdMissing=" + (voiceHostId.length() == 0));
         }
+        String queuedOwner = wcaiSafeLoginWxid();
+        if (queuedOwner == null || queuedOwner.length() == 0) {
+            wcaiTrace("跳过消息：当前登录账号为空");
+            return;
+        }
+        long queuedLoginGen = wcaiCurrentLoginGen(queuedOwner);
+        String senderName = isGroup ? wcaiGroupMemberDisplayName(sender, talker) : wcaiDisplayName(sender, talker);
         JSONObject job = new JSONObject();
         job.put("kind", "event");
+        job.put("login_wxid", queuedOwner);
+        job.put("login_generation", queuedLoginGen);
         job.put("talker", talker);
         job.put("sender", sender);
-        job.put("sender_name", wcaiDisplayName(sender, talker));
+        job.put("sender_name", senderName);
         job.put("content", content);
         job.put("msg_type", msgType);
         if (imageMd5.length() > 0) job.put("image_md5", imageMd5);
@@ -384,8 +401,11 @@ void wcaiWorker(JSONObject job) {
     if (requestId.length() == 0) requestId = wcaiNewRequestId();
     long workerStart = System.nanoTime();
     try {
+        String talker = job.optString("talker", "");
         long replyState = job.optLong("reply_state", -1L);
-        if (!wcaiCanSendReply(job.optString("talker", ""), replyState)) return;
+        String expectedOwner = job.optString("login_wxid", "");
+        long expectedGen = job.optLong("login_generation", 0L);
+        if (!wcaiCanSendReply(talker, replyState, expectedOwner, expectedGen)) return;
         long queuedAt = job.optLong("queued_at", 0L);
         if (queuedAt != 0L && System.nanoTime() - queuedAt >= 60000000000L) {
             wcaiLogReplyTiming(requestId, "plugin_queue", queuedAt, "queue_timeout");
@@ -401,9 +421,11 @@ void wcaiWorker(JSONObject job) {
         String imageB64 = "";
         String imageMime = "";
         if ("image".equals(msgType)) {
+            if (!wcaiCanSendReply(talker, replyState, expectedOwner, expectedGen)) return;
             String localPath = job.optString("image_local_path", "");
             String imageMd5 = job.optString("image_md5", "");
             String resolved = wcaiResolveImageFile(localPath, imageMd5);
+            if (!wcaiCanSendReply(talker, replyState, expectedOwner, expectedGen)) return;
             if (resolved.length() > 0) {
                 String encoded = wcaiReadImageBase64(resolved);
                 if (encoded.length() > 0) {
@@ -425,13 +447,14 @@ void wcaiWorker(JSONObject job) {
         if ("voice".equals(msgType) && voiceHostId.length() == 0) {
             wcaiTrace("[VOICE] worker 跳过：宿主标识缺失");
         } else if ("voice".equals(msgType) && job.optLong("msg_id", 0L) > 0L
-            && wcaiSameVoiceAccount(voiceAccount)) {
+            && expectedOwner.equals(voiceAccount) && wcaiIsSameLoginSession(expectedOwner, expectedGen)) {
             String silkPath = wcaiResolveVoiceFile(job.optString("voice_bufid", ""), voiceHostId);
             if (silkPath.length() > 0) {
                 voiceB64 = wcaiConvertVoiceToMp3Base64(silkPath);
-                if (!wcaiSameVoiceAccount(voiceAccount)) {
+                if (!wcaiIsSameLoginSession(expectedOwner, expectedGen)) {
                     voiceB64 = "";
-                    log("WeChatAI 语音转码期间账号已切换（回落占位）");
+                    log("WeChatAI 语音转码期间账号已切换（终止旧任务）");
+                    return;
                 } else if (voiceB64.length() > 0) {
                     log("WeChatAI 语音文件精确匹配并转码: b64Len=" + voiceB64.length());
                 } else {
@@ -442,7 +465,9 @@ void wcaiWorker(JSONObject job) {
         wcaiLogReplyTiming(requestId, "plugin_prepare", workerStart, "");
         wcaiDispatchToApp(
             requestId,
-            job.optString("talker", ""),
+            expectedOwner,
+            expectedGen,
+            talker,
             job.optString("sender", ""),
             job.optString("sender_name", ""),
             job.optString("content", ""),
@@ -788,117 +813,157 @@ String wcaiCleanLinkText(String s, int maxLen) {
     return t;
 }
 
-String wcaiUnescapeXmlText(String s) {
-    if (s == null || s.length() == 0) return "";
-    String t = s.trim();
-    if (t.startsWith("<![CDATA[") && t.endsWith("]]>") && t.length() >= 12) {
-        t = t.substring(9, t.length() - 3);
-    }
-    t = t.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&#39;", "'");
-    return t.trim();
-}
-
-String wcaiExtractDirectTag(String slice, String tag) {
-    if (slice == null || slice.length() == 0) return "";
-    String open1 = "<" + tag + ">";
-    String open2 = "<" + tag + " ";
-    String close = "</" + tag + ">";
-    int idx = slice.indexOf(open1);
-    int contentStart = -1;
-    if (idx >= 0) {
-        contentStart = idx + open1.length();
-    } else {
-        idx = slice.indexOf(open2);
-        if (idx >= 0) {
-            int gt = slice.indexOf(">", idx + open2.length());
-            if (gt >= 0) contentStart = gt + 1;
+boolean wcaiHasXmlDeclarationPrefix(String xml) {
+    int n = xml.length();
+    for (int i = 0; i < n - 1; i++) {
+        if (xml.charAt(i) == '<' && xml.charAt(i + 1) == '!') {
+            if (xml.regionMatches(true, i, "<!DOCTYPE", 0, 9) || xml.regionMatches(true, i, "<!ENTITY", 0, 8)) {
+                return true;
+            }
         }
     }
-    if (contentStart < 0) return "";
-    int end = slice.indexOf(close, contentStart);
-    if (end < 0) return "";
-    return wcaiUnescapeXmlText(slice.substring(contentStart, end));
+    return false;
 }
 
-String wcaiStripTagBlock(String s, String tag) {
-    if (s == null || s.length() == 0) return "";
-    String open1 = "<" + tag + ">";
-    String open2 = "<" + tag + " ";
-    String close = "</" + tag + ">";
-    String cur = s;
-    int guard = 0;
-    while (guard < 20) {
-        guard++;
-        int start = cur.indexOf(open1);
-        int s2 = cur.indexOf(open2);
-        if (start < 0 || (s2 >= 0 && s2 < start)) start = s2;
-        if (start < 0) break;
-        int end = cur.indexOf(close, start);
-        if (end < 0) break;
-        cur = cur.substring(0, start) + cur.substring(end + close.length());
+int wcaiFindXmlStart(String rawXml) {
+    int idxMsg = wcaiIndexOfTagStart(rawXml, "<msg");
+    int idxApp = wcaiIndexOfTagStart(rawXml, "<appmsg");
+    if (idxMsg >= 0 && (idxApp < 0 || idxMsg < idxApp)) return idxMsg;
+    return idxApp;
+}
+
+int wcaiIndexOfTagStart(String s, String tagPrefix) {
+    int len = s.length();
+    int tlen = tagPrefix.length();
+    for (int i = 0; i <= len - tlen; i++) {
+        if (s.charAt(i) == '<' && s.regionMatches(true, i, tagPrefix, 0, tlen)) {
+            if (i + tlen == len) return i;
+            char after = s.charAt(i + tlen);
+            if (after == '>' || after == ' ' || after == '\t' || after == '\r' || after == '\n' || after == '/') {
+                return i;
+            }
+        }
     }
-    return cur;
+    return -1;
+}
+
+/** 仅在 CDATA 之外对微信偶发的裸 & 做实体转义，供严格 XML 解析重试。 */
+String wcaiEscapeBareAmpersands(String xml) {
+    StringBuilder sb = new StringBuilder(xml.length() + 16);
+    int n = xml.length();
+    int i = 0;
+    while (i < n) {
+        if (xml.startsWith("<![CDATA[", i)) {
+            int end = xml.indexOf("]]>", i + 9);
+            if (end < 0) return null;
+            sb.append(xml, i, end + 3);
+            i = end + 3;
+            continue;
+        }
+        char c = xml.charAt(i);
+        if (c == '&') {
+            int semi = xml.indexOf(';', i + 1);
+            boolean entity = false;
+            if (semi > i + 1 && semi - i <= 10) {
+                String ent = xml.substring(i + 1, semi);
+                if (ent.equals("amp") || ent.equals("lt") || ent.equals("gt") || ent.equals("quot") || ent.equals("apos")
+                    || ent.startsWith("#")) {
+                    entity = true;
+                }
+            }
+            sb.append(entity ? "&" : "&amp;");
+            i++;
+        } else {
+            sb.append(c);
+            i++;
+        }
+    }
+    return sb.toString();
+}
+
+int wcaiDomMaxDepth(org.w3c.dom.Node node, int depth, int limit) {
+    if (depth > limit) return depth;
+    int max = depth;
+    org.w3c.dom.NodeList children = node.getChildNodes();
+    for (int i = 0; i < children.getLength(); i++) {
+        org.w3c.dom.Node child = children.item(i);
+        if (child.getNodeType() == org.w3c.dom.Node.ELEMENT_NODE) {
+            int d = wcaiDomMaxDepth(child, depth + 1, limit);
+            if (d > max) max = d;
+            if (max > limit) return max;
+        }
+    }
+    return max;
+}
+
+org.w3c.dom.Element wcaiFindAppMsgElement(org.w3c.dom.Element root) {
+    if (root == null) return null;
+    if ("appmsg".equals(root.getTagName())) return root;
+    if (!"msg".equals(root.getTagName())) return null;
+    org.w3c.dom.NodeList children = root.getChildNodes();
+    for (int i = 0; i < children.getLength(); i++) {
+        org.w3c.dom.Node n = children.item(i);
+        if (n.getNodeType() == org.w3c.dom.Node.ELEMENT_NODE && "appmsg".equals(n.getNodeName())) {
+            return (org.w3c.dom.Element) n;
+        }
+    }
+    return null;
+}
+
+org.w3c.dom.Element wcaiParseLinkDom(String xmlSlice) {
+    try {
+        javax.xml.parsers.DocumentBuilderFactory dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance();
+        try { dbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true); } catch (Throwable t) {}
+        try { dbf.setFeature("http://xml.org/sax/features/external-general-entities", false); } catch (Throwable t) {}
+        try { dbf.setFeature("http://xml.org/sax/features/external-parameter-entities", false); } catch (Throwable t) {}
+        try { dbf.setExpandEntityReferences(false); } catch (Throwable t) {}
+        try { dbf.setXIncludeAware(false); } catch (Throwable t) {}
+        javax.xml.parsers.DocumentBuilder builder = dbf.newDocumentBuilder();
+        builder.setErrorHandler(new org.xml.sax.helpers.DefaultHandler());
+        org.xml.sax.InputSource src = new org.xml.sax.InputSource(new java.io.StringReader(xmlSlice));
+        org.w3c.dom.Element root = builder.parse(src).getDocumentElement();
+        if (root == null || wcaiDomMaxDepth(root, 1, 32) > 32) return null;
+        return wcaiFindAppMsgElement(root);
+    } catch (Throwable t) {
+        return null;
+    }
 }
 
 String[] wcaiParseLinkFields(String rawXml, boolean allowEmptyType) {
     try {
         if (rawXml == null || rawXml.length() == 0 || rawXml.length() > 131072) return null;
-        String lower = rawXml.toLowerCase(java.util.Locale.ROOT);
-        if (lower.indexOf("<!doctype") >= 0 || lower.indexOf("<!entity") >= 0) return null;
-        int start = lower.indexOf("<appmsg");
+        if (wcaiHasXmlDeclarationPrefix(rawXml)) return null;
+        int start = wcaiFindXmlStart(rawXml);
         if (start < 0) return null;
-        int end = lower.indexOf("</appmsg>", start);
-        if (end < 0) return null;
-        String appSlice = rawXml.substring(start, end + 9);
+        String xmlSlice = rawXml.substring(start).trim();
+        if (xmlSlice.length() == 0) return null;
+
+        org.w3c.dom.Element appmsg = wcaiParseLinkDom(xmlSlice);
+        if (appmsg == null) {
+            String escaped = wcaiEscapeBareAmpersands(xmlSlice);
+            if (escaped != null && !escaped.equals(xmlSlice)) {
+                appmsg = wcaiParseLinkDom(escaped);
+            }
+        }
+        if (appmsg == null) return null;
 
         String typeVal = "";
         String title = "";
         String des = "";
         String url = "";
         String lowUrl = "";
-        boolean domOk = false;
-        try {
-            javax.xml.parsers.DocumentBuilderFactory dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance();
-            try { dbf.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true); } catch (Throwable t) {}
-            try { dbf.setExpandEntityReferences(false); } catch (Throwable t) {}
-            try { dbf.setXIncludeAware(false); } catch (Throwable t) {}
-            javax.xml.parsers.DocumentBuilder builder = dbf.newDocumentBuilder();
-            builder.setErrorHandler(new org.xml.sax.helpers.DefaultHandler());
-            org.xml.sax.InputSource src = new org.xml.sax.InputSource(new java.io.StringReader(appSlice));
-            org.w3c.dom.Element root = builder.parse(src).getDocumentElement();
-            if (root != null && "appmsg".equals(root.getTagName())) {
-                org.w3c.dom.NodeList children = root.getChildNodes();
-                for (int i = 0; i < children.getLength(); i++) {
-                    org.w3c.dom.Node n = children.item(i);
-                    if (n.getNodeType() != org.w3c.dom.Node.ELEMENT_NODE) continue;
-                    String name = n.getNodeName();
-                    String val = n.getTextContent();
-                    if (val == null) val = "";
-                    if ("type".equals(name) && typeVal.length() == 0) typeVal = val.trim();
-                    else if ("title".equals(name) && title.length() == 0) title = val.trim();
-                    else if ("des".equals(name) && des.length() == 0) des = val.trim();
-                    else if ("url".equals(name) && url.length() == 0) url = val.trim();
-                    else if ("lowurl".equals(name) && lowUrl.length() == 0) lowUrl = val.trim();
-                }
-                domOk = true;
-            }
-        } catch (Throwable t) {
-            domOk = false;
-        }
-        if (!domOk) {
-            String flat = wcaiStripTagBlock(appSlice, "mmreader");
-            flat = wcaiStripTagBlock(flat, "weappinfo");
-            flat = wcaiStripTagBlock(flat, "refermsg");
-            typeVal = wcaiExtractDirectTag(flat, "type");
-            title = wcaiExtractDirectTag(flat, "title");
-            des = wcaiExtractDirectTag(flat, "des");
-            url = wcaiExtractDirectTag(flat, "url");
-            lowUrl = wcaiExtractDirectTag(flat, "lowurl");
+        org.w3c.dom.NodeList children = appmsg.getChildNodes();
+        for (int i = 0; i < children.getLength(); i++) {
+            org.w3c.dom.Node n = children.item(i);
+            if (n.getNodeType() != org.w3c.dom.Node.ELEMENT_NODE) continue;
+            String name = n.getNodeName();
+            String val = n.getTextContent();
+            if (val == null) val = "";
+            if ("type".equals(name) && typeVal.length() == 0) typeVal = val.trim();
+            else if ("title".equals(name) && title.length() == 0) title = val.trim();
+            else if ("des".equals(name) && des.length() == 0) des = val.trim();
+            else if ("url".equals(name) && url.length() == 0) url = val.trim();
+            else if ("lowurl".equals(name) && lowUrl.length() == 0) lowUrl = val.trim();
         }
         if (allowEmptyType) {
             if ("6".equals(typeVal) || "19".equals(typeVal) || "33".equals(typeVal) || "36".equals(typeVal)

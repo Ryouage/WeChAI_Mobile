@@ -165,6 +165,7 @@ class OpenAiCompatibleClient(
 
     override fun chat(req: LlmRequest): LlmResponse {
         val url = endpoint()
+        EndpointPolicy.requireAllowedEndpoint(url, "模型接口地址")
         val messages = JSONArray()
         if (req.system.isNotBlank()) {
             messages.put(JSONObject().put("role", "system").put("content", req.system))
@@ -260,6 +261,7 @@ class AnthropicClient(
     override fun chat(req: LlmRequest): LlmResponse {
         val base = provider.baseUrl.trim().trimEnd('/')
         val url = if (base.endsWith("/v1/messages") || base.endsWith("/messages")) base else "$base/v1/messages"
+        EndpointPolicy.requireAllowedEndpoint(url, "模型接口地址")
         val merged = mergeRoles(req.messages)
         val messages = JSONArray()
         var first = true
@@ -352,6 +354,7 @@ class GeminiClient(
         } else {
             "$base/v1beta/models/${provider.model}:generateContent?key=${provider.apiKey}"
         }
+        EndpointPolicy.requireAllowedEndpoint(url, "模型接口地址")
         val contents = JSONArray()
         val merged = mergeRoles(req.messages)
         for (m in merged) {
@@ -431,19 +434,37 @@ class GeminiClient(
     private fun roleGroup(role: String) = if (role == LlmMessage.ASSISTANT) "assistant" else "user"
 }
 
-private val SAFE_LOWER_TOKEN = Regex("^[a-z][a-z0-9_.-]{1,39}$")
-private val SAFE_UPPER_TOKEN = Regex("^[A-Z][A-Z0-9_]{1,39}$")
+private val SAFE_UPSTREAM_CATEGORIES = mapOf(
+    "invalid_request_error" to "invalid_request_error",
+    "authentication_error" to "authentication_error",
+    "permission_error" to "permission_error",
+    "not_found_error" to "not_found_error",
+    "rate_limit_error" to "rate_limit_error",
+    "api_error" to "api_error",
+    "overloaded_error" to "overloaded_error",
+    "server_error" to "server_error",
+    "content_filter" to "content_filter",
+    "insufficient_balance" to "insufficient_balance",
+    "insufficient_quota" to "insufficient_balance",
+    "context_length_exceeded" to "context_too_long",
+    "context_too_long" to "context_too_long",
+    "rate_limit" to "rate_limit",
+    "rate_limit_exceeded" to "rate_limit_exceeded",
+    "resource_exhausted" to "RESOURCE_EXHAUSTED",
+    "invalid_argument" to "INVALID_ARGUMENT",
+    "permission_denied" to "PERMISSION_DENIED",
+    "unauthenticated" to "UNAUTHENTICATED",
+    "overloaded" to "overloaded",
+    "model_not_found" to "model_not_found",
+    "invalid_api_key" to "invalid_api_key",
+    "billing_error" to "billing_error",
+    "timeout" to "timeout",
+    "internal_error" to "server_error",
+)
 
-private fun isSafeErrorToken(raw: String): Boolean {
-    val token = raw.trim()
-    if (!SAFE_LOWER_TOKEN.matches(token) && !SAFE_UPPER_TOKEN.matches(token)) return false
-    val low = token.lowercase(Locale.ROOT)
-    if (low == "error") return false
-    if (low.startsWith("sk-") || low.startsWith("pk-") || low.startsWith("rk-") ||
-        low.startsWith("ak-") || low.startsWith("key-") || low.startsWith("tok-") || low.startsWith("bearer")
-    ) return false
-    if ("secret" in low || "password" in low || "authorization" in low) return false
-    return true
+private fun normalizeKnownErrorToken(raw: String): String {
+    val low = raw.trim().lowercase(Locale.ROOT)
+    return SAFE_UPSTREAM_CATEGORIES[low].orEmpty()
 }
 
 internal fun extractSafeUpstreamDetail(body: String): String {
@@ -453,7 +474,7 @@ internal fun extractSafeUpstreamDetail(body: String): String {
     val seenLower = HashSet<String>()
 
     fun addTag(tag: String) {
-        if (tags.size >= 2) return
+        if (tags.size >= 2 || tag.isEmpty()) return
         val low = tag.lowercase(Locale.ROOT)
         if (seenLower.add(low)) tags.add(tag)
     }
@@ -466,10 +487,8 @@ internal fun extractSafeUpstreamDetail(body: String): String {
         root.optString("code", ""),
     )
     for (candidate in candidates) {
-        val trimmed = candidate.trim()
-        if (isSafeErrorToken(trimmed)) {
-            addTag(trimmed)
-        }
+        val known = normalizeKnownErrorToken(candidate)
+        if (known.isNotEmpty()) addTag(known)
     }
 
     val rawMsg = (errObj?.optString("message", "")?.ifBlank { null } ?: root.optString("message", ""))
