@@ -49,19 +49,12 @@ adb install -r dist/WeChatAI-App-1.8.2-debug.apk
 
 ### 2.1 交付物与 sha256 校验
 
+> 为保持源码仓库精简，`dist/*.apk` 与 `dist/*.zip` 已加入 `.gitignore`，不再提交到 Git 历史；以下为当前版本本地构建/Releases 交付物的校验参考：
+
 | 交付物 | sha256 | 说明 |
 |---|---|---|
 | `dist/WeChatAI-App-1.8.2-debug.apk` | `264e5636d671a87c636cf0f20b8667fe854204f53b4aeac707567431c4d40d2f` | **当前交付（12-17 原签名，10,377,846 B）**，包含 12-17 代码审查（`d444658`）24 项全量修复、遗留账号绑定确认 UI / `POST /v1/debug/pair` 与 12-16 L1/L2 确定主语，内置插件 1.4.12 / `20261217a`，DB v4（已在 PJZ110 覆盖安装验收） |
 | `dist/WeChatAI-Plugin-1.4.12.zip` | `3772686264eac7af5a5bd1005d745922b09d74e20ef6f43b6374f3cca542844a` | **当前插件（12-17，37,487 B）**，支持登录态实时校验与代次防倒退、群展示名私密备注防御、`127.0.0.1`/`::1` 回环强制、`/ai test` 改走对话回复与严格 DOM 卡片解析，构建 `20261217a`，与当前 1.8.2 APK 内置 9 个文件及源码逐字节一致 |
-| `dist/WeChatAI-Plugin-1.4.11.zip` | `122acd9d48de271c8831ce55b910bc0ca103670b8582ed30bd7a2edadd0b4280` | **历史插件（12-15）**，支持微信链接卡片解析、移除后台 `notify()` 崩溃并增加 worker 异常兜底，构建 `20261215b` |
-| `dist/WeChatAI-Plugin-1.4.9.zip` | `7d05ffad6f22b8ac9417dc18220675dbd7ce79272c3137a8202398cd98767895` | **历史插件（12-14）**，支持手动通讯录同步，构建 20261214a |
-| `dist/WeChatAI-Plugin-1.4.8.zip` | `346bc161065b7a5d9bf45329dd11729daa4aa47b6cf6ec592ca34f4608805f49` | **历史插件（12-13）**，含分段计时，构建 20261213a |
-| `dist/WeChatAI-App-1.8.1-debug.apk` | `0530802e6f08f2a288dc806c63e01eac35d1116bebaaf969d65ca564acfe18fb` | **历史交付（12-12 原签名）**，内置插件 1.4.7/20261207c，DB v3，含插件在线状态优化 |
-| `dist/WeChatAI-Plugin-1.4.7.zip` | `12232e7f5be7b1a2488f10a5481bce54c2449830075bea9f11911644733da134` | **历史插件（12-08）**，与 12-12 APK 内置副本逐字节一致 |
-| `dist/WeChatAI-Plugin-1.4.6.zip` | `e5192aee93c16bf15040c96cd862f78cb6928e16a82cefc4f221b8f5bbb5276e` | 12-07 历史交付插件（P2-B/P2-E） |
-| `dist/WeChatAI-Plugin-1.4.3.zip` | `e41dd73a3d197601eeebbb0986504e8db4b07ce484bc0a20b80c9bd0996948f7` | 12-04 历史交付插件（机主设备仍在用，停用态） |
-| `dist/WeChatAI-App-1.7.12-debug.apk` | `8ad1ab951b7169995b6c4e3278e59ddf2b7961a4a1143ccf056ac0a191ab665b` | 历史交付，内置插件 1.3.4 |
-| `dist/WeChatAI-Plugin-1.4.2.zip` | `5cf82e2d3409ca64237e55029dac8feb01f319d8f94b20e63e1ca10b3b1db24a` | 历史交付插件 |
 
 ```bash
 # Git Bash / Linux / macOS

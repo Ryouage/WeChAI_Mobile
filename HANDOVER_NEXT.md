@@ -277,7 +277,7 @@ Android App 与 WAuxiliary 插件通过本机回环桥接。当前交付、设�
   5. C1/C3 真实模型/视觉 Key 复测均已完成，临时 Key 已从设备清除；C4 验收全用 Mock，无需真实 Key；
   6. C2 原图样本已按用户要求清理，实验记录与复验方法见 [测试报告 §15](docs/06-testing.md#15-附录phase-c2wxgf-原图解码0-号实验结论2026-11-27c2-暂停)。
   7. C3/C4 验收未收集聊天截图（日志与 Debug 接口为证据，见 [§5.4](docs/handover/history-2026-11-to-12.md#54-phase-c3-ai-主动重发最近媒体2026-11-26-2309--2315)、[§5.6](docs/handover/history-2026-11-to-12.md#56-phase-c41-视觉描述缓存--c43-成本延迟统计2026-11-27)、[§5.8](docs/handover/history-2026-11-to-12.md#58-phase-c42-媒体落库db-v2-c44-历史媒体重识别2026-11-27)）。
-- 工作区：构建产物和缓存（如 `app/build/`、`.kotlin/`、`test/plugin-harness/out/`）不要提交。`.gradle/` 也存有本机证据和回滚副本，清理时按子目录核对。保留 `dist/`、`toolchain/`、`reports/`（gitignored）和 `research/`（gitignored）。
+- 工作区：构建产物和缓存（如 `app/build/`、`.kotlin/`、`test/plugin-harness/out/`、`dist/*.apk`、`dist/*.zip`）不要提交。`.gradle/` 也存有本机证据和回滚副本，清理时按子目录核对。本地保留 `dist/`（仅二进制产物 gitignored）、`toolchain/`（gitignored）、`reports/`（gitignored）和 `research/`（gitignored）。
 - C3 历史验收结束后曾恢复 Mock、关闭 trace 并清除临时 Key。当前操作约束见首页。
 
 ---

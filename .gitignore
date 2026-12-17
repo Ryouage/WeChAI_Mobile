@@ -5,6 +5,8 @@ build/
 app/build/
 test/plugin-harness/out/
 app/src/main/assets/waplugin/
+dist/*.apk
+dist/*.zip
 
 # 本地工具链 / 调研资料（体积大，可重新获取）
 toolchain/
