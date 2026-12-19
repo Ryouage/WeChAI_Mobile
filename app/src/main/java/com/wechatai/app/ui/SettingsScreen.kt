@@ -1,5 +1,6 @@
 package com.wechatai.app.ui
 
+import com.wechatai.app.BuildConfig
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -12,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -215,7 +218,12 @@ fun SettingsScreen(
                     AlertDialog(
                         onDismissRequest = { confirmClear = false },
                         title = { Text("确认清空全部数据？") },
-                        text = { Text("将删除所有消息、记忆、摘要、人格与关系状态，且不可恢复。建议先备份。通讯录条目会在插件下次同步时重新出现。") },
+                        text = {
+                            Text(
+                                "将删除所有消息、记忆、摘要、人格与关系状态，且不可恢复。建议先备份。通讯录条目会在插件下次同步时重新出现。",
+                                modifier = Modifier.verticalScroll(rememberScrollState()),
+                            )
+                        },
                         confirmButton = {
                             TextButton(onClick = { confirmClear = false; vm.clearAllData() }) {
                                 Text("确认清空", color = WcaiRed)
@@ -228,7 +236,7 @@ fun SettingsScreen(
         }
         item {
             SectionCard("关于") {
-                Text("WeChatAI 1.0.0", style = MaterialTheme.typography.titleMedium)
+                Text("WeChatAI ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "基于 WAuxiliary（LSPosed）插件体系的微信个人 AI 智能体。\n" +
