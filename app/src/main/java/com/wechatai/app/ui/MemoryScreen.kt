@@ -4,6 +4,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -427,6 +429,7 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ContactBioCard(
     talker: String,
@@ -473,7 +476,7 @@ private fun ContactBioCard(
                     Spacer(Modifier.height(8.dp))
                     Text("群聊可见范围", style = MaterialTheme.typography.labelSmall, color = WcaiMuted)
                     Spacer(Modifier.height(4.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
                             ContactBio.VIS_PRIVATE to "仅私聊",
                             ContactBio.VIS_SELECTED_GROUPS to "指定群聊",
@@ -483,7 +486,6 @@ private fun ContactBioCard(
                                 label,
                                 selected = savedVisibility == vis,
                                 onClick = { onSaveVisibility(vis, savedAllowedGroups) },
-                                modifier = Modifier.weight(1f),
                             )
                         }
                     }
