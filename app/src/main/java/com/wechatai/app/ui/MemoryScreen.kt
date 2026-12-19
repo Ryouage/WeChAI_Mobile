@@ -306,7 +306,7 @@ fun ContactDetailScreen(vm: MainViewModel, talker: String) {
                 }
             }
         }
-        item {
+        item(key = "bio:$talker") {
             ContactBioCard(
                 talker = talker,
                 isGroup = isGroup,
@@ -440,7 +440,7 @@ private fun ContactBioCard(
 ) {
     var editing by rememberSaveable(talker) { mutableStateOf(false) }
     var draft by rememberSaveable(talker) { mutableStateOf(savedBio) }
-    var confirmClearBio by remember { mutableStateOf(false) }
+    var confirmClearBio by remember(talker) { mutableStateOf(false) }
     if (!editing) {
         SectionCard {
             Row(
@@ -520,21 +520,24 @@ private fun ContactBioCard(
                 }
             }
         }
-        if (confirmClearBio) {
-            AlertDialog(
-                onDismissRequest = { confirmClearBio = false },
-                title = { Text("清空简介？") },
-                text = { Text("将删除你手动编辑的" + (if (isGroup) "群简介" else "联系人简介") + "，不影响聊天记录、记忆与 AI 印象。") },
-                confirmButton = {
-                    TextButton(onClick = {
-                        confirmClearBio = false
-                        onSave("")
-                    }) { Text("清空", color = WcaiRed) }
-                },
-                dismissButton = { TextButton(onClick = { confirmClearBio = false }) { Text("取消") } },
-            )
-        }
-    } else {
+    }
+    if (confirmClearBio) {
+        AlertDialog(
+            onDismissRequest = { confirmClearBio = false },
+            title = { Text("清空简介？") },
+            text = { Text("将删除你手动编辑的" + (if (isGroup) "群简介" else "联系人简介并撤销群聊可见授权") + "，不影响聊天记录、记忆与 AI 印象。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClearBio = false
+                    editing = false
+                    draft = ""
+                    onSave("")
+                }) { Text("清空", color = WcaiRed) }
+            },
+            dismissButton = { TextButton(onClick = { confirmClearBio = false }) { Text("取消") } },
+        )
+    }
+    if (editing) {
         SectionCard {
             Row(
                 Modifier.fillMaxWidth(),
@@ -557,7 +560,12 @@ private fun ContactBioCard(
             Spacer(Modifier.height(6.dp))
             Text(
                 if (isGroup) "与 AI 的群摘要并行存在，AI 不会改写它。留空保存即可清空。"
-                else "与 AI 对 TA 的印象并行存在，AI 不会改写它。默认仅私聊可见，可在保存后按需授权特定群聊。",
+                else when {
+                    savedBio.isBlank() -> "默认仅私聊可见，保存后可授权群聊。"
+                    savedVisibility == ContactBio.VIS_ALL_GROUPS -> "保存后所有群聊均可使用此简介。"
+                    savedVisibility == ContactBio.VIS_SELECTED_GROUPS -> "保存后私聊和已授权的 ${savedAllowedGroups.size} 个群聊可使用此简介。"
+                    else -> "保存后仅私聊可使用此简介。"
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = WcaiMuted,
             )
@@ -566,7 +574,10 @@ private fun ContactBioCard(
                 SecondaryButton("取消", { editing = false; draft = savedBio }, Modifier.weight(1f))
                 PrimaryButton(
                     "保存",
-                    { onSave(draft); editing = false },
+                    {
+                        if (ContactBio.normalize(draft).isEmpty()) confirmClearBio = true
+                        else { onSave(draft); editing = false }
+                    },
                     Modifier.weight(1f),
                     enabled = ContactBio.normalize(draft) != savedBio,
                 )

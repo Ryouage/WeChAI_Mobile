@@ -32,6 +32,51 @@ import java.sql.DriverManager
 class ContactBioTest {
 
     @Test
+    fun deletingBioRevokesSharingAndRecreationStartsPrivate() {
+        val store = InMemoryAgentStore()
+        val id = "friend"
+        val room = "team@chatroom"
+        ContactBio.save(store, room, "群规")
+        for (vis in listOf(ContactBio.VIS_ALL_GROUPS, ContactBio.VIS_SELECTED_GROUPS)) {
+            ContactBio.save(store, id, "原简介")
+            ContactBio.saveVisibility(store, id, vis, listOf(room))
+            ContactBio.save(store, id, "修订")
+            assertEquals("修订", ContactBio.readForContext(store, id, room, true))
+            ContactBio.save(store, id, "  ")
+            assertEquals(ContactBio.VIS_PRIVATE, ContactBio.readVisibility(store, id))
+            assertTrue(ContactBio.readAllowedGroups(store, id).isEmpty())
+            assertEquals(ContactBio.VIS_PRIVATE, ContactBio.saveVisibility(store, id, vis, listOf(room)))
+            store.setMeta(ContactBio.visibilityKeyFor(id), vis)
+            store.setMeta(ContactBio.groupsKeyFor(id), room)
+            ContactBio.save(store, id, "新简介")
+            assertEquals("", ContactBio.readForContext(store, id, room, true))
+            assertEquals("新简介", ContactBio.readForContext(store, id, id, false))
+            assertEquals("群规", ContactBio.read(store, room))
+        }
+    }
+
+    @Test
+    fun ordinaryFriendWithoutBioCannotClaimOwnerEvenWithOwnerPersona() {
+        for (budget in listOf(600, 8000)) {
+            for (relation in listOf(null, PersonaEngine.initialAttitude("friend", "小李", 100L))) {
+                val prompt = PromptBuilder.buildSystem(
+                    config = AgentConfig(maxPromptChars = budget),
+                    agentName = "小满",
+                    persona = PersonaState(initialPrompt = "叫对方主人"),
+                    attitude = relation, summary = null, memories = emptyList(),
+                    toolDocs = "", now = 1700000000000L,
+                    ctx = PromptContext(contactName = "小李", isGroup = false),
+                    maxToolRounds = 2,
+                )
+                assertTrue(prompt.contains("普通联系人"))
+                assertTrue(prompt.contains("禁叫主人") || prompt.contains("不要称呼对方为「主人」"))
+                assertFalse(prompt.contains("contact_bio"))
+            }
+        }
+    }
+
+
+    @Test
     fun normalizeAndSaveHandlesTrimMultilineCapAndBlankDeletion() {
         val store = InMemoryAgentStore()
         assertEquals("", ContactBio.save(store, "", "ignored"))

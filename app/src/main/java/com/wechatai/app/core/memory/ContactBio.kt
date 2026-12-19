@@ -61,7 +61,7 @@ object ContactBio {
         allowedGroups: Collection<String> = emptySet(),
     ): String {
         if (contactId.isBlank() || contactId.endsWith("@chatroom")) return VIS_PRIVATE
-        val normalized = normalizeVisibility(visibility)
+        val normalized = if (read(store, contactId).isEmpty()) VIS_PRIVATE else normalizeVisibility(visibility)
         val visKey = visibilityKeyFor(contactId)
         val groupsKey = groupsKeyFor(contactId)
         if (normalized == VIS_PRIVATE) {
@@ -99,6 +99,10 @@ object ContactBio {
         if (contactId.isBlank()) return ""
         val normalized = normalize(raw)
         val key = keyFor(contactId)
+        // 清空时撤销授权；首次填写时也清理旧版本遗留的授权。
+        if (!contactId.endsWith("@chatroom") && (normalized.isEmpty() || read(store, contactId).isEmpty())) {
+            saveVisibility(store, contactId, VIS_PRIVATE)
+        }
         if (normalized.isEmpty()) store.deleteMeta(key) else store.setMeta(key, normalized)
         return normalized
     }
