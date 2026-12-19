@@ -67,8 +67,8 @@ git status --short 2>/dev/null | head -20 || echo "（未初始化 git）"
 # ---------- 7. 可选真机 E2E ----------
 if [ "${DEVICE_E2E:-0}" = "1" ]; then
   echo "\n[E2E] 运行真机端到端测试（如首次安装，请先在桌面手动点开一次 App）..."
-  python tools/e2e_test.py || echo "!! E2E 未全绿（按 HANDOVER_NEXT.md §9 新会话检查清单排查）"
+  python tools/e2e_test.py || echo "!! E2E 未全绿（按 AGENTS.md 与 docs/06-testing.md 排查）"
 fi
 
 echo "\n==== 恢复完成 ===="
-echo "下一步请阅读 HANDOVER_NEXT.md（唯一交接入口）：按 §9 新会话检查清单恢复环境、跑自动化基线，再按 §7.2 方向推进。"
+echo "下一步请阅读 AGENTS.md 与 HANDOVER_NEXT.md（唯一实时交接看板），按路由表按需读取专题文档与测试手册 docs/06-testing.md。"

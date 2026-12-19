@@ -82,11 +82,13 @@ bash test/plugin-harness/run.sh
 python -m unittest discover -s test/e2e-host -v
 ```
 
-设备 E2E 使用没有微信和既有资料的独立 Android 次用户。参数和准备条件见 [测试报告 §18.19](docs/06-testing.md#1819-12-06-隔离-e2e-主机验证)。
+设备 E2E 使用没有微信和既有资料的独立 Android 次用户。参数和准备条件见 [测试手册](docs/06-testing.md#6-自动化资产) 与 [2026-12 归档 §18.29](docs/archive/testing/2026-12-acceptance.md#1829-12-07-待办全量收口dist-刷新--p2-b-停读真机复现--设备-e2e-新合同--语音夹具)。
 
 ## 仓库结构
 
 ```
+AGENTS.md / CLAUDE.md    跨 Agent 协作入口与自动加载规范
+HANDOVER_NEXT.md         实时单页交接看板（SSOT，≤130 行）
 app/                     Android App（Kotlin + Compose）
   src/main/java/com/wechatai/app/core/   纯 JVM 核心：LLM 客户端、记忆、人格、工具、Agent、桥接
   src/main/java/com/wechatai/app/data/   SQLite 实现、设置仓库
@@ -97,17 +99,21 @@ plugin/WeChatAI/         WAuxiliary 插件（info.prop + main.java + src/*.java�
 test/plugin-harness/     插件 JVM 仿真测试（BeanShell + Mock WA API）
 test/e2e-host/           隔离 E2E 主机回归（Python unittest）
 tools/                   构建、Mock LLM、E2E 测试脚本
-docs/                    架构/协议/安装/记忆人格/工具安全/测试/限制
+docs/                    静态红线/架构/协议/安装/记忆人格/工具安全/测试手册/限制
+  prompts/               代码审查与新会话接力提示词
+  handover/              历史交接归档
+  archive/               历史变更日志与按月验收归档
 ```
 
 ## 文档
 
+- [静态工程红线](docs/00-invariants.md)
 - [架构设计](docs/01-architecture.md)
 - [桥接协议](docs/02-bridge-protocol.md)
 - [安装与配置](docs/03-installation.md)
 - [分层记忆与人格演化](docs/04-memory-persona.md)
 - [工具权限与安全](docs/05-tools-security.md)
-- [测试报告](docs/06-testing.md)
+- [测试与验证手册](docs/06-testing.md)
 - [已知限制](docs/07-limitations.md)
 
 ## 安全与合规
@@ -117,4 +123,4 @@ docs/                    架构/协议/安装/记忆人格/工具安全/测试/�
 - 桥接服务仅监听 127.0.0.1 并默认要求令牌；请勿关闭鉴权后在有恶意应用的设备上使用。
 - AI 回复仍可能出错，请勿将账号安全、金钱交易等重要事务交给自动回复处理。
 
-> 交接文档：`HANDOVER_NEXT.md`；新功能开发提示词：`docs/prompts/next-feature-dev.md`；代码审查提示词：`docs/prompts/code-review.md`。
+> 跨 Agent 入口：[AGENTS.md](AGENTS.md) · 实时交接看板：[HANDOVER_NEXT.md](HANDOVER_NEXT.md) · 新会话提示词：[docs/prompts/new-session.md](docs/prompts/new-session.md) · 代码审查提示词：[docs/prompts/code-review.md](docs/prompts/code-review.md)。

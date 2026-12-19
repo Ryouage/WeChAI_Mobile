@@ -1,0 +1,12 @@
+# 屏蔽大体积构建产物、本地工具链、第三方调研与冷证据，避免 Agent 检索污染上下文
+.gradle/
+.kotlin/
+build/
+app/build/
+app/src/main/assets/waplugin/
+test/plugin-harness/out/
+dist/
+toolchain/
+research/
+reports/
+__pycache__/
