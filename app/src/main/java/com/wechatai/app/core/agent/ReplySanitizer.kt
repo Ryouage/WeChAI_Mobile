@@ -7,6 +7,26 @@ object ReplySanitizer {
     private val citationTag = Regex("""\[\s*citation\s*:\s*[^\]]+\]""", RegexOption.IGNORE_CASE)
     private val bracketSourceTag = Regex("""【\d+†[^】]{0,60}】""")
 
+    // 只匹配直接称呼或肯定绑定的句式，保留否认、第三方归属和普通话题。
+    private const val SEPARATOR = """[\p{P}\p{S}\n]"""
+    private val ownerAddress = Regex(
+        """(?:^|$SEPARATOR)(?:好的?|嗯嗯?|是的?|收到|遵命|你好|亲爱的|我的|尊敬的)?小?主人(?:大人)?""" +
+            """(?=$|$SEPARATOR|[呀啊呢哦哟您你]|好(?:$|[呀啊哇]|$SEPARATOR)|早[安啊呀]|晚安)"""
+    )
+    private val ownerClaim = Regex(
+        """[你您](?:就是|才是|当然是|确实是|是)我的(?:主人(?!公)|创建者)|""" +
+            """(?:以后|那我|我会|我就|我愿意)(?:就|会|一直|还是)?(?:叫|称呼)[你您]为?主人(?!公)"""
+    )
+    private val addressFormatting = Regex("""[ \t　“”「」『』"]""")
+
+    internal fun violatesOwnerBoundary(parts: List<String>): Boolean {
+        if (parts.none { '主' in it || '创' in it }) return false
+        val text = parts.joinToString("\n").replace(addressFormatting, "")
+        val joined = text.replace("\n", "")
+        return ownerAddress.containsMatchIn(text) || ownerAddress.containsMatchIn(joined) ||
+            ownerClaim.containsMatchIn(joined)
+    }
+
     fun sanitize(raw: String, maxChars: Int, maxParts: Int): List<String> {
         val safeMaxChars = maxChars.coerceAtLeast(1)
         val safeMaxParts = maxParts.coerceAtLeast(1)

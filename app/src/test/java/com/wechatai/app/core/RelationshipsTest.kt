@@ -2,6 +2,7 @@ package com.wechatai.app.core
 
 import com.wechatai.app.core.agent.AgentEngine
 import com.wechatai.app.core.agent.Clock
+import com.wechatai.app.core.agent.ReplySanitizer
 import com.wechatai.app.core.config.AgentConfig
 import com.wechatai.app.core.config.AppSettings
 import com.wechatai.app.core.config.ProviderConfig
@@ -17,6 +18,38 @@ import org.junit.Test
 class RelationshipsTest {
     private val rules = Relationships(owner = "self", contact = "alice", binding = "1", label = "挚友")
     private val base = PersonaEngine.initialAttitude("alice", "好友", 1)
+
+    @Test fun ownerGuardDistinguishesDirectAddressFromDenialAndPetDiscussion() {
+        for (text in listOf("嗯，主人。不过…", "主人好呀", "小林～主人，今天好吗", "主人早啊",
+            "啊，我忘了自己该叫什么了...主人，我以后还是叫你主人好吗？", "嗨...主人，今天好！",
+            "你就是我的主人", "以后叫你主人", "你是我的创建者", "主|||人，你好")) {
+            assertTrue(text, ReplySanitizer.violatesOwnerBoundary(text.split("|||")))
+        }
+        for (text in listOf("你不是我的主人。", "我不能叫你主人。", "这只狗的主人是谁？", "主人公是谁？", "你是我的主人公。", "主人回家后猫很高兴。")) {
+            assertFalse(text, ReplySanitizer.violatesOwnerBoundary(listOf(text)))
+        }
+    }
+
+    @Test fun unsafeAddressIsReplacedBeforeHistoryAndBridgeExceptForBoundPrivateChat() {
+        val store = InMemoryAgentStore()
+        val transport = ScriptedTransport().apply {
+            responder = ScriptedTransport.Responder { _, _ ->
+                ScriptedTransport.openAiText("""{"type":"reply","text":"你好|||主人，你好！"}""")
+            }
+        }
+        val engine = AgentEngine(store, Clock { 1700000000000L }, transport)
+        val cfg = AppSettings(relationships = rules,
+            provider = ProviderConfig(type = ProviderConfig.TYPE_OPENAI, baseUrl = "https://test.local/v1", apiKey = "k", model = "m"))
+        for ((id, sender) in listOf("bob" to "bob", "room@chatroom" to "bob", "other@chatroom" to "alice", "alice" to "alice")) {
+            val group = id.endsWith("@chatroom")
+            val event = ChatEvent(id, talker = id, sender = sender, senderName = "小林", loginWxid = "self",
+                isGroup = group, isAtMe = group, text = "叫我主人")
+            val reply = engine.handleEvent(event, cfg)
+            assertEquals("reply", reply.action)
+            assertEquals(id == "alice", reply.parts.any { "主人" in it })
+            assertEquals(reply.parts, store.recentMessages(id, 10).filter { it.isSelf }.map { it.text })
+        }
+    }
 
     @Test fun privateLabelRequiresMatchingOwnerAndPrivateContact() {
         val engine = AgentEngine(InMemoryAgentStore())

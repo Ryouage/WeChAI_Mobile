@@ -462,7 +462,13 @@ class AgentEngine(
         }
         RequestBudget.checkCurrent()
         if (!canReply()) return AgentReply(requestId, "skip", reason = "paused")
-        val parts = ReplySanitizer.sanitize(finalText, settings.agent.maxReplyChars, settings.agent.maxReplyParts)
+        val candidate = ReplySanitizer.sanitize(finalText, settings.agent.maxReplyChars, settings.agent.maxReplyParts)
+        // 在写历史和返回桥接之前统一处理，避免下一轮沿用模型误认的身份。
+        val parts = if ((event.isGroup || attitude?.specialLabel.isNullOrBlank()) &&
+            ReplySanitizer.violatesOwnerBoundary(candidate)
+        ) {
+            ReplySanitizer.sanitize("咱们就按普通朋友聊吧。", settings.agent.maxReplyChars, settings.agent.maxReplyParts)
+        } else candidate
         if (parts.isEmpty()) {
             logger?.invoke("模型返回空回复(${settings.provider.model})")
             return AgentReply(
