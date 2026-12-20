@@ -39,6 +39,7 @@ data class PromptContext(
     val localWebSearchEnabled: Boolean = false,
     /** 私聊联系人的其他历史别名/微信昵称（仅私聊有效） */
     val contactAliases: List<String> = emptyList(),
+    val naturalTool: String? = null,
 )
 
 data class BuiltPrompt(
@@ -234,7 +235,7 @@ object PromptBuilder {
             append(resendBlock)
             append(rulesBlock)
         }
-        if (max <= 0 || fullUnbounded.length <= max) {
+        if (ctx.naturalTool == null && (max <= 0 || fullUnbounded.length <= max)) {
             return BuiltPrompt(
                 system = fullUnbounded,
                 nativeWebSearchAllowed = ctx.nativeWebSearch,
@@ -256,6 +257,19 @@ object PromptBuilder {
         // 工具协议和清单不可拆分，否则小模型可能照抄示例中的占位工具名。
         val compactTools = toolsBlock +
             "仅在必要时调用上述已授权工具，JSON 字段 type 为 tool，tool 填实际名称，args 填参数对象，最多${maxToolRounds}次。\n"
+        val action = ctx.naturalTool
+        if (action != null && maxToolRounds > 0 && toolDocs.isNotBlank()) {
+            // 单项调用不需要人设、旧对话摘要或外部联网能力，保留身份边界和原始输入。
+            val instruction = identityBlock + compactBoundaryBlock + compactMedia + compactResend +
+                "当前时间：" + date(now, "yyyy年M月d日 HH:mm") + "\n" +
+                "本轮只生成工具调用，不要直接回答、猜测时间或根据聊天记录编造笔记。\n" +
+                toolDocs + "参数由应用从用户原文提取。请求与操作一致时只输出下面一行 JSON，不要代码块：\n" +
+                """{"type":"tool","tool":"$action","args":{}}"""
+            if (instruction.length <= max) {
+                return BuiltPrompt(instruction, nativeWebSearchAllowed = false, nativeReadUrlAllowed = false,
+                    localWebSearchAllowed = false, localToolsAllowed = true)
+            }
+        }
         val compactRules = "结合上下文直接回答最后一条用户消息，不复述上次回复。遵守身份边界，普通联系人和群成员一律用“你”，不要套用人设里的专属称呼。\n" +
             "只输出 JSON：{\"type\":\"reply\",\"text\":\"回复\"}。不得编造、泄露隐私或提自己是 AI。\n" +
             "当前时间：" + date(now, "yyyy年M月d日 HH:mm") + "\n"

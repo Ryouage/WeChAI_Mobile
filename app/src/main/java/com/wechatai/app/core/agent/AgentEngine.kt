@@ -239,7 +239,10 @@ class AgentEngine(
         val memories = MemoryRetrieval.retrieve(store, contactId, memQuery, settings.agent.memoryTopK, now)
         val nativeWebSearch = settings.provider.hasNativeWebSearch()
         val nativeReadUrl = settings.provider.hasNativeReadUrl()
-        val requestedTool = toolRegistry.requestedTool(event.text)
+        val natural = if (event.msgType == ChatEvent.MSG_TYPE_TEXT) NaturalToolRequest.detect(
+            event.text, history.lastOrNull { !it.isSelf && it.sender == event.sender }?.text
+        ) else null
+        val requestedTool = natural?.tool ?: toolRegistry.requestedTool(event.text)
         val excludedTools = toolRegistry.otherTools(requestedTool) +
             if (nativeWebSearch) setOf(WebSearchTool.NAME) else emptySet()
         val localWebSearchEnabled = WebSearchTool.NAME !in excludedTools && settings.tools.isAllowed(WebSearchTool.NAME) && settings.search.isConfigured()
@@ -286,6 +289,7 @@ class AgentEngine(
                 nativeReadUrl = nativeReadUrl,
                 localWebSearchEnabled = localWebSearchEnabled,
                 contactAliases = contactAliases,
+                naturalTool = natural?.tool,
             ),
             maxToolRounds = settings.agent.maxToolRounds,
         )
@@ -296,7 +300,9 @@ class AgentEngine(
         }
 
         val messages = ArrayList<LlmMessage>()
-        for (h in history.dropWhile { it.isSelf }) {
+        // 明确操作已经按同一发言者的上下文消歧，旧回复不能替代本轮查询结果。
+        val chatHistory = if (natural == null) history.dropWhile { it.isSelf } else emptyList()
+        for (h in chatHistory) {
             val content = if (event.isGroup && !h.isSelf) h.senderName.ifBlank { h.sender } + "：" + h.text else h.text
             messages.add(LlmMessage(if (h.isSelf) LlmMessage.ASSISTANT else LlmMessage.USER, content))
         }
@@ -361,8 +367,9 @@ class AgentEngine(
                 RequestBudget.checkCurrent()
                 if (requestedTool != null && (!settings.tools.isAllowed(requestedTool) ||
                         requestedTool in effectiveExcludedTools || !builtPrompt.localToolsAllowed ||
-                        settings.agent.maxToolRounds <= 0)) {
-                    finalText = "这次无法使用 $requestedTool，没有执行。"
+                        settings.agent.maxToolRounds <= 0 ||
+                        (natural?.note != null && !sessionWriteAllowed(event.talker)))) {
+                    finalText = natural?.response(false, "") ?: "这次无法使用 $requestedTool，没有执行。"
                     break
                 }
                 if (!canReply()) return AgentReply(requestId, "skip", reason = "paused")
@@ -372,7 +379,7 @@ class AgentEngine(
                 val parsed = ToolProtocol.parse(resp.text)
                 if (requestedTool != null && traces.isEmpty() &&
                     (parsed !is ParsedOutput.ToolCall || parsed.tool != requestedTool)) {
-                    finalText = "这次没有执行 $requestedTool。"
+                    finalText = natural?.response(false, "") ?: "这次没有执行 $requestedTool。"
                     break
                 }
                 when (parsed) {
@@ -443,9 +450,13 @@ class AgentEngine(
                             },
                         )
                         val result = timing.measure("app_tool") {
-                            toolRegistry.execute(parsed.tool, parsed.args, toolSettings.tools, ctx, effectiveExcludedTools)
+                            toolRegistry.execute(parsed.tool, natural?.args() ?: parsed.args, toolSettings.tools, ctx, effectiveExcludedTools)
                         }
                         traces.add(ToolTrace(toolRegistry.safeToolName(parsed.tool), result.ok, summary = "结果 ${result.output.length} 字"))
+                        if (natural != null) {
+                            finalText = natural.response(result.ok, result.output)
+                            break
+                        }
                         if (requestedTool == "time_now" && parsed.tool == requestedTool && ONLY_RESULT.containsMatchIn(event.text)) {
                             finalText = if (result.ok) result.output else "这次没能查到时间。"
                             break
@@ -676,7 +687,10 @@ class AgentEngine(
         val memories = MemoryRetrieval.retrieve(store, event.talker, event.text, settings.agent.memoryTopK, clock.now())
         val nativeWebSearch = settings.provider.hasNativeWebSearch()
         val nativeReadUrl = settings.provider.hasNativeReadUrl()
-        val requestedTool = toolRegistry.requestedTool(event.text)
+        val natural = if (event.msgType == ChatEvent.MSG_TYPE_TEXT) NaturalToolRequest.detect(
+            event.text, store.recentMessages(event.talker, settings.agent.maxHistoryMessages.coerceIn(0, 120)).lastOrNull { !it.isSelf && it.sender == event.sender }?.text
+        ) else null
+        val requestedTool = natural?.tool ?: toolRegistry.requestedTool(event.text)
         val excludedTools = toolRegistry.otherTools(requestedTool) +
             if (nativeWebSearch) setOf(WebSearchTool.NAME) else emptySet()
         val localWebSearchEnabled = WebSearchTool.NAME !in excludedTools && settings.tools.isAllowed(WebSearchTool.NAME) && settings.search.isConfigured()
@@ -701,6 +715,7 @@ class AgentEngine(
                 nativeReadUrl = nativeReadUrl,
                 localWebSearchEnabled = localWebSearchEnabled,
                 contactAliases = contactAliases,
+                naturalTool = natural?.tool,
             ),
             settings.agent.maxToolRounds,
         )
