@@ -193,7 +193,10 @@ class NoteListTool : AgentTool {
     override val description = "列出最近保存的个人笔记"
     override val argsHint = "{}"
     override fun run(ctx: ToolContext, args: JSONObject): ToolResult {
-        val notes = ctx.store.notesFor(ctx.contactId, args.optInt("limit", 10).coerceIn(1, 10))
+        val offset = args.optInt("offset", 0).coerceIn(0, 9)
+        val limit = args.optInt("limit", 10).coerceIn(1, 10 - offset)
+        val notes = ctx.store.notesFor(ctx.contactId, offset + limit).drop(offset)
+        if (offset > 0 && notes.isEmpty()) return ToolResult(true, "（没有更早的笔记）", "0 条")
         if (notes.isEmpty()) return ToolResult(true, "（暂无笔记）", "0 条")
         val sb = StringBuilder()
         notes.forEach { sb.append("- ").append(it.text).append('\n') }
@@ -363,8 +366,11 @@ class ToolRegistry(private val store: AgentStore) {
     fun requestedTool(text: String): String? =
         directRequest.find(text.trimStart())?.groupValues?.get(1)?.takeIf { it in byName }
 
-    fun otherTools(requested: String?): Set<String> =
-        if (requested == null) emptySet() else byName.keys - requested
+    fun otherTools(requested: String?, quotedNote: Boolean = false): Set<String> = when {
+        quotedNote -> byName.keys.toSet()
+        requested == null -> emptySet()
+        else -> byName.keys - requested
+    }
 
     fun toolDocs(permissions: ToolPermissions, reflection: Boolean = false, excludeTools: Set<String> = emptySet()): String {
         val sb = StringBuilder()

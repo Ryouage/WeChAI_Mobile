@@ -41,6 +41,7 @@ import com.wechatai.app.core.model.ToolTrace
 import com.wechatai.app.core.model.validMessageTimestamp
 import com.wechatai.app.core.persona.PersonaEngine
 import com.wechatai.app.core.tools.MemorySaveTool
+import com.wechatai.app.core.tools.NoteAddTool
 import com.wechatai.app.core.tools.ToolContext
 import com.wechatai.app.core.tools.ToolRegistry
 import com.wechatai.app.core.tools.WebSearchTool
@@ -234,16 +235,18 @@ class AgentEngine(
         }
 
         val historyLimit = settings.agent.maxHistoryMessages.coerceIn(0, 120)
-        val history = mergeHistory(store.recentMessages(event.talker, historyLimit + 1), event.history, historyLimit, event, rowEventId, now, login)
+        val storedHistory = store.recentMessages(event.talker, historyLimit + 1)
+        val history = mergeHistory(storedHistory, event.history, historyLimit, event, rowEventId, now, login)
         val memQuery = (event.text + " " + history.takeLast(3).joinToString(" ") { it.text }).take(600)
         val memories = MemoryRetrieval.retrieve(store, contactId, memQuery, settings.agent.memoryTopK, now)
         val nativeWebSearch = settings.provider.hasNativeWebSearch()
         val nativeReadUrl = settings.provider.hasNativeReadUrl()
         val natural = if (event.msgType == ChatEvent.MSG_TYPE_TEXT) NaturalToolRequest.detect(
-            event.text, history.lastOrNull { !it.isSelf && it.sender == event.sender }?.text
+            event.text, NaturalToolRequest.priorNote(storedHistory, event.sender, rowEventId)
         ) else null
-        val requestedTool = natural?.tool ?: toolRegistry.requestedTool(event.text)
-        val excludedTools = toolRegistry.otherTools(requestedTool) +
+        val quotedNote = NaturalToolRequest.quotedRequest(event.text)
+        val requestedTool = if (quotedNote) null else natural?.tool ?: toolRegistry.requestedTool(event.text)
+        val excludedTools = toolRegistry.otherTools(requestedTool, quotedNote) +
             if (nativeWebSearch) setOf(WebSearchTool.NAME) else emptySet()
         val localWebSearchEnabled = WebSearchTool.NAME !in excludedTools && settings.tools.isAllowed(WebSearchTool.NAME) && settings.search.isConfigured()
         val toolDocs = toolRegistry.toolDocs(settings.tools, false, excludedTools)
@@ -290,6 +293,7 @@ class AgentEngine(
                 localWebSearchEnabled = localWebSearchEnabled,
                 contactAliases = contactAliases,
                 naturalTool = natural?.tool,
+                quotedNote = quotedNote,
             ),
             maxToolRounds = settings.agent.maxToolRounds,
         )
@@ -357,13 +361,24 @@ class AgentEngine(
             return response
         }
         val traces = ArrayList<ToolTrace>()
-        var finalText = ""
+        val clarification = if (natural == null && event.msgType == ChatEvent.MSG_TYPE_TEXT) {
+            NaturalToolRequest.clarification(event.text) {
+                val current = liveSettings?.invoke() ?: settings
+                current.agent.maxToolRounds > 0 && current.tools.isAllowed(NoteAddTool.NAME) &&
+                    sessionWriteAllowed(event.talker)
+            } ?: if (NaturalToolRequest.missingMeetingTime(
+                    event.text,
+                    history.asSequence().filterNot { it.isSelf }.map { it.text } +
+                        memories.asSequence().map { it.text } + sequenceOf(summary?.summary.orEmpty(), contactBio, groupBio)
+                )) "我还不确定会议时间，能把会议通知发我看看吗？" else null
+        } else null
+        var finalText = clarification.orEmpty()
         var pendingResend = false
         var lastErr: LlmException? = null
         var latency = 0L
         try {
             var rounds = 0
-            while (true) {
+            while (clarification == null) {
                 RequestBudget.checkCurrent()
                 if (requestedTool != null && (!settings.tools.isAllowed(requestedTool) ||
                         requestedTool in effectiveExcludedTools || !builtPrompt.localToolsAllowed ||
@@ -492,6 +507,7 @@ class AgentEngine(
         }
         RequestBudget.checkCurrent()
         if (!canReply()) return AgentReply(requestId, "skip", reason = "paused")
+        if (quotedNote) finalText = NaturalToolRequest.checkQuotedReply(event.text, finalText)
         val enforceBoundary = event.isGroup || attitude?.specialLabel.isNullOrBlank()
         val replyText = if (enforceBoundary) ReplySanitizer.removeRedundantAddress(finalText) else finalText
         val candidate = ReplySanitizer.sanitize(replyText, settings.agent.maxReplyChars, settings.agent.maxReplyParts)
@@ -688,10 +704,14 @@ class AgentEngine(
         val nativeWebSearch = settings.provider.hasNativeWebSearch()
         val nativeReadUrl = settings.provider.hasNativeReadUrl()
         val natural = if (event.msgType == ChatEvent.MSG_TYPE_TEXT) NaturalToolRequest.detect(
-            event.text, store.recentMessages(event.talker, settings.agent.maxHistoryMessages.coerceIn(0, 120)).lastOrNull { !it.isSelf && it.sender == event.sender }?.text
+            event.text, NaturalToolRequest.priorNote(
+                store.recentMessages(event.talker, settings.agent.maxHistoryMessages.coerceIn(0, 120)),
+                event.sender, event.eventId
+            )
         ) else null
-        val requestedTool = natural?.tool ?: toolRegistry.requestedTool(event.text)
-        val excludedTools = toolRegistry.otherTools(requestedTool) +
+        val quotedNote = NaturalToolRequest.quotedRequest(event.text)
+        val requestedTool = if (quotedNote) null else natural?.tool ?: toolRegistry.requestedTool(event.text)
+        val excludedTools = toolRegistry.otherTools(requestedTool, quotedNote) +
             if (nativeWebSearch) setOf(WebSearchTool.NAME) else emptySet()
         val localWebSearchEnabled = WebSearchTool.NAME !in excludedTools && settings.tools.isAllowed(WebSearchTool.NAME) && settings.search.isConfigured()
         val lastMedia = lastMediaProvider?.invoke(event.talker)
@@ -716,6 +736,7 @@ class AgentEngine(
                 localWebSearchEnabled = localWebSearchEnabled,
                 contactAliases = contactAliases,
                 naturalTool = natural?.tool,
+                quotedNote = quotedNote,
             ),
             settings.agent.maxToolRounds,
         )
