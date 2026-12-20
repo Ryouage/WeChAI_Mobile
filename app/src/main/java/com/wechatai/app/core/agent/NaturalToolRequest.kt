@@ -55,11 +55,9 @@ internal data class NaturalToolRequest(val tool: String, val note: String? = nul
                 ("开会" in it || "会议" in it || "会" in it && "约" in it) && meetingTime.containsMatchIn(it)
             }
 
-        private val quotedNote = Regex("""[“「『"‘][^”」』"’\n]*笔记[^”」』"’\n]*[”」』"’]""")
-        private val savedClaim = Regex("""(?:记下来了?|记好了|已(?:经)?(?:为你|帮你)?(?:记下|保存|记录)|保存好了|存好了)""")
+        private val savedClaim = Regex("""(?:我(?:会|将|来|帮你)?(?:记下|记录|保存|写入)|记下来了?|记好了|已(?:经)?(?:为你|帮你)?(?:记下|保存|记录)|保存好了|存好了)""")
 
-        fun quotedRequest(text: String): Boolean = quotedNote.containsMatchIn(text) &&
-            ("翻译" in text || "怎么说" in text || "什么意思" in text || "他说" in text || "她说" in text)
+        fun quotedRequest(text: String): Boolean = LanguageRequest.resolve(text) != null
 
         fun checkQuotedReply(text: String, reply: String): String {
             if (!savedClaim.containsMatchIn(reply)) return reply

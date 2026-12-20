@@ -592,3 +592,12 @@ JVM 427、插件仿真 209、主机测试 22 项通过，App 和测试 APK 已�
    - 执行 `adb install -r` 覆盖安装新 APK（`Success`），user 999 `AgentService` 自动恢复并监听 `127.0.0.1:18766`；随后仅推送 9 个插件文件更新分身插件至 `1.4.12 / 20261217a`（不覆盖 `config.prop`）并仅重启 user 999 微信，`plugin.log` 记录 `WeChatAI 微信智能体 v1.4.12 已加载 · 构建 20261217a` 及「已从 App 同步配置」。
    - **桥接鉴权与遗留账号确认**：无令牌请求 `/v1/ping` 返回 `401 unauthorized`，带令牌返回 `200`（`version=1.8.2`、`engine=ready`、`paused=false`、`token_required=true`）；确认绑定前 `/v1/debug/state` 正确拦截 `LEGACY_UNBOUND`（`paired_login_wxid=""`、`account_mismatch=true`），调用带令牌 `POST /v1/debug/pair` 返回 `200 ok=true` 后复查 `paired_login_wxid` 非空、`account_mismatch=false`、`plugin_ver=1.4.12`，全部密钥/令牌字段保持掩码脱敏。
    - **部署前后状态核对**：installed APK 与 `dist/WeChatAI-App-1.8.2-debug.apk` 逐字节一致；user 0 设置（`a6701ed9137d`）、DB 表数据（升级至 v4，全表 0 行）、后台停止态（`RemoteDisconnected`）及机主微信主/push 进程 PID（`9486` / `25219`）全部未动；user 999 设置（`db5a0e502794`）、DB v4 全部业务表行数与内容 SHA-256（`messages=161`、`memories=20`、`summaries=1`、`attitudes=4`、`contacts=4`）安装前后逐字节完全一致，`config.prop` 全文 28 键除插件运行时写入的 `wcai_last_sync_at` 外无任何改动。本轮证据与回退包保存在 `.gradle/review-fix-1217/`。
+
+### 18.46 PJZ110 原签名覆盖部署
+
+2026-12-20。版本、当前 APK 与回退包摘要见 [交接看板](../../../HANDOVER_NEXT.md#1-当前基线快照)。
+
+- 安装前从设备提取原 APK，确认与上次交付物一致。发现分身自动语音识别已开启，按用户明确选择在分身模型页关闭。核对仅 ASR 的 enabled、consent 变为 false，模型配置、其他设置和机主配置未变。
+- 强制重跑 App JVM 全量回归和 Debug 构建通过。使用原调试证书签名，核对签名、程序载荷和内置插件。指定分身用户保留数据覆盖安装，机主和分身共用更新后的 APK。未推送插件、未重启微信。
+- 回读已安装 APK 哈希与本地交付包一致。两用户配置与关闭 ASR 后的快照相同。分身消息、记忆、联系人及人格版本安装前后均为 161、20、6、3。机主暂停，分身自动回复开启，分身首页显示、前台服务运行、桥接 ready，未鉴权返回 401，鉴权后返回 200，账号已绑定且无错配。观察到更新后微信插件自然上报心跳。
+- 在设备独立进程中加载已安装 APK，用虚构文本检查翻译路由、缺省语言追问、引用隔离、标识符还原、真实指令识别及撤回。临时测试文件已移除。未向真实会话注入事件，未发微信消息，未上传语音；双模型对话结果来自隔离模拟器。

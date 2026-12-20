@@ -36,10 +36,10 @@ export ANDROID_HOME="${ANDROID_HOME:-$PWD/toolchain/android-sdk}"
 
 ## 2. 安装 App
 
-> 当前交付为 App **1.8.2**（versionCode 32，debug，DB v4，12-17 代码审查全量修复原签名版）和插件 **1.4.12 / `20261217a`**。协议 v1 不变。完整的账号固定配对、全链路隔离与本地安全加固需要同时更新 App 和插件。安装 APK 不会替换微信已加载的插件；若在**已有旧数据（升级安装）**的实例上首次启用新版本，触发 `LEGACY_UNBOUND` 保护时需在 App「首页 → 连接详情 → 确认绑定当前账号」或 debug 接口 `POST /v1/debug/pair` 确认归属账号后方可恢复自动回复与同步。
+> 当前交付版本、证书与哈希见 [交接看板](../HANDOVER_NEXT.md#1-当前基线快照)。完整的账号固定配对、全链路隔离与本地安全加固需要同时更新 App 和插件。安装 APK 不会替换微信已加载的插件；若在**已有旧数据（升级安装）**的实例上首次启用新版本，触发 `LEGACY_UNBOUND` 保护时需在 App「首页 → 连接详情 → 确认绑定当前账号」或 debug 接口 `POST /v1/debug/pair` 确认归属账号后方可恢复自动回复与同步。
 >
 > 早期 Phase B / C1 / C3 / C4 功能演进与数据库迁移细节已归档至 [历史版本变更日志](archive/changelog-2026-11-to-12.md)。
-> Phase A/B/C1 的早期验收记录见 Git 历史及 [2026-11 测试归档 §10–§12](archive/testing/2026-11-phase-a-to-c4.md#10-phase-a-图片表情包真机验收记录2026-11-25)。当前交付物校验见下表。
+> Phase A/B/C1 的早期验收记录见 Git 历史及 [2026-11 测试归档 §10–§12](archive/testing/2026-11-phase-a-to-c4.md#10-phase-a-图片表情包真机验收记录2026-11-25)。当前交付物校验见下节。
 
 ```bash
 adb install -r app/build/outputs/apk/debug/app-debug.apk
@@ -49,12 +49,7 @@ adb install -r dist/WeChatAI-App-1.8.2-debug.apk
 
 ### 2.1 交付物与 sha256 校验
 
-> 为保持源码仓库精简，`dist/*.apk` 与 `dist/*.zip` 已加入 `.gitignore`，不再提交到 Git 历史；以下为当前版本本地构建/Releases 交付物的校验参考：
-
-| 交付物 | sha256 | 说明 |
-|---|---|---|
-| `dist/WeChatAI-App-1.8.2-debug.apk` | `264e5636d671a87c636cf0f20b8667fe854204f53b4aeac707567431c4d40d2f` | **当前交付（12-17 原签名，10,377,846 B）**，包含 12-17 代码审查（`d444658`）24 项全量修复、遗留账号绑定确认 UI / `POST /v1/debug/pair` 与 12-16 L1/L2 确定主语，内置插件 1.4.12 / `20261217a`，DB v4（已在 PJZ110 覆盖安装验收） |
-| `dist/WeChatAI-Plugin-1.4.12.zip` | `3772686264eac7af5a5bd1005d745922b09d74e20ef6f43b6374f3cca542844a` | **当前插件（12-17，37,487 B）**，支持登录态实时校验与代次防倒退、群展示名私密备注防御、`127.0.0.1`/`::1` 回环强制、`/ai test` 改走对话回复与严格 DOM 卡片解析，构建 `20261217a`，与当前 1.8.2 APK 内置 9 个文件及源码逐字节一致 |
+> 本地 APK 与插件 ZIP 由 Git 忽略。请将下列命令的输出与 [交接看板](../HANDOVER_NEXT.md#1-当前基线快照) 核对。同版本号的不同构建以哈希区分。已有安装仅使用与原证书匹配的 APK 覆盖更新，勿直接使用另一台机器的默认调试签名。
 
 ```bash
 # Git Bash / Linux / macOS
@@ -63,7 +58,7 @@ sha256sum dist/WeChatAI-App-1.8.2-debug.apk dist/WeChatAI-Plugin-1.4.12.zip
 Get-FileHash dist\WeChatAI-App-1.8.2-debug.apk, dist\WeChatAI-Plugin-1.4.12.zip -Algorithm SHA256
 ```
 
-> 安装前核对 SHA-256。当前 12-17 真机安装包与上表 1.8.2 APK 逐字节一致，内置的 9 个文件与插件 1.4.12 ZIP 及源码完全一致，已在 PJZ110 完成覆盖安装与分身插件升级验收，详见 [2026-12 验收归档 §18.45](archive/testing/2026-12-acceptance.md#1845-12-17-代码审查d44465824-项全量修复回归验证与真机部署验收)、[§18.43](archive/testing/2026-12-acceptance.md#1843-12-16-初始人设省略默认名小满修复与真机覆盖安装)、[§18.42](archive/testing/2026-12-acceptance.md#1842-12-15-deepseek-原生联网读链接微信链接卡片与真机稳定性验收) 与 [§18.41](archive/testing/2026-12-acceptance.md#1841-12-14-跨群个人关系非好友转好友继承与私聊闭环真机验收)。
+> 本次覆盖仅更新 App，保留原插件及配置。详见 [PJZ110 覆盖验收](archive/testing/2026-12-acceptance.md#1846-pjz110-原签名覆盖部署)。
 >
 > **历史版本变更日志（App 1.5.0 ~ 1.8.1）**：已无损归档至 [docs/archive/changelog-2026-11-to-12.md](archive/changelog-2026-11-to-12.md)，含通讯录同步、语音 ASR、模型页/视觉 UI 改版、备份加固、记忆开关与慢请求保护说明。
 

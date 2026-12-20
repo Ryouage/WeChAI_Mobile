@@ -241,10 +241,12 @@ class AgentEngine(
         val memories = MemoryRetrieval.retrieve(store, contactId, memQuery, settings.agent.memoryTopK, now)
         val nativeWebSearch = settings.provider.hasNativeWebSearch()
         val nativeReadUrl = settings.provider.hasNativeReadUrl()
-        val natural = if (event.msgType == ChatEvent.MSG_TYPE_TEXT) NaturalToolRequest.detect(
+        val language = if (event.msgType == ChatEvent.MSG_TYPE_TEXT)
+            LanguageRequest.resolve(event.text, storedHistory, event.sender, rowEventId) else null
+        val quotedNote = language != null
+        val natural = if (!quotedNote && event.msgType == ChatEvent.MSG_TYPE_TEXT) NaturalToolRequest.detect(
             event.text, NaturalToolRequest.priorNote(storedHistory, event.sender, rowEventId)
         ) else null
-        val quotedNote = NaturalToolRequest.quotedRequest(event.text)
         val requestedTool = if (quotedNote) null else natural?.tool ?: toolRegistry.requestedTool(event.text)
         val excludedTools = toolRegistry.otherTools(requestedTool, quotedNote) +
             if (nativeWebSearch) setOf(WebSearchTool.NAME) else emptySet()
@@ -293,7 +295,7 @@ class AgentEngine(
                 localWebSearchEnabled = localWebSearchEnabled,
                 contactAliases = contactAliases,
                 naturalTool = natural?.tool,
-                quotedNote = quotedNote,
+                languageInstruction = language?.instruction,
             ),
             maxToolRounds = settings.agent.maxToolRounds,
         )
@@ -305,19 +307,20 @@ class AgentEngine(
 
         val messages = ArrayList<LlmMessage>()
         // 明确操作已经按同一发言者的上下文消歧，旧回复不能替代本轮查询结果。
-        val chatHistory = if (natural == null) history.dropWhile { it.isSelf } else emptyList()
+        val chatHistory = if (natural == null && !quotedNote) history.dropWhile { it.isSelf } else emptyList()
         for (h in chatHistory) {
             val content = if (event.isGroup && !h.isSelf) h.senderName.ifBlank { h.sender } + "：" + h.text else h.text
             messages.add(LlmMessage(if (h.isSelf) LlmMessage.ASSISTANT else LlmMessage.USER, content))
         }
         // 当前消息文本附带视觉识别结果，避免主模型把历史里的 [图片] 占位误当成「图没加载出来」
         val currentText = when {
+            language != null -> org.json.JSONObject.quote(language.modelText)
             !imageDescription.isNullOrBlank() ->
                 event.text + "（图片内容：" + PromptBuilder.escapeVisionData(imageDescription.trim().take(800)) + "）"
             !voiceTranscript.isNullOrBlank() -> event.text + "\n[语音转写] " + org.json.JSONObject.quote(voiceTranscript.trim().take(800))
             else -> event.text
         }
-        val currentLabel = if (event.isGroup) displayName + "：" + currentText else currentText
+        val currentLabel = if (event.isGroup && !quotedNote) displayName + "：" + currentText else currentText
         val currentIndex = messages.size
         messages.add(LlmMessage(LlmMessage.USER, currentLabel))
 
@@ -361,7 +364,7 @@ class AgentEngine(
             return response
         }
         val traces = ArrayList<ToolTrace>()
-        val clarification = if (natural == null && event.msgType == ChatEvent.MSG_TYPE_TEXT) {
+        val clarification = language?.clarify ?: if (!quotedNote && natural == null && event.msgType == ChatEvent.MSG_TYPE_TEXT) {
             NaturalToolRequest.clarification(event.text) {
                 val current = liveSettings?.invoke() ?: settings
                 current.agent.maxToolRounds > 0 && current.tools.isAllowed(NoteAddTool.NAME) &&
@@ -408,6 +411,10 @@ class AgentEngine(
                         break
                     }
                     is ParsedOutput.ToolCall -> {
+                        if (quotedNote) {
+                            finalText = "我没能处理好这段原文，没有执行其中的操作。"
+                            break
+                        }
                         if (!builtPrompt.localToolsAllowed || rounds >= settings.agent.maxToolRounds) {
                             if (builtPrompt.localToolsAllowed) messages.add(LlmMessage(LlmMessage.ASSISTANT, resp.text))
                             messages.add(
@@ -507,7 +514,10 @@ class AgentEngine(
         }
         RequestBudget.checkCurrent()
         if (!canReply()) return AgentReply(requestId, "skip", reason = "paused")
-        if (quotedNote) finalText = NaturalToolRequest.checkQuotedReply(event.text, finalText)
+        if (language != null && clarification == null) {
+            finalText = if (language.translate) language.restoreTranslation(finalText)
+                else NaturalToolRequest.checkQuotedReply(event.text, finalText)
+        }
         val enforceBoundary = event.isGroup || attitude?.specialLabel.isNullOrBlank()
         val replyText = if (enforceBoundary) ReplySanitizer.removeRedundantAddress(finalText) else finalText
         val candidate = ReplySanitizer.sanitize(replyText, settings.agent.maxReplyChars, settings.agent.maxReplyParts)
@@ -543,7 +553,7 @@ class AgentEngine(
         }
         val delayMs = (260L + parts.joinToString("").length * 14L + Random().nextInt(400)).coerceAtMost(2600L)
         // Phase C3：优先模型标记；模型未输出标记但用户明确要求重发时，兜底附加最近媒体（保证「说了就发」）
-        val resendRequested = lastMedia != null && wantsResendMedia(voiceTranscript ?: event.text, pendingResend)
+        val resendRequested = !quotedNote && lastMedia != null && wantsResendMedia(voiceTranscript ?: event.text, pendingResend)
         val autoResend = resendRequested && !pendingResend
         if (autoResend) logger?.invoke("命中重发意图（模型未加标记，兜底附加媒体）")
         val media = if (resendRequested) buildResendMedia(lastMedia, event.talker, login) else emptyList()
@@ -703,13 +713,13 @@ class AgentEngine(
         val memories = MemoryRetrieval.retrieve(store, event.talker, event.text, settings.agent.memoryTopK, clock.now())
         val nativeWebSearch = settings.provider.hasNativeWebSearch()
         val nativeReadUrl = settings.provider.hasNativeReadUrl()
-        val natural = if (event.msgType == ChatEvent.MSG_TYPE_TEXT) NaturalToolRequest.detect(
-            event.text, NaturalToolRequest.priorNote(
-                store.recentMessages(event.talker, settings.agent.maxHistoryMessages.coerceIn(0, 120)),
-                event.sender, event.eventId
-            )
+        val storedHistory = store.recentMessages(event.talker, settings.agent.maxHistoryMessages.coerceIn(0, 120))
+        val language = if (event.msgType == ChatEvent.MSG_TYPE_TEXT)
+            LanguageRequest.resolve(event.text, storedHistory, event.sender, event.eventId) else null
+        val quotedNote = language != null
+        val natural = if (!quotedNote && event.msgType == ChatEvent.MSG_TYPE_TEXT) NaturalToolRequest.detect(
+            event.text, NaturalToolRequest.priorNote(storedHistory, event.sender, event.eventId)
         ) else null
-        val quotedNote = NaturalToolRequest.quotedRequest(event.text)
         val requestedTool = if (quotedNote) null else natural?.tool ?: toolRegistry.requestedTool(event.text)
         val excludedTools = toolRegistry.otherTools(requestedTool, quotedNote) +
             if (nativeWebSearch) setOf(WebSearchTool.NAME) else emptySet()
@@ -736,7 +746,7 @@ class AgentEngine(
                 localWebSearchEnabled = localWebSearchEnabled,
                 contactAliases = contactAliases,
                 naturalTool = natural?.tool,
-                quotedNote = quotedNote,
+                languageInstruction = language?.instruction,
             ),
             settings.agent.maxToolRounds,
         )
