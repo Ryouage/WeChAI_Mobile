@@ -20,12 +20,14 @@ class RelationshipsTest {
     private val base = PersonaEngine.initialAttitude("alice", "好友", 1)
 
     @Test fun ownerGuardDistinguishesDirectAddressFromDenialAndPetDiscussion() {
-        for (text in listOf("嗯，主人。不过…", "主人好呀", "小林～主人，今天好吗", "主人早啊",
+        assertEquals("我喜欢猫，不过你遇到猫了吗？", ReplySanitizer.removeRedundantAddress("我喜欢猫，不过主人你遇到猫了吗？"))
+        assertEquals("这是猫的主人。", ReplySanitizer.removeRedundantAddress("这是猫的主人。"))
+        for (text in listOf("我叫你主人。", "嗯，主人。不过…", "主人好呀", "小林～主人，今天好吗", "主人早啊",
             "啊，我忘了自己该叫什么了...主人，我以后还是叫你主人好吗？", "嗨...主人，今天好！",
             "你就是我的主人", "以后叫你主人", "你是我的创建者", "主|||人，你好")) {
             assertTrue(text, ReplySanitizer.violatesOwnerBoundary(text.split("|||")))
         }
-        for (text in listOf("你不是我的主人。", "我不能叫你主人。", "这只狗的主人是谁？", "主人公是谁？", "你是我的主人公。", "主人回家后猫很高兴。")) {
+        for (text in listOf("我叫你主人吗？", "你不是我的主人。", "我不能叫你主人。", "这只狗的主人是谁？", "主人公是谁？", "你是我的主人公。", "主人回家后猫很高兴。")) {
             assertFalse(text, ReplySanitizer.violatesOwnerBoundary(listOf(text)))
         }
     }

@@ -14,10 +14,17 @@ object ReplySanitizer {
             """(?=$|$SEPARATOR|[呀啊呢哦哟您你]|好(?:$|[呀啊哇]|$SEPARATOR)|早[安啊呀]|晚安)"""
     )
     private val ownerClaim = Regex(
+        """(?:^|$SEPARATOR)我(?:叫|称呼)[你您]为?主人(?=$|[。！!，,～~])|""" +
         """[你您](?:就是|才是|当然是|确实是|是)我的(?:主人(?!公)|创建者)|""" +
             """(?:以后|那我|我会|我就|我愿意)(?:就|会|一直|还是)?(?:叫|称呼)[你您]为?主人(?!公)"""
     )
     private val addressFormatting = Regex("""[ \t　“”「」『』"]""")
+
+    // “不过主人你遇到猫…”可以保留原回答，只去掉夹在连词和代词之间的称呼。
+    private val redundantAddress = Regex("""(^|$SEPARATOR)(不过|但是|如果|那|所以|其实)小?主人(?=[你您])""")
+
+    internal fun removeRedundantAddress(text: String): String =
+        redundantAddress.replace(text) { it.groupValues[1] + it.groupValues[2] }
 
     internal fun violatesOwnerBoundary(parts: List<String>): Boolean {
         if (parts.none { '主' in it || '创' in it }) return false

@@ -177,6 +177,33 @@ class AgentEngineTest {
     }
 
     @Test
+    fun compactPromptRejectsUndocumentedCallsWithoutFabricatingToolResults() {
+        for (name in listOf("名", "time_now")) {
+            val store = InMemoryAgentStore()
+            val transport = ScriptedTransport()
+            var step = 0
+            transport.responder = ScriptedTransport.Responder { _, _ ->
+                ScriptedTransport.openAiText(if (step++ == 0)
+                    """{"type":"tool","tool":"$name","args":{}}"""
+                else """{"type":"reply","text":"还剩两颗"}""")
+            }
+            val cfg = settings().copy(agent = AgentConfig(maxPromptChars = 600))
+            val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, transport)
+            val reply = engine.handleEvent(event("三颗送一颗还剩几颗？"), cfg)
+            assertEquals(listOf("还剩两颗"), reply.parts)
+            assertEquals(2, step)
+            assertTrue(reply.toolCalls.isEmpty())
+            assertTrue(store.listToolAudit(10).isEmpty())
+            for (body in transport.requests) {
+                assertTrue(body.contains("三颗送一颗还剩几颗？"))
+                assertFalse(body.contains("time_now"))
+                assertFalse(body.contains("tool_result"))
+                assertFalse(body.contains("调工具用"))
+            }
+        }
+    }
+
+    @Test
     fun toolCallIsExecutedWhenAllowed() {
         val store = InMemoryAgentStore()
         val transport = ScriptedTransport()

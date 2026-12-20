@@ -372,12 +372,13 @@ class AgentEngine(
                         break
                     }
                     is ParsedOutput.ToolCall -> {
-                        if (rounds >= settings.agent.maxToolRounds) {
-                            messages.add(LlmMessage(LlmMessage.ASSISTANT, resp.text))
+                        if (!builtPrompt.localToolsAllowed || rounds >= settings.agent.maxToolRounds) {
+                            if (builtPrompt.localToolsAllowed) messages.add(LlmMessage(LlmMessage.ASSISTANT, resp.text))
                             messages.add(
                                 LlmMessage(
                                     LlmMessage.USER,
-                                    "已达到工具调用上限，请不要再调用工具，直接输出最终 reply JSON。"
+                                    if (builtPrompt.localToolsAllowed) "已达到工具调用上限，请不要再调用工具，直接输出最终 reply JSON。"
+                                    else "直接回答上一条用户消息，只输出 reply JSON，不要调用工具或声称调用过工具。"
                                 )
                             )
                             RequestBudget.checkCurrent()
@@ -462,11 +463,11 @@ class AgentEngine(
         }
         RequestBudget.checkCurrent()
         if (!canReply()) return AgentReply(requestId, "skip", reason = "paused")
-        val candidate = ReplySanitizer.sanitize(finalText, settings.agent.maxReplyChars, settings.agent.maxReplyParts)
+        val enforceBoundary = event.isGroup || attitude?.specialLabel.isNullOrBlank()
+        val replyText = if (enforceBoundary) ReplySanitizer.removeRedundantAddress(finalText) else finalText
+        val candidate = ReplySanitizer.sanitize(replyText, settings.agent.maxReplyChars, settings.agent.maxReplyParts)
         // 在写历史和返回桥接之前统一处理，避免下一轮沿用模型误认的身份。
-        val parts = if ((event.isGroup || attitude?.specialLabel.isNullOrBlank()) &&
-            ReplySanitizer.violatesOwnerBoundary(candidate)
-        ) {
+        val parts = if (enforceBoundary && ReplySanitizer.violatesOwnerBoundary(candidate)) {
             ReplySanitizer.sanitize("咱们就按普通朋友聊吧。", settings.agent.maxReplyChars, settings.agent.maxReplyParts)
         } else candidate
         if (parts.isEmpty()) {

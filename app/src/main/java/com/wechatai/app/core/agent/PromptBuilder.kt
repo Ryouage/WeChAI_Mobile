@@ -46,6 +46,7 @@ data class BuiltPrompt(
     val nativeWebSearchAllowed: Boolean,
     val nativeReadUrlAllowed: Boolean,
     val localWebSearchAllowed: Boolean,
+    val localToolsAllowed: Boolean,
 )
 
 object PromptBuilder {
@@ -239,6 +240,7 @@ object PromptBuilder {
                 nativeWebSearchAllowed = ctx.nativeWebSearch,
                 nativeReadUrlAllowed = ctx.nativeReadUrl,
                 localWebSearchAllowed = ctx.localWebSearchEnabled,
+                localToolsAllowed = true,
             )
         }
 
@@ -251,7 +253,11 @@ object PromptBuilder {
         val compactResend = if (ctx.hasCachedMedia) {
             "用户明确要求重发最近图片/表情包时，必须在回复 JSON 加 \"resend_last_media\":true；否则不要加。\n"
         } else ""
-        val compactRules = "只输出 JSON：{\"type\":\"reply\",\"text\":\"回复\"}。（调工具用 {\"type\":\"tool\",\"tool\":\"名\",\"args\":{}}，最多${maxToolRounds}次）。不得编造、泄露隐私或提自己是 AI。\n" +
+        // 工具协议和清单不可拆分，否则小模型可能照抄示例中的占位工具名。
+        val compactTools = toolsBlock +
+            "仅在必要时调用上述已授权工具，JSON 字段 type 为 tool，tool 填实际名称，args 填参数对象，最多${maxToolRounds}次。\n"
+        val compactRules = "结合上下文直接回答最后一条用户消息，不复述上次回复。遵守身份边界，普通联系人和群成员一律用“你”，不要套用人设里的专属称呼。\n" +
+            "只输出 JSON：{\"type\":\"reply\",\"text\":\"回复\"}。不得编造、泄露隐私或提自己是 AI。\n" +
             "当前时间：" + date(now, "yyyy年M月d日 HH:mm") + "\n"
 
         val mandatoryPrefix = identityBlock + compactBoundaryBlock
@@ -276,6 +282,7 @@ object PromptBuilder {
                 nativeWebSearchAllowed = false,
                 nativeReadUrlAllowed = false,
                 localWebSearchAllowed = false,
+                localToolsAllowed = false,
             )
         }
 
@@ -310,7 +317,7 @@ object PromptBuilder {
             optionalSections.add(mediaBlock)
             used += mediaBlock.length
         }
-        val toolsAllowed = tryAdd(toolsBlock)
+        val toolsAllowed = maxToolRounds > 0 && toolDocs.isNotBlank() && tryAdd(compactTools)
         if (webSafetyBlock.isNotEmpty() && webSafetyBlock.length <= max - used) {
             optionalSections.add(webSafetyBlock)
             used += webSafetyBlock.length
@@ -356,6 +363,7 @@ object PromptBuilder {
             nativeWebSearchAllowed = ctx.nativeWebSearch && webSafetyIncluded,
             nativeReadUrlAllowed = ctx.nativeReadUrl && webSafetyIncluded,
             localWebSearchAllowed = ctx.localWebSearchEnabled && webSafetyIncluded && toolsAllowed,
+            localToolsAllowed = toolsAllowed,
         )
     }
 
