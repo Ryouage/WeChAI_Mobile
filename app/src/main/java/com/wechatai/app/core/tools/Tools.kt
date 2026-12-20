@@ -358,6 +358,14 @@ class ToolRegistry(private val store: AgentStore) {
 
     fun get(name: String): AgentTool? = byName[name]
 
+    /** 仅识别消息开头的明确调用请求。工具名由本地注册表确认，不根据消息授权。 */
+    private val directRequest = Regex("""^(?:请|麻烦)?(?:帮我)?(?:调用|使用|用)\s*([a-z][a-z0-9_]*)(?![a-zA-Z0-9_])""")
+    fun requestedTool(text: String): String? =
+        directRequest.find(text.trimStart())?.groupValues?.get(1)?.takeIf { it in byName }
+
+    fun otherTools(requested: String?): Set<String> =
+        if (requested == null) emptySet() else byName.keys - requested
+
     fun toolDocs(permissions: ToolPermissions, reflection: Boolean = false, excludeTools: Set<String> = emptySet()): String {
         val sb = StringBuilder()
         for (t in list) {

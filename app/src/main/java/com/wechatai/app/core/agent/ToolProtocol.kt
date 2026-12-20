@@ -14,7 +14,7 @@ object ToolProtocol {
     fun parse(text: String?): ParsedOutput {
         val raw = text?.trim().orEmpty()
         if (raw.isEmpty()) return ParsedOutput.Raw("")
-        val obj = Json.extractObject(raw) ?: return ParsedOutput.Raw(stripFence(raw))
+        val obj = Json.extractObject(raw) ?: return recoverReply(stripFence(raw))
         val type = obj.optString("type", "").trim().lowercase()
         if (type == "tool") {
             val tool = obj.optString("tool", "").trim()
@@ -30,6 +30,18 @@ object ToolProtocol {
         val directText = obj.optString("text", "")
         if (directText.isNotBlank()) return ParsedOutput.Reply(directText, obj.optBoolean("resend_last_media", false))
         return ParsedOutput.Raw(stripFence(raw))
+    }
+
+    // 部分模型用中文右引号收尾。仅恢复纯回复，绝不从修复后的 JSON 执行工具或重发媒体。
+    private fun recoverReply(raw: String): ParsedOutput {
+        val body = raw.removeSuffix("}").trimEnd()
+        if (raw.startsWith('{') && raw.endsWith('}') && body.endsWith('”')) {
+            val obj = Json.extractObject(body.dropLast(1) + "\"}")
+            if (obj?.optString("type") == "reply" && obj.opt("text") is String) {
+                return ParsedOutput.Reply(obj.getString("text"))
+            }
+        }
+        return ParsedOutput.Raw(raw)
     }
 
     private fun stripFence(s: String): String {

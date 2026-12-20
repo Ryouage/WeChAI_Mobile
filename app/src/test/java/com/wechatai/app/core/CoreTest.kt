@@ -30,6 +30,14 @@ import org.junit.Test
 class CoreTest {
 
     @Test
+    fun smartClosingQuoteRecoversTextButCannotAuthorizeActions() {
+        val raw = """{"type":"reply","resend_last_media":true,"text":"喜欢猫！”}"""
+        assertEquals(ParsedOutput.Reply("喜欢猫！"), ToolProtocol.parse("```json\n$raw\n```"))
+        assertTrue(ToolProtocol.parse("""{"type":"tool","tool":"note_add”}""") is ParsedOutput.Raw)
+        assertEquals(ParsedOutput.Reply("“喜欢”"), ToolProtocol.parse("""{"type":"reply","text":"“喜欢”"}"""))
+    }
+
+    @Test
     fun parseReplyJson() {
         val p = ToolProtocol.parse("{\"type\":\"reply\",\"text\":\"你好\"}")
         assertTrue(p is ParsedOutput.Reply)

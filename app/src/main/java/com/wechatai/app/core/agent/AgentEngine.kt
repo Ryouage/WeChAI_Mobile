@@ -239,8 +239,10 @@ class AgentEngine(
         val memories = MemoryRetrieval.retrieve(store, contactId, memQuery, settings.agent.memoryTopK, now)
         val nativeWebSearch = settings.provider.hasNativeWebSearch()
         val nativeReadUrl = settings.provider.hasNativeReadUrl()
-        val excludedTools = if (nativeWebSearch) setOf(WebSearchTool.NAME) else emptySet()
-        val localWebSearchEnabled = !nativeWebSearch && settings.tools.isAllowed(WebSearchTool.NAME) && settings.search.isConfigured()
+        val requestedTool = toolRegistry.requestedTool(event.text)
+        val excludedTools = toolRegistry.otherTools(requestedTool) +
+            if (nativeWebSearch) setOf(WebSearchTool.NAME) else emptySet()
+        val localWebSearchEnabled = WebSearchTool.NAME !in excludedTools && settings.tools.isAllowed(WebSearchTool.NAME) && settings.search.isConfigured()
         val toolDocs = toolRegistry.toolDocs(settings.tools, false, excludedTools)
         RequestBudget.checkCurrent()
         if (!canReply()) return AgentReply(requestId, "skip", reason = "paused")
@@ -357,11 +359,23 @@ class AgentEngine(
             var rounds = 0
             while (true) {
                 RequestBudget.checkCurrent()
+                if (requestedTool != null && (!settings.tools.isAllowed(requestedTool) ||
+                        requestedTool in effectiveExcludedTools || !builtPrompt.localToolsAllowed ||
+                        settings.agent.maxToolRounds <= 0)) {
+                    finalText = "这次无法使用 $requestedTool，没有执行。"
+                    break
+                }
                 if (!canReply()) return AgentReply(requestId, "skip", reason = "paused")
                 val resp = chat()
                 if (!canReply()) return AgentReply(requestId, "skip", reason = "paused")
                 latency += resp.latencyMs
-                when (val parsed = ToolProtocol.parse(resp.text)) {
+                val parsed = ToolProtocol.parse(resp.text)
+                if (requestedTool != null && traces.isEmpty() &&
+                    (parsed !is ParsedOutput.ToolCall || parsed.tool != requestedTool)) {
+                    finalText = "这次没有执行 $requestedTool。"
+                    break
+                }
+                when (parsed) {
                     is ParsedOutput.Reply -> {
                         finalText = parsed.text
                         pendingResend = parsed.resendLastMedia
@@ -432,6 +446,10 @@ class AgentEngine(
                             toolRegistry.execute(parsed.tool, parsed.args, toolSettings.tools, ctx, effectiveExcludedTools)
                         }
                         traces.add(ToolTrace(toolRegistry.safeToolName(parsed.tool), result.ok, summary = "结果 ${result.output.length} 字"))
+                        if (requestedTool == "time_now" && parsed.tool == requestedTool && ONLY_RESULT.containsMatchIn(event.text)) {
+                            finalText = if (result.ok) result.output else "这次没能查到时间。"
+                            break
+                        }
                         messages.add(LlmMessage(LlmMessage.ASSISTANT, resp.text))
                         messages.add(LlmMessage(LlmMessage.USER, "[tool_result:" + toolRegistry.safeToolName(parsed.tool) + "]\n" + result.output))
                         rounds++
@@ -658,8 +676,10 @@ class AgentEngine(
         val memories = MemoryRetrieval.retrieve(store, event.talker, event.text, settings.agent.memoryTopK, clock.now())
         val nativeWebSearch = settings.provider.hasNativeWebSearch()
         val nativeReadUrl = settings.provider.hasNativeReadUrl()
-        val excludedTools = if (nativeWebSearch) setOf(WebSearchTool.NAME) else emptySet()
-        val localWebSearchEnabled = !nativeWebSearch && settings.tools.isAllowed(WebSearchTool.NAME) && settings.search.isConfigured()
+        val requestedTool = toolRegistry.requestedTool(event.text)
+        val excludedTools = toolRegistry.otherTools(requestedTool) +
+            if (nativeWebSearch) setOf(WebSearchTool.NAME) else emptySet()
+        val localWebSearchEnabled = WebSearchTool.NAME !in excludedTools && settings.tools.isAllowed(WebSearchTool.NAME) && settings.search.isConfigured()
         val lastMedia = lastMediaProvider?.invoke(event.talker)
             ?.takeIf { it.ownerWxid.isNotBlank() && it.ownerWxid == login }
         return PromptBuilder.buildSystem(
@@ -881,6 +901,7 @@ class AgentEngine(
         internal const val DEFAULT_RETRY_BACKOFF_MS = 800L
         internal const val MIN_RETRY_REMAINING_MS = 5_000L
 
+        private val ONLY_RESULT = Regex("只(?:需|要)?(?:报告|返回|输出|告诉我|给我)")
         private val RESEND_ACTION = Regex("再发|重发|复读|再来一次|再来一张")
         private val RESEND_NEGATION = Regex("(别|不要|不用|不必|拒绝|禁止).{0,12}(发|复读|再来)")
         private val MEDIA_REFERENCE = Regex("图片|那张图|刚才.*图|上张图|照片|表情|那个图")

@@ -204,6 +204,27 @@ class AgentEngineTest {
     }
 
     @Test
+    fun namedTimeRequestAtMinimumBudgetChecksPermissionsAndUsesActualResult() {
+        val store = InMemoryAgentStore()
+        val transport = ScriptedTransport()
+        transport.responder = ScriptedTransport.Responder { _, _ ->
+            ScriptedTransport.openAiText("""{"type":"tool","tool":"time_now","args":{}}""")
+        }
+        val engine = AgentEngine(store, Clock { 1_700_000_100_000L }, transport)
+        val cfg = settings(agent = AgentConfig(maxPromptChars = 600))
+        val request = "请调用 time_now 工具核对当前时间，只报告工具返回值"
+        val off = cfg.copy(tools = cfg.tools.withMode("time_now", ToolPermissions.MODE_OFF))
+        val denied = engine.handleEvent(event(request), off)
+        assertTrue(denied.parts.single().contains("没有执行"))
+        assertTrue(transport.requests.isEmpty())
+        val reply = engine.handleEvent(event(request).copy(talker = "another"), cfg)
+        assertTrue(reply.toolCalls.single().ok)
+        assertTrue(reply.parts.single().contains("星期"))
+        assertEquals("time_now", store.listToolAudit(10).single().tool)
+        assertFalse(transport.requests.single().contains("note_add"))
+    }
+
+    @Test
     fun toolCallIsExecutedWhenAllowed() {
         val store = InMemoryAgentStore()
         val transport = ScriptedTransport()
